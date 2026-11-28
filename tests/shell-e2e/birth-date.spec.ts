@@ -48,6 +48,20 @@ async function topUpForPicker(page: Page, picker: Locator): Promise<Locator> {
   return start;
 }
 
+/** The element is what the player sees at its centre: nothing (a dialog's backdrop) covers it. */
+async function expectOnTop(target: Locator): Promise<void> {
+  await expect(target).toBeVisible();
+  await expect
+    .poll(() =>
+      target.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return hit !== null && (el === hit || el.contains(hit));
+      }),
+    )
+    .toBe(true);
+}
+
 /**
  * A new account made on the lock screen (`?signup=on`): no money, so nothing starts by itself and the tariff picker
  * (or the date-of-birth question) follows. `?birth=` in the query replaces the date the mock account gets.
@@ -88,12 +102,25 @@ test.describe('the date of birth and the minors’ curfew on the PC', () => {
     await expect(page.getByRole('dialog', { name: ru('wallet.chooseTariff') })).toBeVisible();
   });
 
-  test('a minor in the forbidden hours is told the club’s hours', async ({ page }) => {
+  test('a minor in the forbidden hours is told the club’s hours, in the dialog and on top of it', async ({ page }) => {
     await signUp(page, 'birth=minor&curfew=now');
     const picker = page.getByRole('dialog', { name: ru('wallet.chooseTariff') });
     await expect(picker).toBeVisible();
+    const hours = ru('errors.policy.minorCurfewHours', { from: '22:00', to: '06:00' });
+    // D-111: the refused quote names the refusal, not «no connection to the club server».
+    await expect(picker.getByText(hours)).toBeVisible();
+    await expect(picker.getByText(ru('wallet.approxHint'))).toHaveCount(0);
     await (await topUpForPicker(page, picker)).click();
-    await expect(page.getByText(ru('errors.policy.minorCurfewHours', { from: '22:00', to: '06:00' }))).toBeVisible();
+    const refused = picker.locator('[data-start-error]');
+    await expect(refused).toHaveText(hours);
+    await expectOnTop(refused);
+  });
+
+  test('a toast raised while a dialog is open is shown above it (D-111)', async ({ page }) => {
+    await signUp(page, 'birth=none');
+    await expect(page.getByRole('dialog', { name: ru('birthDate.askTitle') })).toBeVisible();
+    await simulate(page, 'notification', { title: 'Проверка', body: 'Сообщение поверх окна', level: 'warning' });
+    await expectOnTop(page.getByText('Сообщение поверх окна'));
   });
 
   test('a minor’s purchase that would run into the curfew says how many minutes still fit', async ({ page }) => {

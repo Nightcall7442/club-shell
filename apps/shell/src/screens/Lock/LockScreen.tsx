@@ -490,17 +490,19 @@ function MemberTariffPicker({ open, onStarted, onLogout }: StartSessionModalProp
   const { start, busy, lastEnded } = useSession();
   const reload = useSessionStore((s) => s.load);
   const push = useNotificationsStore((s) => s.push);
-  const pushError = useNotificationsStore((s) => s.pushError);
   const pcZone = useSettingsStore((s) => s.pcInfo?.pc.zone ?? '');
   const [tariffId, setTariffId] = useState<string | null>(null);
   const [minutes, setMinutes] = useState(60);
   const [loadState, setLoadState] = useState<'idle' | 'loading' | 'done'>('idle');
+  // D-111: why the start was refused, shown in the dialog itself (a toast would sit under the dialog's backdrop).
+  const [startError, setStartError] = useState<string | null>(null);
 
   // Fresh defaults each time the picker opens.
   useEffect(() => {
     if (open) {
       setTariffId(null);
       setMinutes(60);
+      setStartError(null);
     }
   }, [open]);
 
@@ -536,6 +538,7 @@ function MemberTariffPicker({ open, onStarted, onLogout }: StartSessionModalProp
     if (!tariff) {
       return;
     }
+    setStartError(null);
     try {
       const session = await start(tariff.id, true, effectiveMinutes);
       onStarted?.(session);
@@ -544,7 +547,7 @@ function MemberTariffPicker({ open, onStarted, onLogout }: StartSessionModalProp
       if (err.code === 'sessionAlreadyActive') {
         void reload();
       }
-      pushError(err, t('session.start'));
+      setStartError(describeError(err));
     }
   };
 
@@ -602,10 +605,11 @@ function MemberTariffPicker({ open, onStarted, onLogout }: StartSessionModalProp
         if (err.code === 'sessionAlreadyActive') {
           void reload();
         }
-        pushError(err, t('session.start'));
+        // The picker opens next and says why (D-111): a toast would sit under its backdrop.
+        setStartError(describeError(err));
         setAutoState('failed');
       });
-  }, [open, armed, autoState, tariffsReady, autoTariff, disarm, start, onStarted, reload, push, pushError, t, locale]);
+  }, [open, armed, autoState, tariffsReady, autoTariff, disarm, start, onStarted, reload, push, t, locale]);
   // Hidden while the auto-start decides or runs, so the picker does not flash under a session that is starting.
   const deciding = armed && !tariffsReady && (balance ? timeFunds(balance, bonus).amount : 0) > 0;
   const modalOpen = open && autoState !== 'starting' && !deciding;
@@ -671,7 +675,10 @@ function MemberTariffPicker({ open, onStarted, onLogout }: StartSessionModalProp
               tariff={x}
               selected={tariff?.id === x.id}
               available={availableNow(x)}
-              onSelect={() => setTariffId(x.id)}
+              onSelect={() => {
+                setTariffId(x.id);
+                setStartError(null);
+              }}
             />
           ))}
         </div>
@@ -688,7 +695,10 @@ function MemberTariffPicker({ open, onStarted, onLogout }: StartSessionModalProp
                 role="radio"
                 aria-checked={m === effectiveMinutes}
                 data-nav="true"
-                onClick={() => setMinutes(m)}
+                onClick={() => {
+                  setMinutes(m);
+                  setStartError(null);
+                }}
                 className={clsx(
                   'focus-ring tnum h-11 rounded-md px-4 text-base font-semibold',
                   m === effectiveMinutes ? 'choice choice-on' : 'choice',
@@ -733,6 +743,11 @@ function MemberTariffPicker({ open, onStarted, onLogout }: StartSessionModalProp
       {notEnough && (
         <p role="alert" className="mt-3 text-base font-medium text-danger">
           {t('wallet.notEnough')}
+        </p>
+      )}
+      {startError && (
+        <p role="alert" data-start-error className="mt-3 text-base font-medium text-danger">
+          {startError}
         </p>
       )}
     </Modal>

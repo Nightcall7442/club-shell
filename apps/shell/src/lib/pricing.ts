@@ -22,6 +22,12 @@ export interface PriceView {
   discountReason: string | null;
   /** The quote failed: `amount` is the list price, shown as approximate. */
   approximate: boolean;
+  /**
+   * The club server answered the quote with a refusal (D-111: `policyDenied birthDateRequired`, `minorCurfew`, a tariff
+   * rule, a lost sign-in…): the error to name instead of «no connection», which only a real connection failure says.
+   * `null` when the quote answered, is loading, or could not reach the server.
+   */
+  refusal: unknown;
   /** The quote has not answered yet: `amount` is the list price for now. */
   loading: boolean;
 }
@@ -48,6 +54,7 @@ export function priceView(state: QuoteState, list: Money): PriceView {
       discountReason: q.discountPct > 0 ? (q.discountReason ?? null) : null,
       approximate: false,
       loading: false,
+      refusal: null,
     };
   }
   return {
@@ -57,5 +64,32 @@ export function priceView(state: QuoteState, list: Money): PriceView {
     discountReason: null,
     approximate: state.status === 'failed',
     loading: state.status === 'loading',
+    refusal: state.status === 'failed' && isRefusal(state.error) ? state.error : null,
   };
+}
+
+/** Codes that mean the server (or the Agent) could not be asked, or an older Agent cannot quote: «no connection». */
+const UNREACHABLE: ReadonlySet<string> = new Set([
+  'agentOffline',
+  'serverUnavailable',
+  'timeout',
+  'rateLimited',
+  'internal',
+  'protocolError',
+  'versionMismatch',
+  'notImplemented',
+]);
+
+/**
+ * D-111: whether a failed `session.quote` is the server's answer — a refusal the player must be told (the start would
+ * be refused the same way) — rather than a connection failure (`agentOffline`, a 5xx, `conflict offlineUnavailable` from
+ * an Agent without the server). An error without a code (a mock, a bug) counts as unreachable.
+ */
+export function isRefusal(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const { code, details } = error as { code?: unknown; details?: unknown };
+  if (typeof code !== 'string' || UNREACHABLE.has(code)) return false;
+  const reason =
+    typeof details === 'object' && details !== null ? (details as Record<string, unknown>)['reason'] : undefined;
+  return !(code === 'conflict' && reason === 'offlineUnavailable');
 }

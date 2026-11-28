@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { SessionQuote, Tariff } from '@clubshell/contracts';
-import { listPrice, priceView } from './pricing.ts';
+import { isRefusal, listPrice, priceView } from './pricing.ts';
 
 const sum = (n: number) => ({ amount: n * 100, currency: 'UZS' });
 const STANDARD: Tariff = {
@@ -61,8 +61,26 @@ describe('priceView', () => {
     assert.deepEqual(v.amount, sum(12_000));
     assert.equal(v.approximate, true);
     assert.equal(v.loading, false);
+    assert.equal(v.refusal, null);
     const loading = priceView({ status: 'loading' }, sum(12_000));
     assert.equal(loading.loading, true);
     assert.equal(loading.approximate, false);
+  });
+
+  it('names a refusal of the server instead of «no connection» (D-111)', () => {
+    const refused = { code: 'policyDenied', details: { rule: 'birthDateRequired', reason: 'birthDateRequired' } };
+    assert.equal(priceView({ status: 'failed', error: refused }, sum(12_000)).refusal, refused);
+    for (const offline of [
+      { code: 'agentOffline' },
+      { code: 'serverUnavailable' },
+      { code: 'timeout' },
+      { code: 'conflict', details: { reason: 'offlineUnavailable' } },
+      new Error('boom'),
+      undefined,
+    ]) {
+      assert.equal(isRefusal(offline), false, JSON.stringify(offline));
+    }
+    assert.equal(isRefusal({ code: 'unauthorized', details: { reason: 'userToken' } }), true);
+    assert.equal(isRefusal({ code: 'policyDenied', details: { rule: 'tariffTime' } }), true);
   });
 });

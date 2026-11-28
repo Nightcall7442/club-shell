@@ -1646,6 +1646,8 @@ cmd('session_quote', (args): SessionQuote => {
   if (mockState.serverOffline) {
     mockError('conflict', 'The club server is unreachable', { reason: 'offlineUnavailable' });
   }
+  // As the server's quote: the purchase rules (D-107/D-108), not the minutes left before the curfew.
+  checkCurfew(user, null);
   return quoteFor(tariffById(req.tariffId), req.minutes ?? null, user);
 });
 
