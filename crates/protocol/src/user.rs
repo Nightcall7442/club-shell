@@ -932,6 +932,24 @@ mod tests {
     }
 
     #[test]
+    fn user_from_a_newer_agent_keeps_the_birth_date_and_skips_unknown_fields() {
+        // D-111: a 1.0.32 Agent sends `birthDate` and `bonus`; a later one may add more — never a failed sign-in.
+        let json = SAMPLE_USER_JSON.replace(
+            r#""flags":[]"#,
+            r#""flags":[],"bonus":{"amount":100,"currency":"UZS"},"birthDate":"2001-05-17","age":25,"somethingNew":{"a":[1]}"#,
+        );
+        let u: User = serde_json::from_str(&json).unwrap();
+        assert_eq!(u.birth_date.as_deref(), Some("2001-05-17"));
+        assert_eq!(u.bonus.as_ref().map(|b| b.amount), Some(100));
+        let back = serde_json::to_value(&u).unwrap();
+        assert_eq!(back["birthDate"], "2001-05-17");
+        assert!(serde_json::to_value(sample_user())
+            .unwrap()
+            .get("birthDate")
+            .is_none());
+    }
+
+    #[test]
     fn auth_request_redacts_secrets() {
         let r = AuthRequest {
             kind: AuthKind::Password,

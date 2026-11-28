@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
@@ -207,13 +208,16 @@ export function ToastViewport({ items, onDismiss, onAction, max = 4, className }
   const animations = useThemeStore((s) => s.theme.animations);
   const visible = items.slice(0, max);
   const duration = animations ? 0.2 : 0;
-  return (
+  // D-111: on <body> and above the dialogs (z-[100], portalled there too): an error raised while a dialog is open — a
+  // refused start in the tariff picker — must be seen, not sit under the dialog's blurred backdrop.
+  const viewport = (
     <div
       role="region"
       aria-live="polite"
       aria-label={t('notifications.liveRegion')}
+      data-toast-viewport
       className={clsx(
-        'pointer-events-none fixed right-[var(--gutter)] top-[calc(var(--topbar-h)+var(--gap))] z-[90] flex flex-col items-end gap-3',
+        'pointer-events-none fixed right-[var(--gutter)] top-[calc(var(--topbar-h)+var(--gap))] z-[110] flex flex-col items-end gap-3',
         className,
       )}
     >
@@ -234,4 +238,5 @@ export function ToastViewport({ items, onDismiss, onAction, max = 4, className }
       </AnimatePresence>
     </div>
   );
+  return typeof document === 'undefined' ? viewport : createPortal(viewport, document.body);
 }
