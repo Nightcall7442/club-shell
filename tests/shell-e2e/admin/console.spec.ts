@@ -12,7 +12,8 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type APIResponse, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 
-const API = 'http://localhost:8091/api/v1';
+// ADMIN_API_URL: a local config that runs the servers on other ports says where the API is.
+const API = process.env['ADMIN_API_URL'] ?? 'http://localhost:8091/api/v1';
 /** D-107: every new account has a date of birth; an adult, so the minors' curfew (D-108) never touches a test. */
 const ADULT_BIRTH_DATE = '1995-03-12';
 const OWNER_PIN = '0000';
@@ -4041,4 +4042,116 @@ test('a wrong desk top-up is corrected from the feed in one step: the difference
   });
   expect(refused.status()).toBe(409);
   expect(await reasonOf(refused)).toBe('topUpSpent');
+});
+
+test('the «Закрытие смены» row opens the full report of the closed shift: drawer, methods, top-ups with bonus, refunds, bar (D-116)', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await closeShift(request);
+  const cashier = auth(await tokenFor(request, CASHIER_PIN));
+  const opened = await request.post(`${API}/admin/shift/open`, { headers: cashier, data: { openingCash: 10_000_000 } });
+  expect(opened.ok(), await opened.text()).toBeTruthy();
+  const alice = await newClient(request, 'rep-a');
+  const bob = await newClient(request, 'rep-b');
+  // 600 000 сум in cash to Alice (a tier bonus on it), 30 000 by Payme to Bob taken back as the wrong client.
+  const top = await moneyPost(request, '/admin/wallet/topup', { userId: alice.id, amount: 60_000_000, method: 'cash' });
+  expect(top.ok(), await top.text()).toBeTruthy();
+  const bonus = ((await top.json()) as { bonus: { amount: number } }).bonus.amount;
+  const wrong = await moneyPost(request, '/admin/wallet/topup', { userId: bob.id, amount: 3_000_000, method: 'payme' });
+  expect(wrong.ok(), await wrong.text()).toBeTruthy();
+  const wrongId = ((await wrong.json()) as { transaction: { id: string } }).transaction.id;
+  const cancel = await moneyPost(request, '/admin/wallet/topup/cancel', {
+    transactionId: wrongId,
+    reasonCode: 'wrongClient',
+  });
+  expect(cancel.ok(), await cancel.text()).toBeTruthy();
+  // The bar: two of a drink for cash; one chocolate by card, voided.
+  const drink = await newProduct(request, 'rep-drink', { price: 1_500_000, stockQty: null });
+  const sweet = await newProduct(request, 'rep-sweet', { price: 800_000, stockQty: null });
+  expect((await barSale(request, [{ product: drink, qty: 2 }])).status()).toBe(201);
+  const card = await barSale(request, [{ product: sweet, qty: 1 }], { method: 'card' });
+  expect(card.status(), await card.text()).toBe(201);
+  const saleId = ((await card.json()) as { sale: { id: string } }).sale.id;
+  const voided = await moneyPost(request, `/admin/shop/sales/${saleId}/void`, { reasonCode: 'returned' });
+  expect(voided.ok(), await voided.text()).toBeTruthy();
+  // 100 000 + 600 000 + 30 000 bar cash = 730 000 сум expected; the cashier counts 729 000.
+  const state = await shiftState(request);
+  expect(state.expectedCash).toBe(73_000_000);
+
+  await stubPrint(page);
+  await signIn(page, CASHIER_PIN);
+  await nav(page).getByRole('button', { name: 'Смена', exact: true }).click();
+  await page.getByLabel('Посчитано в кассе').fill('729000');
+  await page.getByRole('button', { name: 'Закрыть смену' }).click();
+  await page.getByRole('button', { name: /^Закрыть с расхождением −1\s000/ }).click();
+  await expect(page.getByText('Смена закрыта')).toBeVisible();
+
+  // The closed shift's feed, «Касса»: the closing row opens the report.
+  const feedSection = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Операции смены' }) });
+  await feedSection.getByRole('button', { name: 'Касса', exact: true }).click();
+  await feedSection.locator('[data-report-row]').filter({ hasText: 'Закрытие смены' }).click();
+  const report = page.getByRole('dialog', { name: /^Отчёт смены № / });
+  await expect(report).toBeVisible();
+
+  const drawer = report.getByRole('group', { name: 'Касса' });
+  await expect(drawer.getByRole('group', { name: 'На начало смены' })).toContainText(/100\s000/);
+  await expect(drawer.getByRole('group', { name: '+ наличные пополнения' })).toContainText(/600\s000/);
+  await expect(drawer.getByRole('group', { name: '+ наличные продажи бара' })).toContainText(/30\s000/);
+  await expect(drawer.getByRole('group', { name: 'Ожидалось в кассе' })).toContainText(/730\s000/);
+  await expect(drawer.getByRole('group', { name: 'Посчитано' })).toContainText(/729\s000/);
+  const diff = drawer.getByRole('group', { name: 'Расхождение' });
+  await expect(diff).toContainText(/−1\s000/);
+  await expect(diff).toContainText('недостача');
+  await expect(diff.locator('.num-dot')).toHaveClass(/text-warning/);
+
+  // By method: the cash top-up and the bar's cash; Payme nets out to 0, the card sale voided.
+  const methods = report.getByRole('table', { name: 'Деньги по способам оплаты' });
+  await expect(methods.getByRole('row', { name: 'Наличные' })).toContainText(/600\s000\s*30\s000\s*630\s000/);
+  await expect(methods.getByRole('row', { name: 'Payme' })).toHaveText(/^Payme\s*0\s*0\s*0$/);
+
+  // Top-ups: who, how much, the bonus; the cancelled one marked; the refund with its reason.
+  const topUps = report.getByRole('list', { name: 'Пополнения' });
+  const aliceRow = topUps.getByRole('listitem').filter({ hasText: alice.displayName });
+  await expect(aliceRow).toContainText(alice.username);
+  await expect(aliceRow).toContainText(/600\s000/);
+  await expect(aliceRow).toContainText('Наличные');
+  if (bonus > 0) await expect(aliceRow).toContainText(wholeSum(bonus));
+  await expect(topUps.getByRole('listitem').filter({ hasText: bob.displayName })).toContainText('отменено');
+  const refunds = report.getByRole('list', { name: 'Возвраты и отмены' });
+  await expect(refunds.getByRole('listitem').filter({ hasText: 'Отмена пополнения' })).toContainText('Не тот клиент');
+  await expect(refunds.getByRole('listitem').filter({ hasText: 'Аннулирование бара' })).toContainText(sweet.title);
+
+  // The bar's goods: the drink sold, the voided chocolate not.
+  const goods = report.getByRole('table', { name: 'Проданные товары' });
+  await expect(goods.getByRole('row', { name: drink.title })).toContainText(/2\s*30\s000/);
+  await expect(goods.getByRole('row', { name: sweet.title })).toHaveCount(0);
+
+  // Every operation of the shift, in full; a tap unfolds a row.
+  const all = report.getByRole('list', { name: 'Все операции' });
+  await expect(all.getByRole('listitem').first()).toContainText('Открытие смены');
+  await expect(all.getByRole('listitem').last()).toContainText('Закрытие смены');
+  await all.getByRole('listitem').filter({ hasText: 'Отмена пополнения' }).getByRole('button').first().click();
+  await expect(report.locator('[data-row-details]')).toContainText('Не тот клиент');
+
+  // The same figures from the server, and the Z slip from the report.
+  const history = (await (await request.get(`${API}/admin/shift`, { headers: cashier })).json()) as {
+    history: { id: string }[];
+  };
+  const r = (await (
+    await request.get(`${API}/admin/shift/${history.history[0]!.id}/report`, { headers: cashier })
+  ).json()) as {
+    difference: number;
+    topUps: { amount: number; bonus: number; cancelled: boolean }[];
+    bar: { items: { title: string; qty: number; total: number }[] };
+  };
+  expect(r.difference).toBe(-100_000);
+  expect(r.topUps.map((x) => [x.amount, x.bonus, x.cancelled])).toEqual([
+    [60_000_000, bonus, false],
+    [3_000_000, 0, true],
+  ]);
+  expect(r.bar.items).toEqual([{ title: drink.title, qty: 2, total: 3_000_000 }]);
+  await report.getByRole('button', { name: 'Печать Z' }).click();
+  await expect.poll(() => printed(page)).toContain('Z-отчёт');
 });
