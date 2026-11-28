@@ -310,6 +310,7 @@ impl Kiosk {
         }
         let target = state.target().clone();
         if target.shell {
+            self.player_chose_shell();
             let front = self.window.focus();
             self.end_hand_off();
             tracing::info!(front, "alt+tab: back to the shell");

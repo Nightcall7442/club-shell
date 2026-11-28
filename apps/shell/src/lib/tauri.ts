@@ -440,6 +440,10 @@ export interface ShellConfig {
     blockCtrlAltDel: boolean;
     hideCursorAfterSec: number;
     overlayOnLock: boolean;
+    /** D-120: the Shell keeps a starting game's window in front (absent on an older Shell). */
+    gameFrontWatch?: boolean;
+    /** D-120: passive toasts also over a Direct3D exclusive-fullscreen game (absent on an older Shell). */
+    toastsOverExclusiveFullscreen?: boolean;
     allowVirtualKeyboard: boolean;
     exitHotkey: string;
     adminPinHash: string | null;

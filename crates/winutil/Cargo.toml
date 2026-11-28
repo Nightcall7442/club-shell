@@ -46,4 +46,5 @@ windows = { workspace = true, features = [
   "Win32_Storage_FileSystem",
   "Win32_Security",
   "Win32_System_SystemInformation",
+  "Win32_System_Diagnostics_ToolHelp",
 ] }

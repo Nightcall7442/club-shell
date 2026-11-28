@@ -108,6 +108,10 @@ impl IpcConfig {
     }
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct KioskConfig {
@@ -121,6 +125,16 @@ pub struct KioskConfig {
     /// `0` = never.
     pub hide_cursor_after_sec: u32,
     pub overlay_on_lock: bool,
+    /// D-120: while a game starts (and after it changes the display mode) the Shell keeps the game's window, or its
+    /// launcher's child's, in front, and gives the foreground back to a game that covers the screen without it (the
+    /// light-gray screen of a Direct3D 8/9 game that came up behind the foreground). `false` turns that watch off.
+    #[serde(default = "default_true")]
+    pub game_front_watch: bool,
+    /// D-120: passive toasts (low-time warnings, staff messages, ads) are also shown over a game that owns the
+    /// display in Direct3D exclusive fullscreen. Off by default: such a window is not seen there, or knocks the game
+    /// out of its mode; the chime still plays.
+    #[serde(default)]
+    pub toasts_over_exclusive_fullscreen: bool,
     pub allow_virtual_keyboard: bool,
     /// Opens the admin PIN dialog; empty = disabled.
     pub exit_hotkey: String,

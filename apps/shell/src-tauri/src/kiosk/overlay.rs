@@ -24,6 +24,10 @@
 //! overlay injected into the game's own swap chain could, as Steam or Discord do, which this kiosk
 //! does not do: it would trip anti-cheats). There the player still hears the chime
 //! ([`super::alert`]) and the HUD hotkey still opens the panel (the game leaves exclusive mode).
+//! Since D-120 the kiosk does not even try: while Windows reports a Direct3D exclusive-fullscreen
+//! application (`SHQueryUserNotificationState`), passive toasts and ads are not shown (a topmost
+//! window there is unseen or knocks the game out of its mode), unless
+//! `kiosk.toastsOverExclusiveFullscreen`; the remote-control indicator always is.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

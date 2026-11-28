@@ -229,18 +229,23 @@ impl Kiosk {
         kiosk.tasks.lock().push(consumer);
         // The Shell's window took the foreground during a game. A game re-creating its window (a display-mode change,
         // "Apply" in its video settings) leaves the Shell in front: give the foreground back unless the player came
-        // to the Shell themselves (input within the last second: Alt+Tab, a click) or the lock / HUD needs it.
+        // to the Shell themselves (input within the last second: Alt+Tab, a click) or the lock / HUD needs it. While
+        // the game settles (D-120: its start, a display change) input does not count: a player moving the mouse while
+        // the game loads did not choose the Shell; only Alt+Tab to the Shell or the HUD's "back" do (`chose_shell`).
         {
             let weak = Arc::downgrade(&kiosk);
             kiosk.window.on_game_focus(move || {
                 let Some(kiosk) = weak.upgrade() else {
                     return;
                 };
-                if kiosk.is_locked() || kiosk.overlay.is_visible() {
+                if kiosk.is_locked() || kiosk.overlay.is_visible() || kiosk.front.is_recovering() {
+                    return;
+                }
+                if kiosk.front.has_player_choice() {
                     return;
                 }
                 let input = clubshell_winutil::input::idle_duration().unwrap_or(Duration::MAX);
-                if input < GAME_REFOCUS_QUIET {
+                if input < GAME_REFOCUS_QUIET && !kiosk.front.is_settling() {
                     tracing::info!(
                         input_ms = input.as_millis(),
                         "the player came to the shell during the game"
@@ -249,6 +254,11 @@ impl Kiosk {
                 }
                 kiosk.front.reclaim();
             });
+        }
+        // D-120: the game watch (a game that covers the screen without the foreground gets it back).
+        if !dev {
+            let watch = front::spawn_watch(Arc::downgrade(&kiosk));
+            kiosk.tasks.lock().push(watch);
         }
         // The player is back in the Shell after the dock put a program in front of it.
         {
@@ -382,6 +392,13 @@ impl Kiosk {
                 "display change during a game; the Shell is re-placed when it ends"
             );
             *pending = true;
+            drop(pending);
+            // D-120: a game switching its display mode (800×600 exclusive fullscreen) may come up without the
+            // foreground; the watch keeps it in front for a while, and the screen is logged.
+            if let Some(game) = self.front.game_pid() {
+                self.front.settle("display change");
+                front::log_scene_async("display change during the game", game);
+            }
             return;
         }
         drop(pending);
@@ -613,7 +630,7 @@ impl Kiosk {
                 }
             }
             ev::ADMIN_MESSAGE => {
-                if state.game_running() {
+                if state.game_running() && !self.passive_overlay_kept_off("admin message") {
                     self.toast(env.payload.clone(), Some(TOAST_TTL));
                 }
             }
@@ -623,7 +640,7 @@ impl Kiosk {
                 if warning_minutes(env.payload.as_ref()).is_some_and(|m| m > 0) && !self.is_locked()
                 {
                     alert::play_chime();
-                    if state.game_running() {
+                    if state.game_running() && !self.passive_overlay_kept_off("low-time warning") {
                         self.toast(env.payload.clone(), Some(WARNING_TTL));
                     }
                 }
@@ -648,6 +665,13 @@ impl Kiosk {
         if !state.game_running() {
             return; // the React screens handle it
         }
+        if matches!(
+            command.command,
+            ShellCommandKind::ShowAds | ShellCommandKind::ShowMessage
+        ) && self.passive_overlay_kept_off("shell command")
+        {
+            return;
+        }
         match command.command {
             ShellCommandKind::ShowAds => {
                 let ttl = Duration::from_secs(u64::from(self.config.ads.duration_sec.max(1)));
@@ -664,6 +688,31 @@ impl Kiosk {
                 self.show_overlay(OverlayKind::Message, command.args, Some(ttl));
             }
             ShellCommandKind::Lock | ShellCommandKind::Unlock | ShellCommandKind::Reboot => {}
+        }
+    }
+
+    /// D-120: a passive toast (a low-time warning, a staff message, ads) is not shown over a game that owns the display
+    /// in Direct3D exclusive fullscreen (Warcraft III, Counter-Strike 1.6, GTA San Andreas): a topmost window there
+    /// is not seen, or knocks the game out of its mode (a gray or a minimized game). The chime still plays; the
+    /// remote-control indicator is always shown. `kiosk.toastsOverExclusiveFullscreen: true` shows them anyway.
+    fn passive_overlay_kept_off(&self, what: &'static str) -> bool {
+        if self.config.kiosk.toasts_over_exclusive_fullscreen
+            || !clubshell_winutil::process::d3d_exclusive_fullscreen()
+        {
+            return false;
+        }
+        tracing::info!(
+            what,
+            "toast not shown: a game owns the display in Direct3D exclusive fullscreen"
+        );
+        true
+    }
+
+    /// D-120: the player went to the Shell themselves during a game (Alt+Tab, the HUD's "back"): the game watch leaves
+    /// the Shell in front.
+    pub fn player_chose_shell(&self) {
+        if self.is_game_mode() {
+            self.front.player_chose_shell();
         }
     }
 

@@ -1346,6 +1346,8 @@ export const SHELL_CONFIG: ShellConfig = {
     blockCtrlAltDel: false,
     hideCursorAfterSec: 0,
     overlayOnLock: true,
+    gameFrontWatch: true,
+    toastsOverExclusiveFullscreen: false,
     allowVirtualKeyboard: true,
     exitHotkey: 'Ctrl+Alt+Shift+F12',
     adminPinHash: null,

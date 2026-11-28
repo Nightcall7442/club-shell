@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use clubshell_winutil::window::{force_foreground, foreground_window, window_pid};
+use clubshell_winutil::Rect;
 use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::State;
@@ -96,6 +97,12 @@ pub struct WindowDescriptor {
     pub cloaked: bool,
     /// Zero-sized window rectangle.
     pub empty: bool,
+    /// Window rectangle (physical pixels); default when not queried.
+    pub rect: Rect,
+    /// `WS_EX_TOPMOST`: Direct3D puts an exclusive-fullscreen game's window in the topmost band.
+    pub topmost: bool,
+    /// Minimized (`IsIconic`).
+    pub minimized: bool,
 }
 
 /// One program with an open window (`kiosk_open_windows`).
@@ -225,6 +232,11 @@ pub(crate) fn program_windows() -> Vec<WindowDescriptor> {
 /// it as well as the programs). Blocking.
 pub(crate) fn all_windows() -> Vec<WindowDescriptor> {
     native::windows()
+}
+
+/// `hwnd` is minimized (`false` off Windows).
+pub(crate) fn is_minimized(hwnd: isize) -> bool {
+    native::is_minimized(hwnd)
 }
 
 /// Asks every program window of `pids` to close (`WM_CLOSE`, the title bar's ×), never one of the
@@ -423,13 +435,17 @@ mod native {
         AllowSetForegroundWindow, DestroyIcon, GetIconInfo, GetWindow, GetWindowLongW,
         GetWindowRect, IsIconic, PostMessageW, ShowWindowAsync, GWL_EXSTYLE, GW_OWNER, HICON,
         ICONINFO, SW_RESTORE, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST,
     };
+
+    use clubshell_winutil::Rect;
 
     use super::WindowDescriptor;
     use crate::kiosk::window_guard::process_path;
 
-    /// Every top-level window in Z order. Only visible, titled ones get the extra queries: the
-    /// filter drops the rest anyway.
+    /// Every top-level window in Z order. Only visible ones get the extra queries (the filter drops
+    /// the rest anyway), and only titled ones their exe path; the game watch (D-120) reads the styles,
+    /// the rectangle and the minimized state of an untitled game window too.
     pub fn windows() -> Vec<WindowDescriptor> {
         let Ok(list) = enumerate_windows() else {
             return Vec::new();
@@ -445,8 +461,10 @@ mod native {
                     visible: w.visible,
                     ..WindowDescriptor::default()
                 };
-                if d.visible && !d.title.trim().is_empty() {
+                if d.visible {
                     describe(&mut d);
+                }
+                if d.visible && !d.title.trim().is_empty() {
                     d.exe_path = exes
                         .entry(d.pid)
                         .or_insert_with(|| process_path(d.pid).unwrap_or_default())
@@ -465,6 +483,8 @@ mod native {
             d.tool_window = ex & WS_EX_TOOLWINDOW.0 != 0;
             d.app_window = ex & WS_EX_APPWINDOW.0 != 0;
             d.no_activate = ex & WS_EX_NOACTIVATE.0 != 0;
+            d.topmost = ex & WS_EX_TOPMOST.0 != 0;
+            d.minimized = IsIconic(h).as_bool();
             d.owned = GetWindow(h, GW_OWNER).is_ok();
             let mut cloaked = 0u32;
             d.cloaked = DwmGetWindowAttribute(
@@ -477,6 +497,9 @@ mod native {
                 && cloaked != 0;
             let mut r = RECT::default();
             d.empty = GetWindowRect(h, &mut r).is_err() || r.right <= r.left || r.bottom <= r.top;
+            if !d.empty {
+                d.rect = Rect::from(r);
+            }
         }
     }
 
