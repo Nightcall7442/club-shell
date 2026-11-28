@@ -99,6 +99,7 @@ public sealed class AgentWorker : BackgroundService
     private readonly Users.AccountPrefsSync? _accountPrefs;
     private readonly SignInRestoreGate? _restoreGate;
     private readonly Games.IGameReadoption? _readoption;
+    private readonly Users.KioskSelfHeal? _kioskHeal;
 
     private volatile bool _ready;
     private Guid _persistedPcId;
@@ -130,8 +131,10 @@ public sealed class AgentWorker : BackgroundService
         Saves.IPlayerSaves? saves = null,
         Users.AccountPrefsSync? accountPrefs = null,
         SignInRestoreGate? restoreGate = null,
-        Games.IGameReadoption? readoption = null)
+        Games.IGameReadoption? readoption = null,
+        Users.KioskSelfHeal? kioskHeal = null)
     {
+        _kioskHeal = kioskHeal;
         _restoreGate = restoreGate;
         _readoption = readoption;
         ArgumentNullException.ThrowIfNull(hwid);
@@ -291,7 +294,14 @@ public sealed class AgentWorker : BackgroundService
         }
 
         // 3. Policy: cache/file first (§6.1 step 7); the server copy is picked up later by the heartbeat.
+        // D-119: what kiosk mode looked like while the Agent was down (a failed self-update), put right by the policy below.
+        _kioskHeal?.Inspect();
         await RunStepAsync("policy-apply", ApplyInitialPolicyAsync, PolicyTimeout, critical: false, cancellationToken).ConfigureAwait(false);
+        if (_kioskHeal is not null)
+        {
+            await _kioskHeal.HealAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         _policyStore.Watch();
 
         // 4/5. GamesShareMounter and ServerConnection are hosted services already running; log their state only.

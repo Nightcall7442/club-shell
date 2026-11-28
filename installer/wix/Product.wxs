@@ -191,7 +191,18 @@
     <CustomAction Id="CA_UninstallCleanup" DllEntry="WixQuietExec" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
                   Execute="deferred" Impersonate="no" Return="ignore" />
 
+    <!-- 3b. D-119, a backstop: when a real uninstall rolls back after 3 tore kiosk mode down, the restored Agent is started (the
+             MSI's own StopServices rollback normally does it already): at every start
+             it re-applies the kiosk's shell and auto-logon and closes a kiosk desktop (KioskSelfHeal). An upgrade never runs
+             3 (NOT UPGRADINGPRODUCTCODE: the old product's removal inside a major upgrade, and so its rollback, keep kiosk mode). -->
+    <SetProperty Id="CA_UninstallCleanupRollback" Sequence="execute" Before="CA_UninstallCleanupRollback"
+                 Value="&quot;[System64Folder]sc.exe&quot; start ClubShellAgent" />
+    <CustomAction Id="CA_UninstallCleanupRollback" DllEntry="WixQuietExec" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+
     <InstallExecuteSequence>
+      <Custom Action="CA_UninstallCleanupRollback" Before="CA_UninstallCleanup"
+              Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="CA_SeedAgentConfig" After="InstallFiles"
               Condition="NOT Installed AND NOT AGENTJSONEXISTS AND NOT REMOVE" />
       <Custom Action="CA_UpdateAgentServer" After="CA_SeedAgentConfig"

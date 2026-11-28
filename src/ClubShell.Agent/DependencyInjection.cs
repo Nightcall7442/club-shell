@@ -250,8 +250,12 @@ public static class AgentServiceCollectionExtensions
         services.TryAddSingleton<IKioskCredentials>(sp => sp.GetRequiredService<TempUserProvisioner>());
         services.TryAddSingleton<ClubShell.Agent.Server.ServerPcFlags>();
         services.TryAddSingleton<KioskLogonGuard>();
+        // D-119: kiosk mode checked and put right at every Agent start.
+        services.TryAddSingleton<IKioskHealHost, WindowsKioskHealHost>();
+        services.TryAddSingleton<KioskSelfHeal>();
         services.TryAddSingleton<ProfileResetService>();
         services.TryAddSingleton<ClubShell.Agent.Users.IProfileResetTrigger>(sp => sp.GetRequiredService<ProfileResetService>());
+        services.TryAddSingleton<UpdateBlockers>();
 
         services.TryAddSingleton<CrashRecovery>();
         services.TryAddSingleton<AdminMaintenance>();

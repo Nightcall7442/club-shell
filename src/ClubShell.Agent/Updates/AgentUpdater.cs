@@ -12,6 +12,47 @@ using Microsoft.Extensions.Options;
 
 namespace ClubShell.Agent.Updates;
 
+/// <summary>
+/// Something an Agent update must not interrupt (D-119): the profile reset after a session — stopping the service in the
+/// middle of it left the kiosk logging on to a fresh profile without its Shell, a Windows desktop.
+/// </summary>
+public interface IUpdateBlocker
+{
+    /// <summary><see langword="true"/> while the Agent may not be stopped for its update.</summary>
+    bool BlocksAgentUpdate { get; }
+}
+
+/// <summary>
+/// The <see cref="IUpdateBlocker"/>s of this Agent. They add themselves when constructed, so <see cref="AgentUpdater"/>
+/// depends on nothing they depend on.
+/// </summary>
+public sealed class UpdateBlockers
+{
+    private readonly List<IUpdateBlocker> _blockers = new();
+
+    /// <summary>Adds a blocker.</summary>
+    public void Add(IUpdateBlocker blocker)
+    {
+        ArgumentNullException.ThrowIfNull(blocker);
+        lock (_blockers)
+        {
+            _blockers.Add(blocker);
+        }
+    }
+
+    /// <summary><see langword="true"/> while any blocker holds the Agent update back.</summary>
+    public bool Blocked
+    {
+        get
+        {
+            lock (_blockers)
+            {
+                return _blockers.Exists(static b => b.BlocksAgentUpdate);
+            }
+        }
+    }
+}
+
 /// <summary>Delivers update events to the Shell (<c>update.available</c>, <c>update.progress</c>, <c>update.ready</c>); implemented by the IPC server.</summary>
 public interface IUpdateEventSink
 {
@@ -60,12 +101,14 @@ public sealed class AgentUpdater : BackgroundService
     private readonly ILogger<AgentUpdater> _logger;
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly SemaphoreSlim _work = new(1, 1);
+    private readonly UpdateBlockers? _blockers;
     private RSA? _publicKey;
     private bool _disposed;
 
     /// <summary>Creates the updater.</summary>
-    public AgentUpdater(UpdateChecker checker, UpdateDownloader downloader, IUpdateApplier applier, ShellUpdater shell, ISessionService sessions, IUpdateEventSink events, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<AgentUpdater> logger)
+    public AgentUpdater(UpdateChecker checker, UpdateDownloader downloader, IUpdateApplier applier, ShellUpdater shell, ISessionService sessions, IUpdateEventSink events, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<AgentUpdater> logger, UpdateBlockers? blockers = null)
     {
+        _blockers = blockers;
         ArgumentNullException.ThrowIfNull(checker);
         ArgumentNullException.ThrowIfNull(downloader);
         ArgumentNullException.ThrowIfNull(applier);
@@ -506,6 +549,14 @@ public sealed class AgentUpdater : BackgroundService
             if (component == UpdateComponent.Shell)
             {
                 return await _shell.ApplyAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (_blockers?.Blocked == true)
+            {
+                // Remembered like a request under a player: the decision loop applies it within a minute of the reset.
+                SetRequested(component, true);
+                _logger.LogInformation("Agent update {Version} waits for the kiosk profile reset to finish", pending.Version);
+                return new UpdateApplyResponse(true);
             }
 
             await PublishProgressAsync(new UpdateProgress(component, pending.Version, UpdatePhase.Applying, 0, 0, 0)).ConfigureAwait(false);
