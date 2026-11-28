@@ -22,12 +22,13 @@ pub mod keyboard_hook;
 pub mod multi_monitor;
 pub mod open_windows;
 pub mod overlay;
+pub mod switcher;
 pub mod taskbar;
 pub mod window_guard;
 
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use clubshell_protocol::commands::names::events as ev;
@@ -125,6 +126,8 @@ pub struct Kiosk {
     /// The other processes of the app handed the foreground (`hand_off_app`), dropped from the allowlist with it.
     hand_off_extra: Mutex<Vec<u32>>,
     admin_mode: AtomicBool,
+    /// The Alt+Tab in progress (D-113, [`switcher`]).
+    switch: Mutex<Option<switcher::SwitchState>>,
     shut: AtomicBool,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -202,6 +205,7 @@ impl Kiosk {
             external_window: AtomicBool::new(false),
             hand_off_extra: Mutex::new(Vec::new()),
             admin_mode: AtomicBool::new(dev),
+            switch: Mutex::new(None),
             shut: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
         });
@@ -217,6 +221,7 @@ impl Kiosk {
         }
         let consumer = spawn_hotkey_consumer(
             app.clone(),
+            Arc::downgrade(&kiosk),
             Arc::clone(&kiosk.window),
             Arc::clone(&kiosk.overlay),
             hotkey_rx,
@@ -663,8 +668,12 @@ impl Kiosk {
     }
 
     fn toast(&self, payload: Option<serde_json::Value>, ttl: Option<Duration>) {
-        // The HUD is open (the player is extending their time): a toast would replace it.
-        if self.overlay.kind() == OverlayKind::Hud {
+        // The HUD is open (the player is extending their time) or the player is switching windows: a toast would
+        // replace it.
+        if matches!(
+            self.overlay.kind(),
+            OverlayKind::Hud | OverlayKind::Switcher
+        ) {
             return;
         }
         if self.is_locked() {
@@ -703,6 +712,7 @@ impl KioskControl for Kiosk {
         if locked {
             // A program the dock put in front must not stay usable over the lock screen.
             self.end_hand_off();
+            self.cancel_switch();
         }
         self.window.set_locked(locked);
         if !self.dev {
@@ -786,12 +796,19 @@ impl KioskControl for Kiosk {
 /// natively as well, so the panel comes up even while the main webview is busy).
 fn spawn_hotkey_consumer(
     app: AppHandle,
+    kiosk: Weak<Kiosk>,
     window: Arc<WindowGuard>,
     overlay: Arc<Overlay>,
     mut rx: mpsc::UnboundedReceiver<keyboard_hook::HotkeyEvent>,
 ) -> JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         while let Some(event) = rx.recv().await {
+            if event.kind.is_switch() {
+                if let Some(kiosk) = kiosk.upgrade() {
+                    kiosk.on_switch(event.kind).await;
+                }
+                continue;
+            }
             if event.kind.is_internal() {
                 if let Err(e) = window.toggle_fullscreen() {
                     tracing::warn!(error = %e, "fullscreen toggle failed");

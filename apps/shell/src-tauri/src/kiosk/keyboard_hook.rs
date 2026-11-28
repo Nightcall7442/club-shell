@@ -6,6 +6,11 @@
 //!
 //! Windows allows one low-level keyboard hook per process, so the Alt+Tab chords, policy chords and
 //! hotkeys all live in this single filter; [`super::alt_tab`] only handles the window side.
+//!
+//! Alt+Tab (D-113) is the kiosk's own switcher, never Windows': while the switcher is on, `Alt+Tab` /
+//! `Alt+Shift+Tab` are swallowed and become [`HotkeyKind::SwitchNext`] / [`HotkeyKind::SwitchPrev`],
+//! the Alt release commits ([`HotkeyKind::SwitchCommit`], the key itself passes so no program keeps
+//! Alt "held") and `Esc` cancels; see [`switch_key`] and [`super::switcher`].
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -61,6 +66,14 @@ pub enum HotkeyKind {
     Blocked,
     /// Dev only: toggles the main window's fullscreen state in Rust.
     DevFullscreen,
+    /// Alt+Tab / Alt+→: the kiosk switcher opens or moves to the next window (handled natively).
+    SwitchNext,
+    /// Alt+Shift+Tab / Alt+←: the switcher moves to the previous window.
+    SwitchPrev,
+    /// Alt released while switching: the selected window goes to the front.
+    SwitchCommit,
+    /// Esc while switching: the switcher closes, nothing changes.
+    SwitchCancel,
 }
 
 impl HotkeyKind {
@@ -76,6 +89,10 @@ impl HotkeyKind {
             Self::Hud => "hud",
             Self::Blocked => "blocked",
             Self::DevFullscreen => "devFullscreen",
+            Self::SwitchNext => "switchNext",
+            Self::SwitchPrev => "switchPrev",
+            Self::SwitchCommit => "switchCommit",
+            Self::SwitchCancel => "switchCancel",
         }
     }
 
@@ -95,7 +112,63 @@ impl HotkeyKind {
 
     /// Handled in Rust; never forwarded to the webview.
     pub const fn is_internal(self) -> bool {
-        matches!(self, Self::DevFullscreen)
+        matches!(
+            self,
+            Self::DevFullscreen
+                | Self::SwitchNext
+                | Self::SwitchPrev
+                | Self::SwitchCommit
+                | Self::SwitchCancel
+        )
+    }
+
+    /// One of the kiosk switcher's events.
+    pub const fn is_switch(self) -> bool {
+        matches!(
+            self,
+            Self::SwitchNext | Self::SwitchPrev | Self::SwitchCommit | Self::SwitchCancel
+        )
+    }
+}
+
+/// What a key means to the kiosk switcher (D-113).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchKey {
+    /// Not the switcher's: the rest of the filter decides.
+    Ignore,
+    /// Swallowed and reported: one step (`reverse` = backwards).
+    Step { reverse: bool },
+    /// Alt released while switching: reported, and the key passes (programs saw Alt go down).
+    Commit,
+    /// Esc while switching: swallowed and reported.
+    Cancel,
+    /// Swallowed, nothing to report (the key-up of a swallowed key-down).
+    Swallow,
+}
+
+/// The switcher's reading of `ev`; `switching` is whether an Alt+Tab is in progress (Alt still held).
+/// `Ctrl+Alt+Tab` and `Win+…` are not the switcher's (they stay blocked by the chord set).
+pub fn switch_key(ev: &KeyEvent, switching: bool) -> SwitchKey {
+    let is_alt = matches!(ev.vk, vk::MENU | vk::LMENU | vk::RMENU);
+    if ev.vk == vk::TAB && ev.alt && !ev.ctrl && !ev.win {
+        return if ev.key_up {
+            SwitchKey::Swallow
+        } else {
+            SwitchKey::Step { reverse: ev.shift }
+        };
+    }
+    if !switching {
+        return SwitchKey::Ignore;
+    }
+    match ev.vk {
+        _ if is_alt && ev.key_up => SwitchKey::Commit,
+        vk::ESCAPE if ev.key_up => SwitchKey::Swallow,
+        vk::ESCAPE => SwitchKey::Cancel,
+        vk::LEFT | vk::RIGHT if ev.key_up => SwitchKey::Swallow,
+        vk::LEFT | vk::RIGHT => SwitchKey::Step {
+            reverse: ev.vk == vk::LEFT,
+        },
+        _ => SwitchKey::Ignore,
     }
 }
 
@@ -211,8 +284,8 @@ impl HookPolicy {
     }
 
     /// Subset kept while a game runs: `Win` chords (Start menu / desktop) and `Ctrl+Shift+Esc`
-    /// (Task Manager); everything else (`Alt+F4`, `PrintScreen`, `Alt+Tab`, …) is released so games
-    /// and their overlays keep working.
+    /// (Task Manager); everything else (`Alt+F4`, `PrintScreen`, …) is released so games and their
+    /// overlays keep working. `Alt+Tab` never reaches this set while the kiosk switcher is on (D-113).
     pub fn game_combos(&self) -> Vec<BlockedCombo> {
         self.combos()
             .into_iter()
@@ -245,6 +318,10 @@ struct Shared {
     paused: AtomicBool,
     lock_all: AtomicBool,
     game_mode: AtomicBool,
+    /// The kiosk switcher takes Alt+Tab (D-113); off in dev mode, where Windows' own switcher works.
+    switcher: AtomicBool,
+    /// An Alt+Tab is in progress: Alt is still held after a swallowed Tab.
+    switching: AtomicBool,
     dev: bool,
     /// Shell window; in dev mode hotkeys fire only while it is the foreground window.
     hwnd: isize,
@@ -263,6 +340,42 @@ impl Shared {
         }
         slot.store(now, Ordering::Relaxed);
         true
+    }
+
+    /// The switcher's part of the filter: `None` when the key is not the switcher's.
+    fn switch(&self, ev: &KeyEvent) -> Option<HookAction> {
+        if !self.switcher.load(Ordering::Relaxed) {
+            return None;
+        }
+        let send = |kind: HotkeyKind, combo: &str| {
+            let _ = self.tx.send(HotkeyEvent {
+                kind,
+                combo: combo.to_owned(),
+            });
+        };
+        match switch_key(ev, self.switching.load(Ordering::Relaxed)) {
+            SwitchKey::Ignore => None,
+            SwitchKey::Swallow => Some(HookAction::Block),
+            SwitchKey::Step { reverse } => {
+                self.switching.store(true, Ordering::Relaxed);
+                if reverse {
+                    send(HotkeyKind::SwitchPrev, "Alt+Shift+Tab");
+                } else {
+                    send(HotkeyKind::SwitchNext, "Alt+Tab");
+                }
+                Some(HookAction::Block)
+            }
+            SwitchKey::Commit => {
+                self.switching.store(false, Ordering::Relaxed);
+                send(HotkeyKind::SwitchCommit, "Alt");
+                Some(HookAction::Pass)
+            }
+            SwitchKey::Cancel => {
+                self.switching.store(false, Ordering::Relaxed);
+                send(HotkeyKind::SwitchCancel, "Alt+Esc");
+                Some(HookAction::Block)
+            }
+        }
     }
 
     fn decide(&self, ev: &KeyEvent) -> HookAction {
@@ -302,6 +415,9 @@ impl Shared {
         }
         if self.paused.load(Ordering::Relaxed) {
             return HookAction::Pass;
+        }
+        if let Some(action) = self.switch(ev) {
+            return action;
         }
         let matched = {
             let combos = if game {
@@ -369,6 +485,8 @@ impl KeyboardHook {
             paused: AtomicBool::new(false),
             lock_all: AtomicBool::new(false),
             game_mode: AtomicBool::new(false),
+            switcher: AtomicBool::new(!dev),
+            switching: AtomicBool::new(false),
             dev,
             hwnd: shell_hwnd,
             feed,
@@ -457,6 +575,25 @@ impl KeyboardHook {
         self.shared.game_mode.load(Ordering::Relaxed)
     }
 
+    /// The kiosk switcher takes Alt+Tab (on from the start outside dev mode; ignored in dev mode).
+    pub fn set_switcher(&self, on: bool) {
+        self.shared
+            .switcher
+            .store(on && !self.shared.dev, Ordering::Relaxed);
+        if !on {
+            self.shared.switching.store(false, Ordering::Relaxed);
+        }
+    }
+
+    pub fn is_switcher(&self) -> bool {
+        self.shared.switcher.load(Ordering::Relaxed)
+    }
+
+    /// Forgets an Alt+Tab in progress (the kiosk cancelled it: lock, no session).
+    pub fn end_switching(&self) {
+        self.shared.switching.store(false, Ordering::Relaxed);
+    }
+
     /// Lock-all: every key (except hotkeys) and every mouse button/wheel event is swallowed. Installs
     /// the mouse hook on first use; a no-op in dev mode.
     pub fn set_lock_all(&self, on: bool) {
@@ -464,6 +601,7 @@ impl KeyboardHook {
             return;
         }
         self.shared.lock_all.store(on, Ordering::Relaxed);
+        self.shared.switching.store(false, Ordering::Relaxed);
         if !on {
             return;
         }
@@ -627,6 +765,8 @@ mod tests {
             paused: AtomicBool::new(false),
             lock_all: AtomicBool::new(false),
             game_mode: AtomicBool::new(false),
+            switcher: AtomicBool::new(false),
+            switching: AtomicBool::new(false),
             dev: false,
             hwnd: 0,
             feed: Arc::clone(&feed),
@@ -698,5 +838,159 @@ mod tests {
             feed.since() < std::time::Duration::from_secs(1),
             "activity recorded"
         );
+    }
+
+    fn alt(vk_code: u32, shift: bool, key_up: bool) -> KeyEvent {
+        KeyEvent {
+            key_up,
+            ..key(vk_code, false, true, shift, false)
+        }
+    }
+
+    #[test]
+    fn switch_keys_read_alt_tab_the_alt_release_and_esc() {
+        assert_eq!(
+            switch_key(&alt(vk::TAB, false, false), false),
+            SwitchKey::Step { reverse: false }
+        );
+        assert_eq!(
+            switch_key(&alt(vk::TAB, true, false), true),
+            SwitchKey::Step { reverse: true }
+        );
+        assert_eq!(
+            switch_key(&alt(vk::TAB, false, true), true),
+            SwitchKey::Swallow
+        );
+        // Ctrl+Alt+Tab and Win+Tab are not the switcher's: the chord set keeps blocking them.
+        assert_eq!(
+            switch_key(&key(vk::TAB, true, true, false, false), false),
+            SwitchKey::Ignore
+        );
+        assert_eq!(
+            switch_key(&key(vk::TAB, false, false, false, true), false),
+            SwitchKey::Ignore
+        );
+        assert_eq!(
+            switch_key(&key(vk::TAB, false, false, false, false), true),
+            SwitchKey::Ignore
+        );
+        // Alt up commits only while switching; a lone Alt tap stays the program's.
+        let alt_up = KeyEvent {
+            key_up: true,
+            ..key(vk::LMENU, false, false, false, false)
+        };
+        assert_eq!(switch_key(&alt_up, true), SwitchKey::Commit);
+        assert_eq!(switch_key(&alt_up, false), SwitchKey::Ignore);
+        assert_eq!(
+            switch_key(
+                &KeyEvent {
+                    vk: vk::RMENU,
+                    ..alt_up
+                },
+                true
+            ),
+            SwitchKey::Commit
+        );
+        assert_eq!(
+            switch_key(&alt(vk::ESCAPE, false, false), true),
+            SwitchKey::Cancel
+        );
+        assert_eq!(
+            switch_key(&alt(vk::ESCAPE, false, true), true),
+            SwitchKey::Swallow
+        );
+        assert_eq!(
+            switch_key(&alt(vk::ESCAPE, false, false), false),
+            SwitchKey::Ignore
+        );
+        assert_eq!(
+            switch_key(&alt(vk::LEFT, false, false), true),
+            SwitchKey::Step { reverse: true }
+        );
+        assert_eq!(
+            switch_key(&alt(vk::RIGHT, false, false), true),
+            SwitchKey::Step { reverse: false }
+        );
+        assert_eq!(
+            switch_key(&alt(vk::LEFT, false, false), false),
+            SwitchKey::Ignore
+        );
+        assert!(HotkeyKind::SwitchCommit.is_internal() && HotkeyKind::SwitchNext.is_switch());
+        assert!(!HotkeyKind::Hud.is_switch() && !HotkeyKind::Hud.is_internal());
+    }
+
+    #[test]
+    fn the_switcher_takes_alt_tab_in_the_shell_and_in_a_game() {
+        let cfg = ShellConfig::defaults();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let policy = HookPolicy::from_config(&cfg.kiosk, &[]);
+        let shared = Arc::new(Shared {
+            combos: RwLock::new(policy.combos()),
+            game_combos: RwLock::new(policy.game_combos()),
+            hotkeys: RwLock::new(default_hotkeys(&cfg.kiosk, false)),
+            policy: Mutex::new(policy),
+            paused: AtomicBool::new(false),
+            lock_all: AtomicBool::new(false),
+            game_mode: AtomicBool::new(false),
+            switcher: AtomicBool::new(true),
+            switching: AtomicBool::new(false),
+            dev: false,
+            hwnd: 0,
+            feed: ActivityFeed::new(),
+            tx,
+            last_hotkey_ms: AtomicU64::new(0),
+            last_blocked_ms: AtomicU64::new(0),
+        });
+        let filter = key_filter(Arc::clone(&shared));
+        let alt_up = KeyEvent {
+            key_up: true,
+            ..key(vk::LMENU, false, false, false, false)
+        };
+        for game in [false, true] {
+            shared.game_mode.store(game, Ordering::Relaxed);
+            assert_eq!(filter(&alt(vk::TAB, false, false)), HookAction::Block);
+            assert_eq!(rx.try_recv().unwrap().kind, HotkeyKind::SwitchNext);
+            assert_eq!(filter(&alt(vk::TAB, false, true)), HookAction::Block);
+            assert_eq!(filter(&alt(vk::TAB, true, false)), HookAction::Block);
+            assert_eq!(rx.try_recv().unwrap().kind, HotkeyKind::SwitchPrev);
+            assert_eq!(filter(&alt_up), HookAction::Pass, "programs see Alt go up");
+            assert_eq!(rx.try_recv().unwrap().kind, HotkeyKind::SwitchCommit);
+            assert!(!shared.switching.load(Ordering::Relaxed));
+            assert_eq!(filter(&alt_up), HookAction::Pass);
+            assert!(
+                rx.try_recv().is_err(),
+                "a lone Alt release is nobody's business"
+            );
+        }
+        shared.game_mode.store(false, Ordering::Relaxed);
+        assert_eq!(filter(&alt(vk::TAB, false, false)), HookAction::Block);
+        assert_eq!(rx.try_recv().unwrap().kind, HotkeyKind::SwitchNext);
+        assert_eq!(filter(&alt(vk::ESCAPE, false, false)), HookAction::Block);
+        assert_eq!(rx.try_recv().unwrap().kind, HotkeyKind::SwitchCancel);
+        // Not the switcher's: Ctrl+Alt+Tab stays a blocked chord, Win stays blocked, Alt+F4 on the Shell too.
+        std::thread::sleep(std::time::Duration::from_millis(1050));
+        assert_eq!(
+            filter(&key(vk::TAB, true, true, false, false)),
+            HookAction::Block
+        );
+        assert_eq!(rx.try_recv().unwrap().kind, HotkeyKind::Blocked);
+        assert_eq!(
+            filter(&key(vk::LWIN, false, false, false, true)),
+            HookAction::Block
+        );
+        assert_eq!(
+            filter(&key(vk::F1 + 3, false, true, false, false)),
+            HookAction::Block
+        );
+        // The HUD chord is still a hotkey.
+        assert_eq!(
+            filter(&key(u32::from(b'H'), true, false, true, false)),
+            HookAction::Block
+        );
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|e| e.kind == HotkeyKind::Hud));
+        // Lock-all swallows everything, Alt+Tab included, and reports nothing to the switcher.
+        shared.lock_all.store(true, Ordering::Relaxed);
+        assert_eq!(filter(&alt(vk::TAB, false, false)), HookAction::Block);
+        assert!(rx.try_recv().is_err());
     }
 }

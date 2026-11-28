@@ -2,8 +2,8 @@
 <#
 .SYNOPSIS
     Uninstalls the ClubShell Agent: stops and removes the service, restores explorer.exe as the shell, clears
-    auto-logon, turns USB storage back on, removes ClubShell firewall rules and the hosts-file block, and optionally
-    purges data and the kiosk user.
+    auto-logon, turns USB storage back on, gives back the browser policies the Agent wrote (D-112), removes ClubShell
+    firewall rules and the hosts-file block, and optionally purges data and the kiosk user.
 .DESCRIPTION
     Reverses install.ps1 / the Agent's runtime policy. Safe and logged; supports -WhatIf. The Agent normally restores
     the shell and auto-logon when a policy is reverted, but this script re-asserts those in case the service is gone.
@@ -155,6 +155,51 @@ $hidClass = '{745a17a0-74d3-11d0-b6fe-00a0c9f57da2}'
 if ((Get-ItemProperty -LiteralPath "$deviceInstall\DenyDeviceClasses" -Name '1' -ErrorAction SilentlyContinue).'1' -eq $hidClass) {
     Remove-RegistryValueSafe -Path "$deviceInstall\DenyDeviceClasses" -Name '1'
     Set-ItemProperty -LiteralPath $deviceInstall -Name 'DenyDeviceClasses' -Value 0 -Type DWord -ErrorAction SilentlyContinue
+}
+
+# 2c. Browser policies (D-112: Chrome incognito / Edge InPrivate forced, ...). Only what the Agent wrote, from its ledger
+# (HKLM\SOFTWARE\ClubShell\BrowserPolicy: value 'key|name' = {"wrote":N,"prior":{kind,number,text}|absent}); a value that
+# no longer holds what the Agent wrote is someone else's now and stays, so do the club's own policies. ----------------
+$browserLedger = 'HKLM:\SOFTWARE\ClubShell\BrowserPolicy'
+if (Test-Path -LiteralPath $browserLedger) {
+    $ledger = Get-Item -LiteralPath $browserLedger
+    $restored = 0
+    foreach ($entryName in $ledger.GetValueNames()) {
+        $parts = $entryName -split '\|', 2
+        if ($parts.Count -ne 2) { continue }
+        $path = "HKLM:\$($parts[0])"
+        $name = $parts[1]
+        try { $entry = [string]$ledger.GetValue($entryName) | ConvertFrom-Json } catch { continue }
+        $current = (Get-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue).$name
+        if ($null -eq $current -or [string]$current -ne [string]$entry.wrote) { continue }
+        if (-not $PSCmdlet.ShouldProcess("$path\$name", 'Give back browser policy value')) { continue }
+        $prior = $entry.PSObject.Properties['prior']
+        if ($prior -and $null -ne $prior.Value) {
+            $kind = [string]$prior.Value.kind
+            if ($kind -eq 'string') {
+                Set-ItemProperty -LiteralPath $path -Name $name -Value ([string]$prior.Value.text) -Type String
+            } elseif ($kind -eq 'qWord') {
+                Set-ItemProperty -LiteralPath $path -Name $name -Value ([long]$prior.Value.number) -Type QWord
+            } else {
+                Set-ItemProperty -LiteralPath $path -Name $name -Value ([int]$prior.Value.number) -Type DWord
+            }
+        } else {
+            Remove-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue
+        }
+        $restored++
+    }
+    if ($PSCmdlet.ShouldProcess($browserLedger, 'Remove browser policy ledger')) {
+        Remove-Item -LiteralPath $browserLedger -Recurse -Force -ErrorAction SilentlyContinue
+        # Policy keys left empty go (never SOFTWARE\Policies\Microsoft itself).
+        foreach ($key in 'Google\Chrome', 'Google', 'Microsoft\Edge', 'YandexBrowser') {
+            $full = "HKLM:\SOFTWARE\Policies\$key"
+            $item = Get-Item -LiteralPath $full -ErrorAction SilentlyContinue
+            if ($item -and $item.ValueCount -eq 0 -and $item.SubKeyCount -eq 0) {
+                Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    Write-Host "Gave back $restored browser policy value(s)."
 }
 
 # 3. Firewall rules ('ClubShell-*'). -----------------------------------------------------------

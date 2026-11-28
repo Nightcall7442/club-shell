@@ -406,6 +406,22 @@ export default function ClubPage(): JSX.Element {
             </div>
           </Section>
 
+          <Section title={t('Браузер на ПК')}>
+            {/* D-112: the agent writes the browsers' policies; off, it removes exactly what it wrote. */}
+            <div className="flex flex-col gap-3 md:max-w-xl">
+              <Toggle
+                label={t('Браузер всегда в режиме инкогнито')}
+                checked={s.limits.browserIncognito !== false}
+                onChange={(v) => st.set('limits', { ...s.limits, browserIncognito: v })}
+              />
+              <p className="-mt-1 pl-14 text-[11.5px] leading-4 text-muted">
+                {t(
+                  'Chrome, Edge и Яндекс Браузер на ПК всегда открываются в режиме инкогнито, как бы их ни запустили: из каталога, из лаунчера игры, по ссылке. Вход в аккаунт браузера, синхронизация и сохранение паролей выключены — после игрока не остаются история, cookie и входы на сайты.',
+                )}
+              </p>
+            </div>
+          </Section>
+
           <Section title={t('Ограничения')}>
             {/* D-108: the minors' night curfew — the server ends their sessions at the start and refunds unused time. */}
             <div className="flex flex-col gap-3 md:max-w-xl">

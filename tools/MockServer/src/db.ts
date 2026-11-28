@@ -973,7 +973,7 @@ interface ClubForShell {
     afterMinutes: number;
     items: { url: string; type: 'image' | 'video'; durationSec: number }[];
   };
-  limits?: { selfSignup?: boolean; warningMinutes?: number[] | null };
+  limits?: { selfSignup?: boolean; warningMinutes?: number[] | null; browserIncognito?: boolean };
 }
 
 /** The low-time marks without the owner's choice (D-109). */
@@ -1045,6 +1045,8 @@ export function agentConfigFor(pc: PcRecord): AgentServerConfig {
     games: {
       accountPool: { enabled: true, leaseTtlSec: 14400, releaseOnExit: true },
       cloudSave: { enabled: true, maxMb: 512 },
+      // D-112: as the server (AgentConfig.GamesOf), beyond the contract.
+      browser: { incognito: clubDoc()?.limits?.browserIncognito !== false },
     },
     storage: null,
     updates: { channel: 'stable', checkIntervalSec: 3600, applyWindow: { from: '04:00', to: '07:00' } },

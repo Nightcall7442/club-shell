@@ -45,7 +45,7 @@ public static class ClubSettingsEndpoints
         ["branding", "features", "zones", "pricing", "groups", "bonusTiers", "happyHours", "loyalty", "limits", "catalog", "banners", "rulesText", "stock"];
 
     /// <summary>Sections whose change reaches <c>AgentServerConfig</c> (§5.9).</summary>
-    private static readonly string[] ConfigSections = ["features", "branding", "catalog", "rulesText", "banners", "screensaver", "selfSignup", "warningMinutes", "curfew"];
+    private static readonly string[] ConfigSections = ["features", "branding", "catalog", "rulesText", "banners", "screensaver", "selfSignup", "warningMinutes", "curfew", "browserIncognito"];
 
     /// <summary><c>notifications.bigTopupAt</c> when the owner has not set one (the mock's default, 200 000 sum).</summary>
     public const long DefaultBigTopupAt = 20_000_000;
@@ -118,6 +118,9 @@ public static class ClubSettingsEndpoints
         {
             curfew["minorCurfewEnabled"] ??= true;
             curfew["minorCurfewEnd"] ??= "06:00";
+
+            // D-112: the PCs' browsers always private until the owner turns it off (AgentConfig.BrowserIncognitoOf).
+            curfew["browserIncognito"] ??= true;
         }
 
         // D-107: the birthday gift, off with an example amount until the owner turns it on; fired — gifts in the last year.
@@ -234,6 +237,7 @@ public static class ClubSettingsEndpoints
             var selfSignup = SelfSignupOn(settings);
             var warningMinutes = Sessions.Billing.ClubPricing.WarningMinutesOf(settings.ToJsonString());
             var curfew = CurfewOf(settings, timeZone);
+            var browserIncognito = AgentConfig.BrowserIncognitoOf(settings.ToJsonString());
             foreach (var key in Plain.Where(k => body.TryGetProperty(k, out _)))
             {
                 var next = JsonNode.Parse(body.GetProperty(key).GetRawText());
@@ -261,6 +265,12 @@ public static class ClubSettingsEndpoints
             if (CurfewOf(settings, timeZone) != curfew)
             {
                 changed.Add("curfew");
+            }
+
+            // D-112: the agents write the browsers' policies from their config (games.browser.incognito).
+            if (AgentConfig.BrowserIncognitoOf(settings.ToJsonString()) != browserIncognito)
+            {
+                changed.Add("browserIncognito");
             }
 
             if (body.TryGetProperty("control", out var control))
@@ -454,7 +464,7 @@ public static class ClubSettingsEndpoints
                 throw ApiException.Validation("limits.minorAge", "max");
             }
 
-            foreach (var name in new[] { "guestPostpaid", "cashOutOwnerOnly", "selfSignup", "minorCurfewEnabled" })
+            foreach (var name in new[] { "guestPostpaid", "cashOutOwnerOnly", "selfSignup", "minorCurfewEnabled", "browserIncognito" })
             {
                 if (limits.TryGetProperty(name, out var v) && v.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
                 {

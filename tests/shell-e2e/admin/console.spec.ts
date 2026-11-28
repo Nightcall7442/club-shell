@@ -960,6 +960,43 @@ test('the owner sets the screensaver of the free PCs on «Экран игрок�
   }
 });
 
+test('the PCs browsers are private by default and the owner can turn it off on «Экран игрока» (D-112)', async ({
+  page,
+  request,
+}) => {
+  const owner = await tokenFor(request, OWNER_PIN);
+  type Limits = Record<string, unknown> & { browserIncognito?: boolean };
+  const limits = async (): Promise<Limits> =>
+    ((await (await request.get(`${API}/admin/club`, { headers: auth(owner) })).json()) as { limits: Limits }).limits;
+  const pc = await registerAgent(request, 'browser');
+  const incognito = async (): Promise<boolean> =>
+    (
+      (await (await agentCall(request, pc, 'GET', `/agents/${pc.pcId}/config`)).json()) as {
+        games: { browser: { incognito: boolean } };
+      }
+    ).games.browser.incognito;
+  try {
+    expect((await limits()).browserIncognito).toBe(true);
+    expect(await incognito()).toBe(true);
+
+    await signIn(page, OWNER_PIN);
+    await page.goto('/#/club');
+    const toggle = page.getByRole('switch', { name: 'Браузер всегда в режиме инкогнито' });
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Сохранено' })).toBeVisible();
+
+    expect((await limits()).browserIncognito).toBe(false);
+    expect(await incognito()).toBe(false);
+  } finally {
+    await request.patch(`${API}/admin/club`, {
+      headers: auth(owner),
+      data: { limits: { ...(await limits()), browserIncognito: true } },
+    });
+  }
+});
+
 test('the owner uploads the club logo and picks the PCs theme under «Интерфейс и логотипы»; the PCs get both (D-93)', async ({
   page,
   request,

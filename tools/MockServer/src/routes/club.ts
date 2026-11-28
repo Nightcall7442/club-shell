@@ -564,6 +564,8 @@ export function clubRoutes(app: FastifyInstance): void {
         // D-108: the curfew is on, 22:00–06:00, unless the owner changed it.
         minorCurfewEnabled: c.limits.minorCurfewEnabled ?? true,
         minorCurfewEnd: c.limits.minorCurfewEnd ?? '06:00',
+        // D-112: the PCs' browsers always private unless the owner turned it off.
+        browserIncognito: c.limits.browserIncognito ?? true,
       },
       catalog: c.catalog,
       banners: c.banners,
@@ -612,7 +614,13 @@ export function clubRoutes(app: FastifyInstance): void {
         if (typeof v !== 'number' || !Number.isSafeInteger(v)) throw errors.validation(`limits.${name}`, 'format');
         if (v < 0) throw errors.validation(`limits.${name}`, 'min');
       }
-      for (const name of ['guestPostpaid', 'cashOutOwnerOnly', 'selfSignup', 'minorCurfewEnabled']) {
+      for (const name of [
+        'guestPostpaid',
+        'cashOutOwnerOnly',
+        'selfSignup',
+        'minorCurfewEnabled',
+        'browserIncognito',
+      ]) {
         const v = limits[name];
         if (v !== undefined && v !== null && typeof v !== 'boolean')
           throw errors.validation(`limits.${name}`, 'format');
@@ -638,6 +646,7 @@ export function clubRoutes(app: FastifyInstance): void {
     if ('screensaver' in b) c.screensaver = parseScreensaver(b['screensaver']);
     const selfSignupBefore = c.limits.selfSignup === true;
     const marksBefore = warningMinutesOf(c.limits.warningMinutes).join(',');
+    const incognitoBefore = c.limits.browserIncognito !== false;
     for (const k of keys) {
       if (k in b) (c as unknown as Record<string, unknown>)[k] = b[k];
     }
@@ -645,6 +654,8 @@ export function clubRoutes(app: FastifyInstance): void {
     if ((c.limits.selfSignup === true) !== selfSignupBefore) bumpCatalog();
     // ... and so do the low-time marks (session.warningMinutes, D-109).
     else if (warningMinutesOf(c.limits.warningMinutes).join(',') !== marksBefore) bumpCatalog();
+    // ... and so does the browser switch (games.browser.incognito, D-112).
+    else if ((c.limits.browserIncognito !== false) !== incognitoBefore) bumpCatalog();
     if ('control' in b) {
       // Thresholds must stay usable numbers whatever the client sent.
       const n = (v: unknown, fallback: number, min: number, max: number): number =>

@@ -1199,6 +1199,8 @@ export interface ClubSettings {
     minorCurfewEnabled?: boolean;
     /** D-108: the end of the forbidden hours, `HH:mm` (absent — 06:00). */
     minorCurfewEnd?: string;
+    /** D-112: the PCs' browsers (Chrome, Edge, Yandex) always private; absent — on. */
+    browserIncognito?: boolean;
   };
   /** D-107: the birthday gift («День рождения» of «Автоматизация»); absent from an older server. */
   birthdayGift?: BirthdayGift;

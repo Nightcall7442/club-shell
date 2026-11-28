@@ -40,6 +40,7 @@ public sealed class GameHandlers : IIpcHandlerGroup
     private readonly RunningApps _running;
     private readonly IAppProcessSource _sessionProcesses;
     private readonly ProcessKiller _killer;
+    private readonly IOptionsMonitor<AgentSettings> _settings;
 
     /// <summary>
     /// Creates the group. <paramref name="allowlist"/> is optional; without it only <see cref="App.Allowed"/> gates app
@@ -78,6 +79,7 @@ public sealed class GameHandlers : IIpcHandlerGroup
         _running = runningApps;
         _sessionProcesses = sessionProcesses;
         _killer = killer;
+        _settings = settings;
         _library = library;
         _media = media;
         _launch = launch;
@@ -231,7 +233,10 @@ public sealed class GameHandlers : IIpcHandlerGroup
         var spec = new ProcessStartSpec
         {
             Exe = app.ExePath,
-            Args = GameLaunchService.SanitizeArgs(request.Args),
+            // D-112: a browser from the catalogue opens a private window (the policies force it anyway).
+            Args = _settings.CurrentValue.Games.Browser.Incognito
+                ? BrowserLaunchArgs.WithPrivateWindow(app.ExePath, GameLaunchService.SanitizeArgs(request.Args))
+                : GameLaunchService.SanitizeArgs(request.Args),
             WorkingDir = Path.GetDirectoryName(app.ExePath),
             SessionId = (uint)sessionId,
         };
