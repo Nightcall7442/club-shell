@@ -15,6 +15,11 @@
     reset (cache\profile-keep). USB storage is switched back on (USBSTOR Start=3, the policy's HID block removed) so
     the image carries Windows' own state; the agent applies the club's policy again at the first boot of each clone.
 
+    The browser policies the agent wrote (D-112: Chrome incognito and Edge InPrivate forced, no browser sign-in, sync
+    or saved passwords; HKLM\SOFTWARE\Policies) stay in the image on purpose, with their ledger
+    (HKLM\SOFTWARE\ClubShell\BrowserPolicy): a clone's browsers are private from its first boot, and its agent keeps or
+    removes them as the club's switch says. uninstall.ps1 gives back exactly those values.
+
     The agent keeps the club key DPAPI-wrapped in secure\club.key (machine scope) and blanks it in agent.json. A clone
     whose machine keys differ (sysprep) could not open that file, so the script puts the key back into agent.json and
     deletes secure\club.key: each clone's agent moves it into its own secure\club.key at the first start.

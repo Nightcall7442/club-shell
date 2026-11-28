@@ -184,6 +184,10 @@ public static class AgentServiceCollectionExtensions
         services.AddSingleton<IPolicyModule, UsbPolicyModule>();
         services.AddSingleton<IPolicyModule, WebFilterPolicyModule>();
 
+        // D-112: browsers always private (HKLM\SOFTWARE\Policies, owner's switch games.browser.incognito).
+        services.TryAddSingleton<IPolicyValueStore, RegistryPolicyValueStore>();
+        services.TryAddSingleton<BrowserPrivacyService>();
+
         services.TryAddSingleton<PolicyEnforcer>();
         services.TryAddSingleton<IPolicyEnforcer>(sp => sp.GetRequiredService<PolicyEnforcer>());
     }
@@ -368,6 +372,7 @@ public static class AgentServiceCollectionExtensions
         services.AddHostedService<TelemetryReporter>();
         services.AddHostedService(sp => sp.GetRequiredService<PowerScheduler>());
         services.AddHostedService(sp => sp.GetRequiredService<GamesShareMounter>());
+        services.AddHostedService(sp => sp.GetRequiredService<BrowserPrivacyService>());
         services.AddHostedService(sp => sp.GetRequiredService<AntiCheatMonitor>());
         services.AddHostedService(sp => sp.GetRequiredService<AgentUpdater>());
         services.AddHostedService(sp => sp.GetRequiredService<ShellWatchdog>());

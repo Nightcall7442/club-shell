@@ -19,6 +19,7 @@ import { useKioskEvent } from '@/hooks/useTauriEvent';
 import { api, type OverlayKind } from '@/lib/tauri';
 import { AdsCarousel, type AdItem } from '@/screens/Idle/AdsCarousel';
 import { HudScreen } from '@/screens/Overlay/HudScreen';
+import { SwitcherOverlay } from '@/screens/Overlay/SwitcherOverlay';
 import { useAuthStore } from '@/store/auth';
 import { selectHasSession, selectIsLocked, useSessionStore } from '@/store/session';
 import { useSettingsStore } from '@/store/settings';
@@ -276,7 +277,9 @@ export function OverlayScreen(): JSX.Element | null {
 
   useKioskEvent('overlay', (e) => {
     const kind: OverlayKind =
-      e.kind === 'lock' || e.kind === 'ads' || e.kind === 'message' || e.kind === 'hud' ? e.kind : 'none';
+      e.kind === 'lock' || e.kind === 'ads' || e.kind === 'message' || e.kind === 'hud' || e.kind === 'switcher'
+        ? e.kind
+        : 'none';
     setState({ kind, payload: e.payload });
   });
 
@@ -316,6 +319,10 @@ export function OverlayScreen(): JSX.Element | null {
 
   if (state.kind === 'hud') {
     return <HudScreen onClose={() => void api.kiosk.showOverlay('none')} />;
+  }
+
+  if (state.kind === 'switcher') {
+    return <SwitcherOverlay payload={state.payload} />;
   }
 
   if (state.kind === 'ads') {

@@ -842,6 +842,10 @@ export const UZ: Record<string, string> = {
   Шаблоны: 'Shablonlar',
   'Экран игрока': 'Oʻyinchi ekrani',
   'Регистрация на ПК': 'Kompyuterda roʻyxatdan oʻtish',
+  'Браузер на ПК': 'Kompyuterdagi brauzer',
+  'Браузер всегда в режиме инкогнито': 'Brauzer doim inkognito rejimida',
+  'Chrome, Edge и Яндекс Браузер на ПК всегда открываются в режиме инкогнито, как бы их ни запустили: из каталога, из лаунчера игры, по ссылке. Вход в аккаунт браузера, синхронизация и сохранение паролей выключены — после игрока не остаются история, cookie и входы на сайты.':
+    'Kompyuterdagi Chrome, Edge va Yandex Brauzer qanday ishga tushirilmasin — katalogdan, oʻyin launcheridan yoki havola orqali — doim inkognito rejimida ochiladi. Brauzer akkauntiga kirish, sinxronlash va parollarni saqlash oʻchirilgan — oʻyinchidan keyin tarix, cookie va saytlardagi kirishlar qolmaydi.',
   'Игроки создают аккаунт сами': 'Oʻyinchilar akkauntni oʻzlari yaratadi',
   'На экране входа появится «Создать аккаунт»: имя, логин или телефон и пароль. Если заданы правила клуба, игрок соглашается с ними. Новый аккаунт — обычный клиент с нулевым балансом; с одного ПК — не больше 5 аккаунтов в час.':
     'Kirish ekranida «Akkaunt yaratish» paydo boʻladi: ism, login yoki telefon va parol. Klub qoidalari boʻlsa, oʻyinchi ularga rozilik bildiradi. Yangi akkaunt — balansi nol boʻlgan oddiy mijoz; bitta kompyuterdan soatiga 5 tadan ortiq akkaunt yaratilmaydi.',
@@ -2664,6 +2668,10 @@ export const EN: Record<string, string> = {
   Шаблоны: 'Templates',
   'Экран игрока': 'Player screen',
   'Регистрация на ПК': 'Sign-up on the PC',
+  'Браузер на ПК': 'Browser on the PCs',
+  'Браузер всегда в режиме инкогнито': 'Browser always in incognito mode',
+  'Chrome, Edge и Яндекс Браузер на ПК всегда открываются в режиме инкогнито, как бы их ни запустили: из каталога, из лаунчера игры, по ссылке. Вход в аккаунт браузера, синхронизация и сохранение паролей выключены — после игрока не остаются история, cookie и входы на сайты.':
+    'Chrome, Edge and Yandex Browser on the PCs always open in incognito mode, however they are started: from the catalogue, from a game launcher, from a link. Browser sign-in, sync and saved passwords are off — no history, cookies or site sign-ins are left after a player.',
   'Игроки создают аккаунт сами': 'Players create their own account',
   'На экране входа появится «Создать аккаунт»: имя, логин или телефон и пароль. Если заданы правила клуба, игрок соглашается с ними. Новый аккаунт — обычный клиент с нулевым балансом; с одного ПК — не больше 5 аккаунтов в час.':
     'The sign-in screen gets «Create an account»: a name, a username or phone and a password. If the club has rules, the player accepts them. A new account is a plain client with a zero balance; one PC makes at most 5 accounts an hour.',

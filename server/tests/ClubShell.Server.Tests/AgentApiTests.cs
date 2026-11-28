@@ -80,6 +80,20 @@ public sealed class AgentApiTests(ServerFixture server) : IClassFixture<ServerFi
     public void Lock_screen_power_is_on_unless_the_owner_turns_it_off(string? settings, bool power) =>
         Assert.Equal(power, ClubShell.Server.Agents.AgentConfig.FeaturesOf(settings).GetProperty("lockScreenPower").GetBoolean());
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("""{"limits":{"minorAge":18}}""", true)]
+    [InlineData("""{"limits":{"browserIncognito":true}}""", true)]
+    [InlineData("""{"limits":{"browserIncognito":false}}""", false)]
+    public void Browsers_are_private_unless_the_owner_turns_it_off(string? settings, bool incognito)
+    {
+        // D-112: agent.json → games.browser.incognito, next to the account pool and cloud saves (still off).
+        var games = ClubShell.Server.Agents.AgentConfig.GamesOf(settings);
+        Assert.Equal(incognito, games.GetProperty("browser").GetProperty("incognito").GetBoolean());
+        Assert.False(games.GetProperty("accountPool").GetProperty("enabled").GetBoolean());
+        Assert.False(games.GetProperty("cloudSave").GetProperty("enabled").GetBoolean());
+    }
+
     [Fact]
     public async Task A_pending_clone_renamed_in_windows_moves_to_that_seat()
     {

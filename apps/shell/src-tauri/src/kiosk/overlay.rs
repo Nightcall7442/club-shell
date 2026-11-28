@@ -57,6 +57,8 @@ pub enum OverlayKind {
     Ads,
     Message,
     Hud,
+    /// The kiosk's Alt+Tab list while Alt is held (D-113): passive, the window in front keeps the focus.
+    Switcher,
     #[serde(rename = "none")]
     Hidden,
 }
@@ -366,6 +368,12 @@ mod tests {
         // A low-time warning, an admin text and ads never activate: the game keeps the keyboard.
         assert_eq!(presentation(OverlayKind::Message), Presentation::Passive);
         assert_eq!(presentation(OverlayKind::Ads), Presentation::Passive);
+        // The Alt+Tab list never takes the focus from the window the player is switching away from.
+        assert_eq!(presentation(OverlayKind::Switcher), Presentation::Passive);
+        assert_eq!(
+            serde_json::to_value(OverlayKind::Switcher).unwrap(),
+            "switcher"
+        );
     }
 
     #[test]

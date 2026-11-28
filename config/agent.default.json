@@ -70,6 +70,7 @@
     "playerSettings": { "enabled": true, "root": "cache\\player-settings", "maxMb": 16 },
     "playerSaves": { "mode": "auto", "attachTimeoutSec": 60, "detachTimeoutSec": 120 },
     "registryDefaults": [],
+    "browser": { "incognito": true, "verifyIntervalSec": 300 },
     "launchers": {
       "steam": { "exePath": "C:\\Program Files (x86)\\Steam\\steam.exe" },
       "epic": { "exePath": "C:\\Program Files (x86)\\Epic Games\\Launcher\\Portal\\Binaries\\Win32\\EpicGamesLauncher.exe" },

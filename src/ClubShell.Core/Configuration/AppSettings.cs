@@ -606,6 +606,29 @@ public sealed class GamesSettings
     /// <summary>Launcher clients.</summary>
     [Required]
     public LaunchersSettings Launchers { get; set; } = new();
+
+    /// <summary>The PC's web browsers: always private (D-112).</summary>
+    [Required]
+    public BrowserPrivacySettings Browser { get; set; } = new();
+}
+
+/// <summary>
+/// <c>agent.json → games.browser</c> (D-112): players share the PC, so a browser must never keep history, cookies or
+/// sign-ins from one player to the next. While <see cref="Incognito"/> is on, the Agent writes the browsers' enterprise
+/// policies under <c>HKLM\SOFTWARE\Policies</c> (Chrome incognito forced, Edge InPrivate forced, Yandex Browser
+/// incognito forced; browser sign-in, sync, the password manager and new profiles off) — whatever starts the browser —
+/// and re-checks them every <see cref="VerifyIntervalSec"/>; a browser started from the catalogue also gets its private
+/// switch. Off, it removes the values it wrote (only those). The server sends the owner's switch
+/// («Браузер всегда в режиме инкогнито», on unless switched off).
+/// </summary>
+public sealed class BrowserPrivacySettings
+{
+    /// <summary>Browsers always private.</summary>
+    public bool Incognito { get; set; } = true;
+
+    /// <summary>How often the policies are checked and written back if something changed them.</summary>
+    [Range(30, 86400)]
+    public int VerifyIntervalSec { get; set; } = 300;
 }
 
 /// <summary><c>agent.json → games.accountPool</c>.</summary>
