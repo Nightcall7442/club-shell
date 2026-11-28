@@ -136,7 +136,7 @@ public static class AgentEndpoints
         var gate = new RegisterProofGate(
             agents.RegisterProof, context.Features.Get<SignedRequest>(), replays, TimeSpan.FromSeconds(auth.SignatureWindowSec), hub.IsConnected,
             TimeSpan.FromSeconds(agents.OfflineAfterSec));
-        var (pc, refresh, proof, problem) = await pcs.RegisterAsync(
+        var (pc, refresh, proof, problem, rebound) = await pcs.RegisterAsync(
             clubId, request, NormalizeMac(request.MacAddress), club.AutoApprovePcs, TimeSpan.FromDays(auth.RefreshTokenDays), now, gate);
 
         // Security events (DESIGN §3.7, D-78), never with the signature headers.
@@ -164,6 +164,21 @@ public static class AgentEndpoints
                 // Expected at every boot of a diskless seat (SHELL_CHANGES 25): an information, not a security event.
                 logger.LogInformation("PC {PcId} without persistent storage re-registered without a proof ({Problem}) from {Ip}, agent {AgentVersion}", pc.Id, problem, ip, agentVersion);
                 break;
+        }
+
+        if (rebound && proof != ProofOutcome.Refused)
+        {
+            // D-110: the HWID drifted (a WMI query that timed out at boot, another primary adapter, a disk or NIC swap) or the
+            // agent was reinstalled; the machine identity named the PC, which keeps its seat instead of becoming a duplicate.
+            logger.LogWarning(
+                "PC {PcId} ({MachineName}) came with a new hardware id; recognised by its machine identity and kept as the same PC, from {Ip}, agent {AgentVersion}",
+                pc.Id, request.MachineName, ip, agentVersion);
+        }
+        else if (pc.DuplicateOf is { } duplicateOf && refresh is null)
+        {
+            logger.LogWarning(
+                "PC {PcId} ({MachineName}) shares a MAC with PC {DuplicateOf} but could not prove to be it; it waits for the owner to merge or delete it",
+                pc.Id, request.MachineName, duplicateOf);
         }
 
         if (refresh is null)

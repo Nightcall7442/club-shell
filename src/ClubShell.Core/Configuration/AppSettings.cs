@@ -49,6 +49,12 @@ public static class ClubShellPaths
     /// <summary>Persistent random hardware-id fallback (<c>secure\hwid.fallback</c>).</summary>
     public const string HwidFallbackFileName = "hwid.fallback";
 
+    /// <summary>
+    /// The hardware id the agent keeps once computed and the markers of the machine it was computed on (<c>secure\hwid.json</c>,
+    /// D-110): a WMI query that times out at boot or another primary adapter no longer changes it.
+    /// </summary>
+    public const string HwidIdentityFileName = "hwid.json";
+
     /// <summary>DPAPI-wrapped club key (<c>secure\club.key</c>, SHELL_CHANGES 41).</summary>
     public const string ClubKeyFileName = "club.key";
 

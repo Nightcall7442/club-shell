@@ -74,6 +74,10 @@ public static class AgentServiceCollectionExtensions
         AddIpcSubsystem(services);
         AddCrossSubsystemAdapters(services);
         AddHostedServices(services);
+
+        // D-110: a subsystem that fails to start or faults is logged and restarted on its own, instead of stopping the
+        // whole service into an SCM restart loop (the Shell's «Потеряна связь со службой клуба»).
+        services.SuperviseHostedServices();
         return services;
     }
 

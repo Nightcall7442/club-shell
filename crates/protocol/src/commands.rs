@@ -1705,6 +1705,17 @@ pub struct AgentRegisterRequest {
     /// Hint for re-registration after reinstall.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_pc_id: Option<Uuid>,
+    /// Beyond the contract (D-110): the Windows `MachineGuid`
+    /// (HKLM\SOFTWARE\Microsoft\Cryptography), lower case. With a MAC in common it names the same
+    /// machine when its HWID drifted; a clone made without sysprep shares it, so it is never enough
+    /// on its own. Null from agents before 1.0.33.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_guid: Option<String>,
+    /// Beyond the contract (D-110): the MACs of the PC's physical network adapters (universally
+    /// administered, no virtual or VPN adapters), `AgentRegisterRequest.MacAddress` included; at
+    /// most 8. Null from agents before 1.0.33.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac_addresses: Option<Vec<String>>,
 }
 
 /// Response of `POST /agents/register`. Secrets are stored DPAPI-protected in

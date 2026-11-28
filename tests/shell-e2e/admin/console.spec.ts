@@ -3476,6 +3476,77 @@ test('the hall editor shows the hardware the selected PC reported', async ({ pag
   await expect(diskless).toHaveAttribute('aria-checked', 'true');
 });
 
+test('one machine registered twice is a pending duplicate with its own number, which the owner merges back (D-110)', async ({
+  page,
+  request,
+}) => {
+  // The field bug «два ПК с номером 17»: a PC whose hardware id changed came back as a new PC with the old number.
+  const mac = `A8:A1:59:${randomBytes(3).toString('hex').match(/../g)!.join(':').toUpperCase()}`;
+  const body = (hwid: string, machineGuid: string): Record<string, unknown> => ({
+    hwid,
+    machineName: 'E2E-DUP',
+    agentVersion: '1.0.33',
+    hardware: {
+      cpu: { model: 'E2E CPU', cores: 4, threads: 8 },
+      gpu: [],
+      ramMb: 8192,
+      disks: [],
+      monitors: [],
+      network: { mac, ip: '10.0.9.17', adapter: 'Ethernet' },
+      os: { version: '10.0.22631', build: '22631' },
+      peripherals: [],
+    },
+    ipAddress: '10.0.9.17',
+    macAddress: mac,
+    machineGuid,
+    macAddresses: [mac],
+  });
+  const register = (hwid: string, machineGuid: string): Promise<APIResponse> =>
+    request.post(`${API}/agents/register`, { headers: { 'X-Club-Key': 'e2e' }, data: body(hwid, machineGuid) });
+  const original = await register(`e2e-dup-a-${Date.now()}`, randomUUID());
+  expect(original.ok(), await original.text()).toBeTruthy();
+  const { pcId: kept } = (await original.json()) as { pcId: string };
+
+  // Windows reinstalled (another MachineGuid) and another hardware id: only the network card is the same.
+  const hwid = `e2e-dup-b-${Date.now()}`;
+  const guid = randomUUID();
+  const again = await register(hwid, guid);
+  expect(again.status()).toBe(403);
+  const duplicate = ((await again.json()) as { error: { details: { reason: string; pcId: string } } }).error.details;
+  expect(duplicate.reason).toBe('pendingApproval');
+  expect(duplicate.pcId).not.toBe(kept);
+
+  const owner = auth(await tokenFor(request, OWNER_PIN));
+  const hall = (await (await request.get(`${API}/admin/pcs`, { headers: owner })).json()) as {
+    items: { id: string; name: string; number: number; duplicateOf?: string | null }[];
+  };
+  const keptPc = hall.items.find((p) => p.id === kept)!;
+  const dupPc = hall.items.find((p) => p.id === duplicate.pcId)!;
+  expect(dupPc.duplicateOf).toBe(kept);
+  expect(dupPc.number).not.toBe(keptPc.number);
+  expect(hall.items.filter((p) => p.number === keptPc.number)).toHaveLength(1);
+
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/hall');
+  const row = page.getByTestId('duplicate-pc').filter({ hasText: dupPc.name });
+  await expect(row).toContainText(`похоже, тот же компьютер, что ${keptPc.name}`);
+  await row.getByRole('button', { name: `Объединить с ${keptPc.name}` }).click();
+  await expect(row).toContainText(`Объединить ${dupPc.name} с ${keptPc.name}?`);
+  await row.getByRole('button', { name: 'Объединить', exact: true }).click();
+  await expect(page.getByText(`${dupPc.name} объединён с ${keptPc.name}`)).toBeVisible();
+  await expect(page.getByTestId('duplicate-pc').filter({ hasText: dupPc.name })).toHaveCount(0);
+
+  // The agent, still asking with its backoff, now gets the original PC with its number.
+  const merged = await register(hwid, guid);
+  expect(merged.ok(), await merged.text()).toBeTruthy();
+  const back = (await merged.json()) as { pcId: string; pc: { number: number } };
+  expect([back.pcId, back.pc.number]).toEqual([kept, keptPc.number]);
+
+  // Out of the way of the hall tests below, which count on the PCs the other tests registered.
+  const gone = await request.delete(`${API}/admin/pcs/${kept}`, { headers: owner });
+  expect(gone.ok(), await gone.text()).toBeTruthy();
+});
+
 test('the owner marks a PC as without persistent storage, a cashier cannot (SHELL_CHANGES 25)', async ({ request }) => {
   const pc = await registerAgent(request, 'stateless');
   const owner = auth(await tokenFor(request, OWNER_PIN));

@@ -1509,6 +1509,15 @@ export interface HallPc {
   stateless?: boolean;
   /** As on {@link Seat}: the sign-in screen, or a profile that could not be deleted (SHELL_CHANGES 76–77). */
   kioskAlert?: KioskAlert | null;
+  /** D-110: false while the PC waits for the owner's approval (shown as maintenance); absent from an older server. */
+  approved?: boolean;
+  /**
+   * D-110: the PC this one probably duplicates — the same machine registered twice (it shares a network card with it but
+   * could not prove to be it): merge it into that PC or delete it. Null or absent — no hint.
+   */
+  duplicateOf?: string | null;
+  /** D-110: the MAC its Agent reported; null — none yet. */
+  macAddress?: string | null;
 }
 
 export interface AdminGame {
@@ -1772,6 +1781,9 @@ export const clubApi = {
     y?: number;
   }): Promise<unknown> => post('/admin/pcs', input),
   deletePc: (id: string): Promise<unknown> => del(`/admin/pcs/${id}`),
+  /** D-110: `duplicate` is the same machine as `into`: `into` keeps its seat and takes the duplicate's Agent; the duplicate goes. */
+  mergePc: (duplicate: string, into: string): Promise<unknown> =>
+    post(`/admin/pcs/${duplicate}/merge`, { intoPcId: into }),
 
   /** The PC policy the club's Agents enforce (beyond the contract, SHELL_CHANGES 27). */
   policy: (): Promise<ClubPolicy> => call('/admin/policy'),

@@ -327,6 +327,120 @@ function DevicePanel({
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Duplicates (D-110): one machine registered twice
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * PCs the server marked as probably the same machine as another (`duplicateOf`: it shares a network card with that PC
+ * but could not prove to be it — Windows reinstalled, or a duplicate left from before 1.0.33). «Объединить» keeps the
+ * original's number, name, zone and place and moves the duplicate's Agent onto it; «Удалить» drops the extra record. Both
+ * keep the session history. Each asks once more before it acts.
+ */
+function DuplicatesPanel({ pcs, onChanged }: { pcs: HallPc[]; onChanged: () => Promise<void> }): JSX.Element | null {
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState<{ id: string; action: 'merge' | 'delete' } | null>(null);
+  const [note, setNote] = useState<NoteState>(null);
+  const byId = new Map(pcs.map((p) => [p.id, p]));
+  const pairs = pcs.flatMap((p) => {
+    const kept = p.duplicateOf ? byId.get(p.duplicateOf) : undefined;
+    return kept ? [{ dup: p, kept }] : [];
+  });
+  if (pairs.length === 0) return note ? <Note note={note} /> : null;
+
+  const act = async (dup: HallPc, kept: HallPc, action: 'merge' | 'delete'): Promise<void> => {
+    setBusy(true);
+    setNote(null);
+    try {
+      if (action === 'merge') await clubApi.mergePc(dup.id, kept.id);
+      else await clubApi.deletePc(dup.id);
+      setNote({
+        text:
+          action === 'merge'
+            ? t('{dup} объединён с {kept}: агент перейдёт на {kept} при следующем подключении.', {
+                dup: dup.name,
+                kept: kept.name,
+              })
+            : t('{name} удалён.', { name: dup.name }),
+        tone: 'ok',
+      });
+      setConfirm(null);
+      await onChanged();
+    } catch (e) {
+      setNote({ text: describe(e), tone: 'err' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Section variant="solid" title={t('Похоже на дубликаты')}>
+      <p className="text-[13px] text-muted">
+        {t(
+          'Один компьютер зарегистрировался дважды: у записей общая сетевая карта. «Объединить» оставляет номер, имя и место исходного ПК и переносит на него агент; «Удалить» убирает лишнюю запись. История сеансов сохраняется.',
+        )}
+      </p>
+      <ul className="flex flex-col gap-2">
+        {pairs.map(({ dup, kept }) => {
+          const asking = confirm?.id === dup.id ? confirm.action : null;
+          return (
+            <li
+              key={dup.id}
+              data-testid="duplicate-pc"
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-accent/[0.08] pt-2"
+            >
+              <span className="text-sm">
+                {t('{dup} — похоже, тот же компьютер, что {kept}', { dup: dup.name, kept: kept.name })}
+                {dup.macAddress && <span className="ml-2 font-mono text-[11px] text-muted">{dup.macAddress}</span>}
+              </span>
+              {asking ? (
+                <span className="flex items-center gap-1.5">
+                  <span className="mr-1 text-sm text-muted">
+                    {asking === 'merge'
+                      ? t('Объединить {dup} с {kept}?', { dup: dup.name, kept: kept.name })
+                      : t('Удалить {name}?', { name: dup.name })}
+                  </span>
+                  <Button
+                    variant={asking === 'merge' ? 'primary' : 'danger'}
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void act(dup, kept, asking)}
+                  >
+                    {asking === 'merge' ? t('Объединить') : t('Удалить')}
+                  </Button>
+                  <Button variant="ghost" size="sm" disabled={busy} autoFocus onClick={() => setConfirm(null)}>
+                    {t('Отмена')}
+                  </Button>
+                </span>
+              ) : (
+                <span className="flex items-center gap-1.5">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => setConfirm({ id: dup.id, action: 'merge' })}
+                  >
+                    {t('Объединить с {kept}', { kept: kept.name })}
+                  </Button>
+                  <Button
+                    variant="tertiary"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => setConfirm({ id: dup.id, action: 'delete' })}
+                  >
+                    {t('Удалить {name}', { name: dup.name })}
+                  </Button>
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <Note note={note} />
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Nothing selected: add a device, manage zones
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -1099,6 +1213,7 @@ export default function HallPage(): JSX.Element {
           }}
         />
       )}
+      <DuplicatesPanel pcs={pcs} onChanged={load} />
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_400px]">
         <div
           tabIndex={0}

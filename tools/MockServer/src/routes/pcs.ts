@@ -33,6 +33,10 @@ import {
   db,
   errors,
   findPc,
+  freeNumber,
+  generatedName,
+  macsOf,
+  normalMac,
   idempotent,
   int,
   isObject,
@@ -71,28 +75,49 @@ const AC_ACTIONS = Object.values(AntiCheatAction);
 const CHANNELS = knownValues(UpdateChannel);
 const COMPONENTS = knownValues(UpdateComponent);
 
+/** What an Agent says about its machine (D-110): the primary MAC, the physical adapters' MACs, the Windows MachineGuid. */
+interface MachineIdentity {
+  macs: string[];
+  machineGuid: string | null;
+}
+
 /**
- * The PC a registering Agent becomes: its own again (by hwid or `previousPcId`), else a free seeded PC of the demo hall,
- * else a new PC pending the owner's approval (403 `pendingApproval`). `MOCK_AUTO_APPROVE_PCS=1` (the admin e2e tests,
- * as the server's `Club:AutoApprovePcs`) makes every new Agent a new approved PC instead, never a seeded one.
+ * The PC a registering Agent becomes: its own again (by hwid), else — D-110, as the server — the PC that shares a MAC with
+ * it and is its `previousPcId` (the server also checks the request's signature; the mock does not sign), carries its
+ * MachineGuid, or waits for approval without another MachineGuid; a seeded demo PC named by `previousPcId`; else a free
+ * seeded PC of the demo hall, else a new PC pending the owner's approval (403 `pendingApproval`) with a free number. One
+ * sharing a MAC with a PC it could not prove to be is always pending, marked `duplicateOf` that PC. A clone (same
+ * MachineGuid, other MACs) is a PC of its own. `MOCK_AUTO_APPROVE_PCS=1` (the admin e2e tests, as the server's
+ * `Club:AutoApprovePcs`) makes every other new Agent a new approved PC instead, never a seeded one.
  */
-function assignPc(hwid: string, previousPcId: string | null, machineName: string): PcRecord {
+function assignPc(hwid: string, previousPcId: string | null, machineName: string, identity: MachineIdentity): PcRecord {
   const byHwid = db.pcs.find((p) => p.hwid === hwid);
   if (byHwid) return byHwid;
+  const candidates = db.pcs
+    .filter((p) => p.hwid !== null && macsOf(p).some((m) => identity.macs.includes(m)))
+    .sort((a, b) => Number(b.id === previousPcId) - Number(a.id === previousPcId));
+  const same = candidates.find(
+    (p) =>
+      p.id === previousPcId ||
+      (identity.machineGuid !== null && p.machineGuid === identity.machineGuid) ||
+      (p.approved === false && !p.machineGuid),
+  );
+  if (same) return same;
+  const duplicateOf = candidates[0] ?? null;
   const previous = previousPcId ? db.pcs.find((p) => p.id === previousPcId) : undefined;
-  if (previous && (previous.hwid === null || db.pcs.every((p) => p.hwid !== previous.hwid || p === previous)))
-    return previous;
+  if (!duplicateOf && previous && previous.hwid === null) return previous;
   const autoApprove = process.env['MOCK_AUTO_APPROVE_PCS'] === '1';
   const free =
-    process.env['MOCK_STRICT_REGISTER'] === '1' || autoApprove
+    process.env['MOCK_STRICT_REGISTER'] === '1' || autoApprove || duplicateOf
       ? undefined
       : db.pcs.find((p) => p.hwid === null && p.status !== 'maintenance' && !p.currentSessionId);
   if (free) return free;
-  const number = Math.max(...db.pcs.map((p) => p.number)) + 1;
+  const wanted = /^(?:PC|ПК)?[ _-]?0*([1-9][0-9]{0,2})$/i.exec(machineName.trim());
+  const number = freeNumber(wanted ? Number(wanted[1]) : null);
   const pending: PcRecord = {
     id: sid(`pc:pending:${hwid}`),
-    name: `PC-${String(number).padStart(2, '0')}`,
-    zone: 'Standard',
+    name: generatedName(number),
+    zone: duplicateOf?.zone ?? 'Standard',
     number,
     hwid,
     // SHELL_CHANGES 94: the first free cell, never under another PC.
@@ -104,13 +129,23 @@ function assignPc(hwid: string, previousPcId: string | null, machineName: string
     shellVersion: '0.0.0',
     lastHeartbeatAt: now(),
     machineName,
-    macAddress: null,
+    macAddress: identity.macs[0] ?? null,
+    macAddresses: identity.macs,
+    machineGuid: identity.machineGuid,
     signingSecret: null,
     hardware: null,
     metrics: [],
+    approved: false,
+    duplicateOf: duplicateOf?.id ?? null,
   };
-  if (autoApprove) {
-    const approved: PcRecord = { ...pending, id: sid(`pc:${hwid}`), status: 'offline', registered: true };
+  if (autoApprove && !duplicateOf) {
+    const approved: PcRecord = {
+      ...pending,
+      id: sid(`pc:${hwid}`),
+      status: 'offline',
+      registered: true,
+      approved: true,
+    };
     db.pcs.push(approved);
     markDirty();
     return approved;
@@ -192,9 +227,26 @@ export function pcsRoutes(app: FastifyInstance): void {
     const hardware = obj(b, 'hardware') as unknown as HardwareInfo;
     const ipAddress = str(b, 'ipAddress', 64);
     const macAddress = str(b, 'macAddress', 32);
-    const pc = assignPc(hwid, optStr(b, 'previousPcId', 64), machineName);
+    const reported = Array.isArray(b['macAddresses']) ? b['macAddresses'].slice(0, 16) : [];
+    const macs = [
+      ...new Set(
+        [macAddress, ...reported].map((m) => normalMac(typeof m === 'string' ? m : null)).filter((m) => m !== null),
+      ),
+    ].slice(0, 9);
+    const guid = optStr(b, 'machineGuid', 64)?.toLowerCase() ?? null;
+    const machineGuid =
+      guid && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(guid) ? guid : null;
+    const pc = assignPc(hwid, optStr(b, 'previousPcId', 64), machineName, { macs, machineGuid });
     pc.hwid = hwid;
+    pc.machineGuid = machineGuid ?? pc.machineGuid ?? null;
+    pc.macAddresses = [...new Set([...macs, ...(pc.macAddresses ?? [])])].slice(0, 16);
     pc.machineName = machineName;
+    if (pc.approved === false) {
+      // As the server: a PC waiting for the owner gets no credentials, it asks again with its backoff.
+      pc.macAddress = macAddress;
+      markDirty();
+      throw new ApiError('forbidden', 'PC is pending admin approval', { reason: 'pendingApproval', pcId: pc.id });
+    }
     pc.agentVersion = agentVersion;
     pc.ipAddress = ipAddress;
     pc.macAddress = macAddress;

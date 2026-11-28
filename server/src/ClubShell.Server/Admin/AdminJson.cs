@@ -212,11 +212,18 @@ public sealed record AdminPcResponse(Pc Pc);
 /// <c>kioskAlert</c> (beyond the contract, SHELL_CHANGES 76–77): what the last heartbeat's <c>kioskUser</c> says went
 /// wrong after a session — <c>logonLost</c> (the PC sits on the Windows sign-in screen) or <c>profileResetFailed</c> (the
 /// player's profile could not be deleted); null — nothing.
+/// <c>approved</c>, <c>duplicateOf</c>, <c>macAddress</c> (beyond the contract, D-110): whether the owner approved the PC (a
+/// pending one shows as <c>maintenance</c>), the PC it probably duplicates (the same machine registered twice: merge or
+/// delete it) and the MAC its agent reported.
 /// </summary>
 public sealed record AdminHallPc(
     Guid Id, string Name, string Zone, int Number, string? Hwid, string IpAddress, PcStatus Status, Guid? CurrentSessionId,
     string AgentVersion, string ShellVersion, DateTimeOffset LastHeartbeatAt, int X, int Y, string Device, JsonElement? Hardware, JsonElement? Metrics,
-    JsonElement? GamesVolume, bool Stateless, string? KioskAlert = null, int Rotation = 0);
+    JsonElement? GamesVolume, bool Stateless, string? KioskAlert = null, int Rotation = 0, bool Approved = true, Guid? DuplicateOf = null,
+    string? MacAddress = null);
+
+/// <summary>Body of <c>POST /admin/pcs/{pcId}/merge</c> (beyond the contract, D-110): the PC that stays.</summary>
+public sealed record AdminPcMerge(Guid? IntoPcId);
 
 /// <summary><c>plan</c> (beyond the contract, SHELL_CHANGES 94): the club's hall plan, null when none was drawn.</summary>
 public sealed record AdminHallPcList(IReadOnlyList<AdminHallPc> Items, IReadOnlyList<AdminZone> Zones, HallPlan? Plan = null);
