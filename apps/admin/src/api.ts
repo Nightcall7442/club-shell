@@ -995,6 +995,94 @@ export interface OperationsPage {
   today: Today;
 }
 
+/** A client of the shift report (D-116), with the login the desk searches by. */
+export interface ReportClient {
+  id: string;
+  displayName: string;
+  username: string;
+  role: string;
+}
+
+/** A desk top-up of the shift (D-116): `bonus` — credited to the bonus account with it (D-106). */
+export interface ReportTopUp {
+  id: string;
+  at: string;
+  transactionId: string | null;
+  client: ReportClient | null;
+  amount: number;
+  method: string;
+  bonus: number;
+  staffName: string;
+  /** `session` — paid with a seat; `correction` — the right amount of a corrected top-up (D-91); `api` — the club API key. */
+  purpose: 'topUp' | 'session' | 'debt' | 'correction' | 'api';
+  cancelled: boolean;
+  correctionOf: string | null;
+}
+
+/** Money given back in the shift (D-116); `id` is the row of `operations`. */
+export interface ReportRefund {
+  id: string;
+  at: string;
+  kind: 'session' | 'topUpCancel' | 'shopVoid' | 'payout';
+  client: ReportClient | null;
+  pc: string | null;
+  amount: number;
+  /** How: `balance` (back to the client's balance), or the payment method. */
+  method: string;
+  reasonCode: string | null;
+  note: string | null;
+  staffName: string;
+  bonus: number | null;
+  correctedTo: number | null;
+}
+
+/** The full report of a shift (beyond the contract, D-116: `GET /admin/shift/{id}/report`). */
+export interface ShiftFullReport {
+  shift: Shift;
+  open: boolean;
+  /** The Z saved at the close, or the live X of an open shift. */
+  totals: ShiftTotals;
+  expectedCash: number;
+  /** Counted − expected; null while open. */
+  difference: number | null;
+  at: string;
+  topUps: ReportTopUp[];
+  refunds: ReportRefund[];
+  sessions: {
+    opened: number;
+    extended: number;
+    ended: number;
+    moved: number;
+    postpaid: number;
+    packages: number;
+    guests: number;
+    members: number;
+    charged: number;
+    refunded: number;
+    net: number;
+    bonusSpent: number;
+  };
+  bar: {
+    sales: number;
+    voids: number;
+    sold: number;
+    voided: number;
+    items: { title: string; qty: number; total: number }[];
+  };
+  writeOffs: {
+    id: string;
+    at: string;
+    client: ReportClient | null;
+    amount: number;
+    reason: string | null;
+    staffName: string;
+  }[];
+  /** The owner's own operations while the shift ran (D-101; owner only, else null). */
+  ownerOps: { count: number; topUps: number; shop: number; payouts: number } | null;
+  /** The feed of the whole shift, oldest first. */
+  operations: Operation[];
+}
+
 export interface Zone {
   name: string;
   color: string;
@@ -1704,6 +1792,9 @@ export const clubApi = {
     const qs = params.toString();
     return call(`/admin/shift/operations${qs ? `?${qs}` : ''}`);
   },
+  /** The shift's full report (D-116): the feed's access rule (a cashier the open and the last closed shift). */
+  shiftReport: (shiftId: string): Promise<ShiftFullReport> =>
+    call(`/admin/shift/${encodeURIComponent(shiftId)}/report`),
 
   settings: (): Promise<ClubSettings> => call('/admin/club'),
   saveSettings: (partial: Partial<ClubSettings>): Promise<unknown> => patch('/admin/club', partial),

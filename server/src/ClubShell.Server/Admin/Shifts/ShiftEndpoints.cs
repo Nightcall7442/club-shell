@@ -27,9 +27,10 @@ namespace ClubShell.Server.Admin;
 /// <c>settings.control.shortfallFrom</c> (default 500 000 tiyin) flags the <c>shiftClose</c> entry. Any staff member may
 /// close (not only who opened); the shift records who did. Closing raises <c>shiftClosed</c>, and <c>suspicious</c> on a
 /// shortfall, for the webhooks (S5), in the close's transaction. Beyond the contract: cash in and out of the drawer
-/// (<c>POST /shift/cash</c>, D-40) and the shift's operations feed (<c>GET /shift/operations</c>, D-43).
+/// (<c>POST /shift/cash</c>, D-40), the shift's operations feed (<c>GET /shift/operations</c>, D-43) and the shift's full
+/// report (<c>GET /shift/{shiftId}/report</c>, D-116, <c>ShiftReport.cs</c>).
 /// </summary>
-public static class ShiftEndpoints
+public static partial class ShiftEndpoints
 {
     public static readonly string[] Operations = ["adminShift", "adminOpenShift", "adminCloseShift"];
 
@@ -66,6 +67,7 @@ public static class ShiftEndpoints
         api.MapPost("/close", CloseAsync);
         api.MapPost("/cash", CashAsync);
         api.MapGet("/operations", OperationsAsync);
+        api.MapGet("/{shiftId}/report", ReportAsync);
     }
 
     /// <summary>Shifts opened at or after <paramref name="since"/>, newest first (<c>adminReports</c>).</summary>
@@ -582,6 +584,9 @@ public static class ShiftEndpoints
         public string? UserName { get; init; }
         public string? UserRole { get; init; }
         public string? PcName { get; init; }
+
+        /// <summary>The client's login (the shift report), read as <c>login</c> (<c>username</c> would match <see cref="UserName"/>).</summary>
+        public string? Login { get; init; }
 
         /// <summary>The owner's own operation (D-101): in no shift.</summary>
         public bool OwnerOp { get; init; }

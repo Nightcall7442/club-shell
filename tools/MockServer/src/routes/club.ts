@@ -101,7 +101,7 @@ import {
 import { broadcast, pushToUser } from '../ws.js';
 import { flagsFor, inContract, record, summaries } from '../control.js';
 import { ageOn, birthDateOf, birthdayGift, birthdayStats, parseBirthdayGift } from '../minors.js';
-import { operationsPage } from '../operations.js';
+import { operationsPage, shiftReport } from '../operations.js';
 import { addClub, network, networkReport } from '../network.js';
 import { MAX_CELL, cellTaken, checkRotation, ensureFree, freeCell, hallPlan, readPlan } from '../hall.js';
 import { DEFAULT_HEALTH, diagnose, health, updateTicket, type TicketStatus } from '../health.js';
@@ -513,6 +513,12 @@ export function clubRoutes(app: FastifyInstance): void {
       return operationsPage(me, req.query);
     },
   );
+
+  /** The shift's full report (beyond the contract, D-116): the feed's access rule. */
+  app.get<{ Params: { shiftId: string } }>('/admin/shift/:shiftId/report', async (req) => {
+    const me = requireStaff(req);
+    return shiftReport(me, req.params.shiftId);
+  });
 
   // ------------------------------------------------------------------------------------------------ settings doc
   /** D-93: the owner's pictures, as the server keeps them — PNG/JPEG/WebP/GIF by their bytes, at most 5 MB. */

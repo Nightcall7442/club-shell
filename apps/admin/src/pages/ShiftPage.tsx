@@ -35,6 +35,7 @@ import {
   type PrintKind,
 } from '@/print';
 import { drawerMoves, printX, useShift } from '@/shift';
+import { ShiftReportSheet } from '@/shiftReport';
 import { Button, Chip, Field, KpiCard, MoneyInput, Note, PageHeader, Section, Sum, Table, Well, inputCls } from '@/ui';
 
 const POLL_MS = 5000;
@@ -392,6 +393,8 @@ export default function ShiftPage({ isOwner = false }: { isOwner?: boolean }): J
   const [debts, setDebts] = useState<GuestDebt[]>([]);
   const [feedShift, setFeedShift] = useState<string>('');
   const [feedFilter, setFeedFilter] = useState('all');
+  // D-116: the shift whose full report is open.
+  const [reportOf, setReportOf] = useState<string | null>(null);
   const desk = useShift();
   const club = useClub();
 
@@ -512,6 +515,9 @@ export default function ShiftPage({ isOwner = false }: { isOwner?: boolean }): J
           title={t('Z-отчёт · {name}', { name: zReport.shift.staffName })}
           actions={
             <>
+              <Button variant="utility" size="sm" onClick={() => setReportOf(zReport.shift.id)}>
+                {t('Отчёт смены')}
+              </Button>
               <Button
                 variant="utility"
                 size="sm"
@@ -575,19 +581,34 @@ export default function ShiftPage({ isOwner = false }: { isOwner?: boolean }): J
               title={feedId === OWNER_FEED ? t('Операции владельца') : t('Операции смены')}
               className={clsx(twoColumns && 'xl:h-full')}
               actions={
-                feedChoices.length > 1 ? (
-                  <select
-                    aria-label={t('Смена')}
-                    className={clsx(inputCls, '!h-9 w-60 !text-[13px] max-md:!h-11 max-md:w-full')}
-                    value={feedId}
-                    onChange={(e) => setFeedShift(e.target.value)}
-                  >
-                    {feedChoices.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
+                feedChoices.length > 1 || feedId !== OWNER_FEED ? (
+                  <div className="flex min-w-0 items-center gap-2 max-md:w-full">
+                    {feedChoices.length > 1 && (
+                      <select
+                        aria-label={t('Смена')}
+                        className={clsx(inputCls, '!h-9 w-60 !text-[13px] max-md:!h-11 max-md:min-w-0 max-md:flex-1')}
+                        value={feedId}
+                        onChange={(e) => setFeedShift(e.target.value)}
+                      >
+                        {feedChoices.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {/* D-116: everything about the shift picked, in one sheet. */}
+                    {feedId !== OWNER_FEED && (
+                      <Button
+                        variant="utility"
+                        size="sm"
+                        className="shrink-0 max-md:!h-11"
+                        onClick={() => setReportOf(feedId)}
+                      >
+                        {t('Отчёт смены')}
+                      </Button>
+                    )}
+                  </div>
                 ) : undefined
               }
               bodyClassName="min-h-0 flex-1 gap-3"
@@ -761,6 +782,17 @@ export default function ShiftPage({ isOwner = false }: { isOwner?: boolean }): J
               },
             },
             {
+              key: 'report',
+              title: '',
+              width: '5.5rem',
+              render: (s) =>
+                isOwner || s.id === history[0]?.id ? (
+                  <Button variant="ghost" size="xs" onClick={() => setReportOf(s.id)}>
+                    {t('Отчёт')}
+                  </Button>
+                ) : null,
+            },
+            {
               key: 'print',
               title: '',
               width: '3rem',
@@ -782,6 +814,7 @@ export default function ShiftPage({ isOwner = false }: { isOwner?: boolean }): J
       </Section>
 
       <PrintSettings />
+      {reportOf && <ShiftReportSheet shiftId={reportOf} onClose={() => setReportOf(null)} />}
     </div>
   );
 }

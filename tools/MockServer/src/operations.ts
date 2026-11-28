@@ -6,9 +6,13 @@
  * says what it did to the drawer. `today` is the open shift's money (D-83: zero again after every close, zero with no
  * shift open) by payment method, with the cash given back to guests; its `date` is the club's local day (Asia/Tashkent).
  */
-import { isObject, db, errors, findPc, findUser } from './db.js';
+import { isObject, db, errors, findPc, findUser, now } from './db.js';
 import {
   OWNER_TRANSACTIONS,
+  drawerNow,
+  expectedCashOf,
+  shiftView,
+  totalsSince,
   PAYOUT_DESCRIPTION,
   club,
   openShift,
@@ -16,6 +20,7 @@ import {
   type AuditEntry,
   type PayMethod,
   type ShiftRecord,
+  type ShiftTotals,
   type StaffRecord,
 } from './club.js';
 
@@ -322,5 +327,200 @@ export function operationsPage(
     items,
     next: rows.length > limit && last ? encode(last.at, last.id) : null,
     today: today(),
+  };
+}
+
+/** A client of the shift report, with the login the desk searches by. */
+interface ReportClient {
+  id: string;
+  displayName: string;
+  username: string;
+  role: string;
+}
+
+/** Journal actions the report reads: the feed's, the debt write-offs. */
+const REPORT_ACTIONS = new Set<string>([...OPERATION_KINDS.filter((k) => k !== 'debtPaid'), 'debtWriteOff']);
+
+/**
+ * `GET /admin/shift/{shiftId}/report` (beyond the contract, D-116), as the server builds it (`ShiftReport.cs`): the
+ * shift, its Z (or the live X), the expected drawer and the difference; from its journal, oldest first, the top-ups
+ * with their bonus, what was given back, the seats, the write-offs and the feed's rows; the bar's goods net of voided
+ * sales; the owner's own operations while it ran (owner only). A cashier reads the open and the last closed shift.
+ */
+export function shiftReport(me: StaffRecord, shiftId: string): Record<string, unknown> {
+  if (!UUID.test(shiftId)) throw errors.validation('shiftId', 'format');
+  const c = club();
+  const shift = c.shifts.find((s) => s.id === shiftId);
+  if (!shift) throw errors.notFound('shift');
+  const lastClosed = c.shifts.filter((s) => s.closedAt !== null).at(-1);
+  if (me.role !== 'owner' && shift.closedAt !== null && shift.id !== lastClosed?.id)
+    throw errors.forbidden('ownerOnly');
+  const at = now();
+  const totals: ShiftTotals = shift.totals ?? totalsSince(shift.openedAt, at, shift);
+  const expected =
+    shift.expectedCash ?? (shift.closedAt === null ? drawerNow(shift) : expectedCashOf(shift.openingCash, totals));
+  const clientOf = (userId: string | null): ReportClient | null => {
+    const u = userId ? findUser(userId) : undefined;
+    return u ? { id: u.id, displayName: u.displayName, username: u.username, role: u.role } : null;
+  };
+  const entries = c.audit
+    .filter((e) => e.shiftId === shift.id && REPORT_ACTIONS.has(e.action))
+    .sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
+    .slice(0, 5000);
+  const operations: Operation[] = [];
+  const topUps: Record<string, unknown>[] = [];
+  const refunds: Record<string, unknown>[] = [];
+  const writeOffs: Record<string, unknown>[] = [];
+  const count = { opened: 0, extended: 0, ended: 0, moved: 0, postpaid: 0, packages: 0, guests: 0 };
+  for (const e of entries) {
+    const m = e.meta;
+    const str = (k: string): string | null => (typeof m[k] === 'string' ? (m[k] as string) : null);
+    const num = (k: string): number | null => (typeof m[k] === 'number' ? (m[k] as number) : null);
+    const client = clientOf(e.userId);
+    if (e.action === 'debtWriteOff') {
+      writeOffs.push({ id: e.id, at: e.at, client, amount: e.amount, reason: str('reason'), staffName: e.staffName });
+      continue;
+    }
+    if (e.action === 'topUp') {
+      const purpose =
+        m['forSession'] === true
+          ? 'session'
+          : m['debt'] === true
+            ? 'debt'
+            : str('correctionOf')
+              ? 'correction'
+              : m['api'] === true
+                ? 'api'
+                : 'topUp';
+      topUps.push({
+        id: e.id,
+        at: e.at,
+        transactionId: str('transactionId'),
+        client,
+        amount: e.amount,
+        method: str('method') ?? 'cash',
+        bonus: num('bonus') ?? 0,
+        staffName: e.staffName,
+        purpose,
+        cancelled: c.audit.some(
+          (x) => x.action === 'topUpCancel' && x.shiftId === e.shiftId && x.meta['cancelOf'] === str('transactionId'),
+        ),
+        correctionOf: str('correctionOf'),
+      });
+      if (m['forSession'] === true) continue;
+    }
+    const op = toOperation(e);
+    if (!op) continue;
+    operations.push(op);
+    const refund = (kind: string, method: string, extra: Record<string, unknown> = {}): void => {
+      refunds.push({
+        id: op.id,
+        at: op.at,
+        kind,
+        client,
+        pc: op.pc?.name ?? null,
+        amount: op.amount,
+        method,
+        reasonCode: null,
+        note: null,
+        staffName: op.staffName,
+        bonus: null,
+        correctedTo: null,
+        ...extra,
+      });
+    };
+    switch (op.kind) {
+      case 'sessionOpen':
+        count.opened += 1;
+        if (op.prepaid === false) count.postpaid += 1;
+        if (op.package === true) count.packages += 1;
+        if (op.client?.role === 'guest') count.guests += 1;
+        break;
+      case 'sessionExtend':
+        count.extended += 1;
+        if (op.package === true) count.packages += 1;
+        break;
+      case 'sessionEnd':
+        count.ended += 1;
+        if (op.amount > 0) refund('session', 'balance');
+        break;
+      case 'sessionMove':
+        count.moved += 1;
+        break;
+      case 'topUpCancel':
+        refund('topUpCancel', str('method') ?? 'cash', {
+          pc: null,
+          reasonCode: op.reasonCode,
+          note: op.note,
+          bonus: num('bonus') ?? 0,
+          correctedTo: num('correctedTo'),
+        });
+        break;
+      case 'shopVoid':
+        refund('shopVoid', op.method ?? 'balance', { reasonCode: op.reasonCode, note: op.note });
+        break;
+      case 'payout':
+        refund('payout', 'cash');
+        break;
+      default:
+        break;
+    }
+  }
+  const sales = db.shopSales.filter((s) => s.shiftId === shift.id && s.kind === 'sale');
+  const items = new Map<string, { title: string; qty: number; total: number }>();
+  for (const sale of sales) {
+    if (db.shopSales.some((v) => v.kind === 'void' && v.voidOf === sale.id)) continue;
+    for (const l of sale.lines) {
+      const item = items.get(l.title) ?? { title: l.title, qty: 0, total: 0 };
+      item.qty += l.qty;
+      item.total += l.qty * l.price;
+      items.set(l.title, item);
+    }
+  }
+  let ownerOps: { count: number; topUps: number; shop: number; payouts: number } | null = null;
+  if (me.role === 'owner') {
+    const to = shift.closedAt ?? at;
+    ownerOps = { count: 0, topUps: 0, shop: 0, payouts: 0 };
+    for (const e of c.audit) {
+      if (e.owner !== true || !REPORT_ACTIONS.has(e.action) || e.at < shift.openedAt || e.at > to) continue;
+      ownerOps.count += 1;
+      if (e.action === 'topUp') ownerOps.topUps += e.amount;
+      else if (e.action === 'topUpCancel') ownerOps.topUps -= e.amount;
+      else if (e.action === 'shopSale') ownerOps.shop += e.amount;
+      else if (e.action === 'shopVoid') ownerOps.shop -= e.amount;
+      else if (e.action === 'payout') ownerOps.payouts += e.amount;
+    }
+  }
+  const sessions = totals.sessions;
+  const refunded = totals.refunds;
+  return {
+    shift: shiftView(shift),
+    open: shift.closedAt === null,
+    totals,
+    expectedCash: expected,
+    difference: shift.closingCash === null || shift.closedAt === null ? null : shift.closingCash - expected,
+    at,
+    topUps,
+    refunds,
+    sessions: {
+      ...count,
+      members: count.opened - count.guests,
+      charged: sessions,
+      refunded,
+      net: sessions - refunded,
+      bonusSpent: totals.bonusSpent ?? 0,
+    },
+    bar: {
+      sales: sales.length,
+      voids: totals.shopVoidCount ?? 0,
+      sold: sales.reduce((a, s) => a + s.total, 0),
+      voided: totals.shopVoids ?? 0,
+      items: [...items.values()].sort(
+        (a, b) => b.total - a.total || b.qty - a.qty || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0),
+      ),
+    },
+    writeOffs,
+    ownerOps,
+    operations,
   };
 }

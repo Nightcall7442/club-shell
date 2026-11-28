@@ -47,6 +47,7 @@ import {
 } from '@/labels';
 import { methodName, useHeldKey } from '@/paybox';
 import { CashSlip, Receipt, printDocument, type ReceiptData } from '@/print';
+import { ShiftReportSheet } from '@/shiftReport';
 import { ChoiceButton, useShift } from '@/shift';
 import { Button, EmptyState, Field, Note, PanelHeader, Segmented, Sheet, inputCls } from '@/ui';
 
@@ -267,16 +268,88 @@ function DrawerAmount({ op }: { op: Operation }): JSX.Element | null {
 const ROW_ACTION =
   'focus-ring inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-text/[0.06] hover:text-text';
 
-function Row({
+/** A row's facts in full (the row itself may cut them short): what a tap on it opens below it. */
+function RowDetails({ op }: { op: Operation }): JSX.Element {
+  const facts: [string, string][] = [
+    [
+      t('Время'),
+      new Date(op.at).toLocaleString(dateLocale(), {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    ],
+    [t('Кассир'), op.staffName],
+  ];
+  if (op.client)
+    facts.push([
+      t('Клиент'),
+      op.client.role === 'guest' ? `${t('Гость')} · ${op.client.displayName}` : op.client.displayName,
+    ]);
+  if (op.pc) facts.push([t('ПК'), pcLabel(op.pc.name)]);
+  if (op.fromPc) facts.push([t('Откуда'), pcLabel(op.fromPc.name)]);
+  if (op.tariff) facts.push([t('Тариф'), op.tariff]);
+  if (op.minutes) facts.push([t('Время сеанса'), minutesLabel(op.minutes)]);
+  if (op.amount !== 0) facts.push([t('Сумма'), moneyExact(op.amount)]);
+  if (op.charged !== null && op.charged !== op.amount) facts.push([t('Списано'), moneyExact(op.charged)]);
+  if (op.paid) facts.push([t('Оплата'), `${moneyExact(op.paid.amount)} · ${methodName(op.paid.method)}`]);
+  if (op.drawer !== 0) facts.push([t('Касса'), signedSum(op.drawer)]);
+  if (op.reasonCode) {
+    const label =
+      op.kind === 'shopVoid'
+        ? VOID_REASON_LABEL[op.reasonCode as VoidReason]
+        : op.kind === 'topUpCancel'
+          ? TOPUP_CANCEL_REASON_LABEL[op.reasonCode as TopUpCancelReason]
+          : REASON_LABEL[op.reasonCode];
+    facts.push([t('Причина'), t(label ?? op.reasonCode)]);
+  }
+  if (op.note) facts.push([t('Комментарий'), op.note]);
+  return (
+    <dl
+      data-row-details
+      className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs leading-[18px]"
+    >
+      {facts.map(([k, v]) => (
+        <div key={k} className="contents">
+          <dt className="text-muted">{k}</dt>
+          <dd className="min-w-0 break-words text-text">{v}</dd>
+        </div>
+      ))}
+      {(op.lines ?? []).length > 0 && (
+        <>
+          <dt className="text-muted">{t('Товары')}</dt>
+          <dd className="min-w-0">
+            {(op.lines ?? []).map((l, i) => (
+              <span key={i} className="block break-words text-text">
+                {l.title} × {l.qty} · {moneyExact(l.price * l.qty)}
+              </span>
+            ))}
+          </dd>
+        </>
+      )}
+    </dl>
+  );
+}
+
+/**
+ * One row of a feed. A tap on it unfolds its facts in full (the line itself wraps on a phone rather than cut a word);
+ * an opening or a closing of a shift opens that shift's full report instead (`onReport`, D-116).
+ */
+export function Row({
   op,
   club,
   onVoid,
   onCancel,
+  onReport,
   roomy,
   shiftStaff,
 }: {
   op: Operation;
   club: string | null;
+  /** The shift's full report, from its «Открытие смены» / «Закрытие смены» row. */
+  onReport?: () => void;
   /** «Аннулировать…» of a bar sale this staff member may still take back. */
   onVoid?: () => void;
   /** «Исправить / отменить…» of a desk top-up this staff member may still take back (D-91). */
@@ -296,6 +369,10 @@ function Row({
   const staff = roomy || op.staffName !== shiftStaff ? op.staffName : null;
   const printable = op.kind === 'cashIn' || op.kind === 'cashOut' || RECEIPT_KIND[op.kind] !== undefined;
   const sub = [who, paid, staff].filter(Boolean).join(' · ');
+  const [open, setOpen] = useState(false);
+  const report = onReport && (op.kind === 'shiftOpen' || op.kind === 'shiftClose');
+  // Cut short only on a wide screen and while folded: a phone wraps the words instead.
+  const cut = open ? 'whitespace-normal break-words' : 'max-md:whitespace-normal max-md:break-words md:truncate';
   return (
     <li
       className={clsx(
@@ -312,34 +389,46 @@ function Row({
         {time(op.at)}
       </span>
       <span className="min-w-0">
-        <span
-          className={clsx(
-            'flex min-w-0 items-center gap-1.5 font-medium text-text',
-            roomy ? 'text-[13px] leading-[18px]' : 'text-xs leading-[15px]',
-          )}
+        <button
+          type="button"
+          aria-expanded={report ? undefined : open}
+          title={report ? t('Отчёт смены') : undefined}
+          data-report-row={report ? '' : undefined}
+          onClick={() => (report ? onReport?.() : setOpen((v) => !v))}
+          className="focus-ring -mx-1 block w-[calc(100%+0.5rem)] min-w-0 rounded-sm px-1 text-left hover:bg-text/[0.03]"
         >
-          {op.owner && (
-            <span
-              data-owner-op
-              className="inline-flex h-4 shrink-0 items-center rounded-sm border border-accent/40 bg-accent/[0.06] px-1.5 font-mono text-[8.5px] font-semibold uppercase leading-none tracking-[0.12em] text-accent"
-            >
-              {t('Владелец')}
-            </span>
-          )}
-          {op.voided && (
-            <span className="inline-flex h-4 shrink-0 items-center rounded-sm border border-danger/40 bg-danger/[0.06] px-1.5 font-mono text-[8.5px] font-semibold uppercase leading-none tracking-[0.12em] text-danger-ink">
-              {op.kind === 'topUp' ? t('отменено') : t('аннулирован')}
-            </span>
-          )}
-          <span className="truncate">{operationWhat(op)}</span>
-        </span>
-        {sub && (
           <span
-            className={clsx('block truncate text-muted', roomy ? 'text-xs leading-4' : 'text-[10.5px] leading-[14px]')}
+            className={clsx(
+              'flex min-w-0 items-center gap-1.5 font-medium text-text',
+              open && 'flex-wrap',
+              roomy ? 'text-[13px] leading-[18px]' : 'text-xs leading-[15px]',
+            )}
           >
-            {sub}
+            {op.owner && (
+              <span
+                data-owner-op
+                className="inline-flex h-4 shrink-0 items-center rounded-sm border border-accent/40 bg-accent/[0.06] px-1.5 font-mono text-[8.5px] font-semibold uppercase leading-none tracking-[0.12em] text-accent"
+              >
+                {t('Владелец')}
+              </span>
+            )}
+            {op.voided && (
+              <span className="inline-flex h-4 shrink-0 items-center rounded-sm border border-danger/40 bg-danger/[0.06] px-1.5 font-mono text-[8.5px] font-semibold uppercase leading-none tracking-[0.12em] text-danger-ink">
+                {op.kind === 'topUp' ? t('отменено') : t('аннулирован')}
+              </span>
+            )}
+            <span className={clsx('min-w-0', cut)}>{operationWhat(op)}</span>
+            {report && <ChevronRightIcon size={12} strokeWidth={1.8} className="shrink-0 text-muted" />}
           </span>
-        )}
+          {sub && (
+            <span
+              className={clsx('block text-muted', cut, roomy ? 'text-xs leading-4' : 'text-[10.5px] leading-[14px]')}
+            >
+              {sub}
+            </span>
+          )}
+        </button>
+        {open && <RowDetails op={op} />}
       </span>
       <span className="flex flex-col items-end">
         <span
@@ -424,6 +513,8 @@ export function OperationsFeed({
   const owner = club.staff?.role === 'owner';
   const [voiding, setVoiding] = useState<Operation | null>(null);
   const [cancelling, setCancelling] = useState<Operation | null>(null);
+  // D-116: the shift whose full report is open (from its opening or closing row).
+  const [reportOf, setReportOf] = useState<string | null>(null);
   // Every row seen since the shift / filter was picked, newest first: a poll adds the new ones on top, «Ещё» the older
   // ones below, so a row never falls out between two pages.
   const [items, setItems] = useState<Operation[]>([]);
@@ -550,6 +641,7 @@ export function OperationsFeed({
             club={club.clubName}
             roomy={roomy}
             shiftStaff={openShift?.staffName ?? null}
+            onReport={page?.shift ? () => setReportOf(page.shift?.id ?? null) : undefined}
             onVoid={
               voidable(op, { owner, openShiftId: openShift?.id ?? null, feedShiftId: page?.shift?.id ?? null })
                 ? () => setVoiding(op)
@@ -602,6 +694,7 @@ export function OperationsFeed({
           }}
         />
       )}
+      {reportOf && <ShiftReportSheet shiftId={reportOf} onClose={() => setReportOf(null)} />}
       {voiding && (
         <VoidSheet
           op={voiding}
