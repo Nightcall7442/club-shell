@@ -23,7 +23,9 @@ namespace ClubShell.Server.Admin;
 /// (or the ones named) whose Agent or Shell is older than the channel's release, an <c>update</c> command per such
 /// component with the release's manifest (Shell first: an Agent update restarts the service). A free PC installs at once,
 /// a busy one when its session ends (<c>afterSession</c>); an offline PC gets nothing (<c>offline</c>), as an update that
-/// fires hours later may surprise a player. Each PC sent to is journalled as <c>pcCommand</c> · <c>update</c>.</item>
+/// fires hours later may surprise a player. An Agent before <see cref="SelfUpdateMinAgent"/> is not sent its package (D-119:
+/// <c>agentManual</c>, <c>manual</c> when nothing else was due) unless <c>forceAgent</c>; its Shell still is. Each PC sent to is
+/// journalled as <c>pcCommand</c> · <c>update</c>.</item>
 /// </list>
 /// </summary>
 public static class UpdateAdminEndpoints
@@ -131,6 +133,15 @@ public static class UpdateAdminEndpoints
         return AdminJson.Ok(new { ok = true, auto });
     }
 
+    /// <summary>The first Agent whose self-update runs outside its own service and always starts it again (D-119); its pre-releases count.</summary>
+    public const string SelfUpdateMinAgent = "1.0.34-0";
+
+    /// <summary>
+    /// Whether the Agent <paramref name="agentVersion"/> must be updated by hand: up to 1.0.33 it ran <c>msiexec</c> as a child of
+    /// the service the MSI stops, and a failed install left the PC with the service stopped (D-119). Unknown counts as old.
+    /// </summary>
+    public static bool NeedsManualAgentUpdate(string? agentVersion) => Releases.Compare(agentVersion, SelfUpdateMinAgent) < 0;
+
     private static async Task<IResult> ApplyAsync(
         HttpContext context, [FromBody] JsonElement body, NpgsqlDataSource db, Releases releases, PcRepository pcs, AgentSocketHub hub,
         CommandDispatcher dispatcher, TimeProvider clock)
@@ -159,6 +170,10 @@ public static class UpdateAdminEndpoints
             }
         }
 
+        // D-119: an Agent older than SelfUpdateMinAgent runs the installer as a child of its own service, and a failed install
+        // left the PC without that service. Its Agent is updated by hand once («manual»); {forceAgent: true} sends it anyway.
+        var forceAgent = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("forceAgent", out var fa) && fa.ValueKind == JsonValueKind.True;
+
         var release = await releases.LatestAsync(channel) ?? throw ApiException.NotFound("release");
         var agent = release.Component(UpdateComponent.Agent);
         var shell = release.Component(UpdateComponent.Shell);
@@ -183,15 +198,23 @@ public static class UpdateAdminEndpoints
                     needed.Add(shell);
                 }
 
+                var agentManual = false;
                 if (agent is not null && Releases.Compare(agent.Version, pc.AgentVersion) > 0)
                 {
-                    needed.Add(agent);
+                    if (forceAgent || !NeedsManualAgentUpdate(pc.AgentVersion))
+                    {
+                        needed.Add(agent);
+                    }
+                    else
+                    {
+                        agentManual = true;
+                    }
                 }
 
                 string result;
                 if (needed.Count == 0)
                 {
-                    result = "upToDate";
+                    result = agentManual ? "manual" : "upToDate";
                 }
                 else if (!hub.IsConnected(pc.Id))
                 {
@@ -210,7 +233,7 @@ public static class UpdateAdminEndpoints
                     result = pc.OpenSessionId is not null ? "afterSession" : "sent";
                 }
 
-                results.Add(new { pcId = pc.Id, name = pc.Name, result });
+                results.Add(new { pcId = pc.Id, name = pc.Name, result, agentManual });
             }
 
             await tx.CommitAsync();

@@ -221,6 +221,8 @@ export const UZ: Record<string, string> = {
   'Кнопки «Выключить» и «Перезагрузить» на экране входа':
     'Kirish ekranida «Oʻchirish» va «Qayta ishga tushirish» tugmalari',
   '{n} ПК офлайн — не отправлено': '{n} ta kompyuter oflayn — yuborilmadi',
+  'на {n} ПК службу клуба нужно один раз обновить вручную: recover-agent.ps1 от администратора':
+    '{n} ta kompyuterda klub xizmatini bir marta qoʻlda yangilash kerak: recover-agent.ps1 administrator sifatida',
   '{n} ПК — после конца сеанса': '{n} ta kompyuter — seans tugagach',
   'Автообновление включено: свободные ПК поставят новую версию ночью (04:00–07:00)':
     'Avtoyangilash yoqildi: boʻsh kompyuterlar yangi versiyani tunda (04:00–07:00) oʻrnatadi',
@@ -2136,6 +2138,8 @@ export const EN: Record<string, string> = {
   'Точно списать {sum}? Денег в кассу не будет': 'Write off {sum}? No money goes into the drawer',
   'Кнопки «Выключить» и «Перезагрузить» на экране входа': '«Shut down» and «Restart» buttons on the sign-in screen',
   '{n} ПК офлайн — не отправлено': '{n} PC(s) offline — nothing sent',
+  'на {n} ПК службу клуба нужно один раз обновить вручную: recover-agent.ps1 от администратора':
+    'the club service on {n} PC(s) must be updated by hand once: recover-agent.ps1 as administrator',
   '{n} ПК — после конца сеанса': '{n} PC(s) — after the session ends',
   'Автообновление включено: свободные ПК поставят новую версию ночью (04:00–07:00)':
     'Automatic updates on: free PCs install a new version at night (04:00–07:00)',

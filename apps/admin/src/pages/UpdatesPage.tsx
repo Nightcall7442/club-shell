@@ -47,18 +47,26 @@ function behind(pc: UpdatePc, release: UpdateRelease): boolean {
   );
 }
 
-function summary(results: { result: UpdateResult }[], version: string): NoteState {
+function summary(results: { result: UpdateResult; agentManual?: boolean }[], version: string): NoteState {
   const count = (r: UpdateResult): number => results.filter((x) => x.result === r).length;
   const sent = count('sent');
   const later = count('afterSession');
   const offline = count('offline');
+  // D-119: an Agent up to 1.0.33 is not updated from here (its own update left the PC without the service).
+  const manual = results.filter((x) => x.agentManual === true || x.result === 'manual').length;
   const parts = [
     sent > 0 ? t('ставится на {n} ПК', { n: sent }) : null,
     later > 0 ? t('{n} ПК — после конца сеанса', { n: later }) : null,
     offline > 0 ? t('{n} ПК офлайн — не отправлено', { n: offline }) : null,
+    manual > 0
+      ? t('на {n} ПК службу клуба нужно один раз обновить вручную: recover-agent.ps1 от администратора', { n: manual })
+      : null,
   ].filter((p): p is string => p !== null);
   if (parts.length === 0) return { text: t('Все ПК уже на версии {version}', { version }), tone: 'ok' };
-  return { text: `ClubShell ${version}: ${parts.join(', ')}`, tone: offline > 0 && sent + later === 0 ? 'warn' : 'ok' };
+  return {
+    text: `ClubShell ${version}: ${parts.join(', ')}`,
+    tone: (offline > 0 || manual > 0) && sent + later === 0 ? 'warn' : 'ok',
+  };
 }
 
 /** The last check in words, or null when there was none. */

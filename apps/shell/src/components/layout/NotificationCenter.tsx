@@ -8,7 +8,7 @@ import { Badge, levelTone } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { ToastViewport } from '@/components/ui/Toast';
-import { api } from '@/lib/tauri';
+import { api, toShellApiError } from '@/lib/tauri';
 import { log } from '@/lib/logger';
 import { selectCurrentAdminMessage, useNotificationsStore } from '@/store/notifications';
 import { useThemeStore } from '@/store/theme';
@@ -71,7 +71,13 @@ export function NotificationCenter(): JSX.Element {
       await api.system.updateApply(updateReady.component);
     } catch (e) {
       log.error('update apply failed', e);
-      push({ title: t('update.failed'), body: t('update.failedHint'), level: 'error', source: 'system' });
+      // D-119: an Agent update stops the Agent itself, so the request may lose its answer — that is the update under way,
+      // not a failure.
+      if (updateReady.component === 'agent' && toShellApiError(e).code === 'agentOffline') {
+        push({ title: t('update.restartingTitle'), body: t('update.restartingHint'), level: 'info', source: 'system' });
+      } else {
+        push({ title: t('update.failed'), body: t('update.failedHint'), level: 'error', source: 'system' });
+      }
       setApplying(false);
     }
   };

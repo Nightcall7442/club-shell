@@ -1596,6 +1596,8 @@
     "staging": "Preparing…",
     "failed": "Update failed",
     "failedHint": "The update could not be installed. Staff have been notified.",
+    "restartingTitle": "The club service is restarting to update",
+    "restartingHint": "Wait a couple of minutes: the screen comes back by itself.",
     "progress": "Progress",
     "version": "Version",
     "current": "Current {{version}}",

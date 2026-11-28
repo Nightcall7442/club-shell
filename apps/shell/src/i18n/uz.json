@@ -1596,6 +1596,8 @@
     "staging": "Tayyorlanmoqda…",
     "failed": "Yangilanish xatosi",
     "failedHint": "Yangilanishni o'rnatib bo'lmadi. Xodimlar xabardor qilindi.",
+    "restartingTitle": "Klub xizmati yangilanish uchun qayta ishga tushmoqda",
+    "restartingHint": "Bir-ikki daqiqa kuting: ekran o'zi qaytadi.",
     "progress": "Jarayon",
     "version": "Versiya",
     "current": "Joriy {{version}}",
