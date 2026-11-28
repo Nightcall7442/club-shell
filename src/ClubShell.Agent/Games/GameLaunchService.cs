@@ -348,7 +348,9 @@ public sealed class GameLaunchService : IDisposable
             // that a game which quits at once still reports its real exit code.
             // D-99: not kill-on-close — the job's handle lives in the Agent, and an Agent that exits (an update, a crash)
             // took every game with it. The game is ended explicitly where that is meant.
-            JobObject created = job = JobObject.Create(null, killOnClose: false);
+            // D-117: a launcher may start the game (or a helper) asking to leave the job; in a job that does not allow it,
+            // that CreateProcess failed with "access denied" and the launcher showed an error and quit.
+            JobObject created = job = JobObject.Create(null, killOnClose: false, GameJobLimits);
             int? createdPid = null;
             var context = new LaunchContext(wtsSession, _kiosk.KioskUser, env, (pid, handle) =>
             {
@@ -1025,9 +1027,16 @@ public sealed class GameLaunchService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Limits of a game's job (D-117): none but <see cref="JobLimits.AllowBreakaway"/>. A process that asks to leave the
+    /// job (a launcher starting the game, a crash reporter) may; one a launcher hands over to outside the job is looked
+    /// for among its children by the tracker and put back in.
+    /// </summary>
+    public static JobLimits GameJobLimits { get; } = new(AllowBreakaway: true);
+
     private JobObject CreateJob(int pid)
     {
-        JobObject job = JobObject.Create(null, killOnClose: false);
+        JobObject job = JobObject.Create(null, killOnClose: false, GameJobLimits);
         AssignToJob(job, pid);
         return job;
     }

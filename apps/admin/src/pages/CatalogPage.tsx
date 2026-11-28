@@ -35,6 +35,13 @@ const LAUNCHER: Record<string, string> = {
   standalone: 'Отдельно',
 };
 
+/** An exit code as the agent's log writes it: small ones as is, an NTSTATUS in hex (`0xC0000135`); null for none or 0. */
+function exitCodeText(code: number | null | undefined): string | null {
+  if (code == null || code === 0 || code === -1) return null;
+  if (code > 0 && code < 0x10000) return String(code);
+  return `0x${(code >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+}
+
 /** Launchers the owner can pick for a game, in the order of the form. */
 const LAUNCHERS: { key: string; label: string }[] = [
   { key: 'exe', label: 'Программа (.exe)' },
@@ -682,6 +689,26 @@ function GameEditor({
               <Field label={t('Параметры запуска')} hint={t('Необязательно, например -console -novid')}>
                 <Input className="font-mono" value={form.args} onChange={(e) => set({ args: e.target.value })} />
               </Field>
+              {game?.earlyExit && (
+                <Note
+                  note={{
+                    text:
+                      t('На {pc} игра закрылась через {sec} с после запуска ({time}).', {
+                        pc: game.earlyExit.pc,
+                        sec: game.earlyExit.playedSec,
+                        time: new Date(game.earlyExit.at).toLocaleString(dateLocale()),
+                      }) +
+                      (exitCodeText(game.earlyExit.exitCode)
+                        ? ' ' + t('Код выхода {code}.', { code: exitCodeText(game.earlyExit.exitCode) ?? '' })
+                        : '') +
+                      ' ' +
+                      t(
+                        'Если игра показала ошибку — попросите у игрока фото и журнал агента этого ПК (C:\\ProgramData\\ClubShell\\logs\\agent-ГГГГММДД.json). Если игра на самом деле работала, а закрылся её лаунчер — впишите процессы игры ниже.',
+                      ),
+                    tone: 'warn',
+                  }}
+                />
+              )}
               {game?.elevationFailure && !form.runAsInvoker && !form.runAsAdmin && (
                 <Note
                   note={{
@@ -719,6 +746,13 @@ function GameEditor({
                     'Если без прав администратора игра открывается, но не работает (ICCup не ставит античит, не пишет в папку игры). Только эта игра и то, что она запускает, получают права; .exe не должен лежать в папке пользователя.',
                   )}
                 </p>
+                {form.runAsAdmin && (
+                  <p className="text-[12px] text-warning">
+                    {t(
+                      'На ПК, где учётная запись игрока — не администратор, игра работает от имени системы (SYSTEM): её «Документы», AppData и вход в лаунчер — не игрока. Играм с лаунчером и аккаунтом (GTA V и Social Club, Steam, EA, Ubisoft, Battle.net) это не подходит.',
+                    )}
+                  </p>
+                )}
               </div>
               <Field
                 label={t('Процессы игры')}
@@ -1106,6 +1140,11 @@ export default function CatalogPage(): JSX.Element {
                   {g.elevationFailure && (
                     <span className="mt-0.5 block text-[11.5px] font-normal text-warning">
                       {t('Нужны права администратора — откройте и включите запуск без них')}
+                    </span>
+                  )}
+                  {g.earlyExit && !g.elevationFailure && (
+                    <span className="mt-0.5 block text-[11.5px] font-normal text-warning">
+                      {t('Закрылась сразу после запуска — откройте, что делать')}
                     </span>
                   )}
                 </button>

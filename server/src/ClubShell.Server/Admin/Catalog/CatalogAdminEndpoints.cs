@@ -28,7 +28,15 @@ public sealed record AdminGame(
     IReadOnlyList<string> SettingsPaths, string? LauncherAppId = null, string? ExePath = null, string? Args = null, string Description = "",
     bool Custom = false, string? VideoUrl = null, IReadOnlyList<string>? Zones = null, IReadOnlyList<GameRegistryValue>? RegistryValues = null,
     bool RunAsInvoker = false, AdminElevationFailure? ElevationFailure = null, AdminTrailer? Trailer = null,
-    bool RunAsAdmin = false, IReadOnlyList<string>? GameProcessNames = null);
+    bool RunAsAdmin = false, IReadOnlyList<string>? GameProcessNames = null, AdminEarlyExit? EarlyExit = null);
+
+/// <summary>
+/// D-117: the game's newest exit on a PC since the card was last saved (14 days at most) came within
+/// <see cref="CatalogAdminEndpoints.EarlyExitSec"/> of its start — it "starts, then shows an error and quits", or its
+/// launcher handed over to a process the agent does not follow: on which PC, when, after how long and with which exit
+/// code (null — unknown), so the owner asks for the error's text and the PC's log. A later normal game clears it.
+/// </summary>
+public sealed record AdminEarlyExit(string Pc, DateTimeOffset At, int PlayedSec, int? ExitCode);
 
 /// <summary>
 /// The newest launch of the game refused for want of administrator rights since the card was last saved (SHELL_CHANGES 96,
@@ -94,15 +102,42 @@ public static partial class CatalogAdminEndpoints
                 """,
                 new { staff.ClubId, since = clock.GetUtcNow().AddDays(-14) }))
             .ToDictionary(e => e.GameId, e => new AdminElevationFailure(e.Pc, e.At));
+        var early = await EarlyExitsAsync(c, staff.ClubId, clock.GetUtcNow().AddDays(-14));
         var trailers = await TrailerStore.RowsAsync(c, staff.ClubId);
         var items = (await c.QueryAsync<GameRow>(
                 $"SELECT {GameRow.Columns} FROM games WHERE club_id = @ClubId AND deleted_at IS NULL", new { staff.ClubId }))
-            .Select(g => g.ToWire(hidden.Contains(g.Id), featured.Contains(g.Id), elevation.GetValueOrDefault(g.Id), trailers.GetValueOrDefault(g.Id)))
+            .Select(g => g.ToWire(hidden.Contains(g.Id), featured.Contains(g.Id), elevation.GetValueOrDefault(g.Id), trailers.GetValueOrDefault(g.Id))
+                with { EarlyExit = early.GetValueOrDefault(g.Id) })
             .OrderBy(g => order.IndexOf(g.Id) is var i and >= 0 ? i : int.MaxValue)
             .ThenBy(g => g.Title, StringComparer.Ordinal)
             .ThenBy(g => g.Id)
             .ToList();
         return AdminJson.Ok(new AdminGameList(items, order));
+    }
+
+    /// <summary>A game's exit this soon after its start is an early exit (D-117, <see cref="AdminEarlyExit"/>).</summary>
+    public const int EarlyExitSec = 120;
+
+    /// <summary>
+    /// D-117: per game, its newest exit report since the card was saved and <paramref name="since"/>, when that exit came
+    /// within <see cref="EarlyExitSec"/> of the start.
+    /// </summary>
+    private static async Task<Dictionary<Guid, AdminEarlyExit>> EarlyExitsAsync(NpgsqlConnection c, Guid clubId, DateTimeOffset since)
+    {
+        var rows = await c.QueryAsync<(Guid GameId, string Pc, DateTimeOffset At, int? PlayedSec, int? ExitCode)>(
+            """
+            SELECT DISTINCT ON (r.game_id) r.game_id, p.name, r.created_at,
+                   CASE WHEN r.data ->> 'playedSec' ~ '^[0-9]{1,9}$' THEN (r.data ->> 'playedSec')::int END,
+                   CASE WHEN r.data ->> 'exitCode' ~ '^-?[0-9]{1,10}$' AND (r.data ->> 'exitCode')::bigint BETWEEN -2147483648 AND 2147483647
+                        THEN (r.data ->> 'exitCode')::int END
+            FROM launch_reports r JOIN games g ON g.id = r.game_id JOIN pcs p ON p.id = r.pc_id
+            WHERE r.club_id = @clubId AND r.phase = 'exit' AND r.created_at > g.updated_at AND r.created_at > @since
+            ORDER BY r.game_id, r.created_at DESC
+            """,
+            new { clubId, since });
+        return rows
+            .Where(r => r.PlayedSec is { } played && played < EarlyExitSec)
+            .ToDictionary(r => r.GameId, r => new AdminEarlyExit(r.Pc, r.At, r.PlayedSec!.Value, r.ExitCode is -1 ? null : r.ExitCode));
     }
 
     /// <summary>A new game of the club; the id is the server's.</summary>

@@ -202,8 +202,9 @@ public sealed class ProcessLauncher
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
         bool asUser = spec.SessionId is not null || spec.RunAsUser is not null;
         ElevatedTokenKind? elevated = null;
+        string environment = "inherited from the Agent";
         LaunchedProcess launched = asUser
-            ? LaunchAsUser(spec, workingDir, startedAt, out elevated)
+            ? LaunchAsUser(spec, workingDir, startedAt, out elevated, out environment)
             : LaunchLocal(spec, workingDir, startedAt);
 
         try
@@ -226,9 +227,19 @@ public sealed class ProcessLauncher
                 spec.SessionId,
                 Redact(BuildCommandLine(spec.Exe, spec.Args), spec.RedactInLog),
                 workingDir);
+            // D-117: with which token and environment — a game that starts and then fails often lacks its profile.
+            _logger.LogInformation("Pid {Pid} token: {Token}; environment: {Environment}", launched.Pid, TokenOf(spec, elevated), environment);
             if (elevated is { } kind)
             {
                 _logger.LogWarning("Pid {Pid} runs with administrator rights ({Token} token): {Exe}", launched.Pid, kind, spec.Exe);
+                if (kind == ElevatedTokenKind.LocalSystem)
+                {
+                    _logger.LogWarning(
+                        "Pid {Pid} runs as LocalSystem (the kiosk account is not an administrator): its Documents, AppData and HKCU are the system "
+                        + "profile's, not the player's. A game with a launcher account or a profile of its own (Rockstar/Social Club, Steam, EA, "
+                        + "Ubisoft, Battle.net) fails like that; turn «Запускать с правами администратора» off for it",
+                        launched.Pid);
+                }
             }
 
             if (spec.WaitForInputIdleMs > 0)
@@ -341,7 +352,21 @@ public sealed class ProcessLauncher
         return string.IsNullOrWhiteSpace(args) ? quoted : quoted + " " + args;
     }
 
-    private static LaunchedProcess LaunchAsUser(ProcessStartSpec spec, string workingDir, DateTimeOffset startedAt, out ElevatedTokenKind? elevated)
+    /// <summary>Which token a process was started with, for the log (D-117).</summary>
+    public static string TokenOf(ProcessStartSpec spec, ElevatedTokenKind? elevated)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        return elevated switch
+        {
+            ElevatedTokenKind.PlayerAdministrator => "the player's elevated (administrator) token",
+            ElevatedTokenKind.LocalSystem => "LocalSystem in the player's session",
+            _ when spec.RunAsUser is not null => "an explicit token",
+            _ when spec.SessionId is not null => $"the player's own token (UAC-filtered, medium integrity) in session {spec.SessionId}",
+            _ => "the Agent's own (LocalSystem, session 0)",
+        };
+    }
+
+    private static LaunchedProcess LaunchAsUser(ProcessStartSpec spec, string workingDir, DateTimeOffset startedAt, out ElevatedTokenKind? elevated, out string environment)
     {
         SafeTokenHandle? owned = null;
         SafeTokenHandle? ownedElevated = null;
@@ -351,6 +376,7 @@ public sealed class ProcessLauncher
         {
             // The player's own environment (profile, TEMP) whichever token runs the process.
             using EnvironmentBlock env = EnvironmentBlock.Build(token, spec.Env, spec.DropEnvPrefixes);
+            environment = env.Summary;
             if (spec.Elevated && spec.RunAsUser is null)
             {
                 ownedElevated = ProcessAsUser.GetElevatedToken(spec.SessionId.GetValueOrDefault(), out ElevatedTokenKind kind);
@@ -461,10 +487,17 @@ internal static class ProcessWindows
 [SupportedOSPlatform("windows")]
 internal sealed class EnvironmentBlock : IDisposable
 {
-    private EnvironmentBlock(nint pointer) => Pointer = pointer;
+    private EnvironmentBlock(nint pointer, string summary)
+    {
+        Pointer = pointer;
+        Summary = summary;
+    }
 
     /// <summary>LPVOID lpEnvironment (double-null-terminated UTF-16 block); 0 lets CreateProcess inherit.</summary>
     public nint Pointer { get; private set; }
+
+    /// <summary>The variables a game's profile and start depend on (<see cref="ProcessEnvironment.Describe"/>), for the log.</summary>
+    public string Summary { get; }
 
     /// <summary>
     /// Builds the block from <see cref="Userenv.CreateEnvironmentBlock"/> for <paramref name="token"/>, without the
@@ -514,7 +547,7 @@ internal sealed class EnvironmentBlock : IDisposable
         }
 
         text.Append('\0');
-        return new EnvironmentBlock(Marshal.StringToHGlobalUni(text.ToString()));
+        return new EnvironmentBlock(Marshal.StringToHGlobalUni(text.ToString()), ProcessEnvironment.Describe(variables));
     }
 
     /// <inheritdoc />
@@ -638,6 +671,35 @@ public static class ProcessEnvironment
             }
         }
     }
+
+    /// <summary>
+    /// The variables a game's profile, saves and launcher depend on (D-117), as one log line: <c>USERPROFILE=C:\Users\kiosk
+    /// APPDATA=… LOCALAPPDATA=… TEMP=… __COMPAT_LAYER=RunAsInvoker</c>; a missing one shows as <c>(unset)</c> — a launcher
+    /// without its <c>LOCALAPPDATA</c> or <c>TEMP</c> starts and then fails. <c>PATH</c> only by its length.
+    /// </summary>
+    public static string Describe(IDictionary<string, string> variables)
+    {
+        ArgumentNullException.ThrowIfNull(variables);
+        string Value(string name) => variables.TryGetValue(name, out string? v) && !string.IsNullOrEmpty(v) ? v : "(unset)";
+        var parts = new List<string>();
+        foreach (string name in DescribedVariables)
+        {
+            parts.Add(name + "=" + Value(name));
+        }
+
+        parts.Add("PATH=" + (variables.TryGetValue("PATH", out string? path) && !string.IsNullOrEmpty(path)
+            ? path.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + " chars"
+            : "(unset)"));
+        if (variables.TryGetValue(CompatLayer, out string? layers) && !string.IsNullOrEmpty(layers))
+        {
+            parts.Add(CompatLayer + "=" + layers);
+        }
+
+        return string.Join(' ', parts);
+    }
+
+    /// <summary>Variables named in <see cref="Describe"/>, in order.</summary>
+    private static readonly string[] DescribedVariables = ["USERNAME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "SystemRoot"];
 
     /// <summary><paramref name="current"/>'s layers, then those of <paramref name="added"/> it lacks.</summary>
     public static string AddLayers(string? current, string added)

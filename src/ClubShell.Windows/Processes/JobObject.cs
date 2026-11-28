@@ -12,12 +12,17 @@ namespace ClubShell.Windows.Processes;
 /// <param name="ActiveProcessLimit">Maximum number of simultaneously live processes.</param>
 /// <param name="PriorityClass">Priority class forced on every process (NORMAL_PRIORITY_CLASS, ...).</param>
 /// <param name="UiRestrictions">JOB_OBJECT_UILIMIT_* flags (e.g. UILIMIT_EXITWINDOWS | UILIMIT_SYSTEMPARAMETERS).</param>
+/// <param name="AllowBreakaway">
+/// JOB_OBJECT_LIMIT_BREAKAWAY_OK: a process of the job that creates a child with <c>CREATE_BREAKAWAY_FROM_JOB</c> gets it
+/// outside the job instead of <c>ERROR_ACCESS_DENIED</c> (D-117). Children that do not ask stay in the job.
+/// </param>
 public sealed record JobLimits(
     ulong? ProcessMemoryBytes = null,
     ulong? JobMemoryBytes = null,
     uint? ActiveProcessLimit = null,
     uint? PriorityClass = null,
-    uint UiRestrictions = 0);
+    uint UiRestrictions = 0,
+    bool AllowBreakaway = false);
 
 /// <summary>
 /// Windows job object (ARCHITECTURE.md §2 rule 5): every game/app launched for a session is assigned to one so
@@ -52,35 +57,30 @@ public sealed class JobObject : IDisposable
         try
         {
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = default;
-            uint flags = killOnClose ? NativeConst.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE : 0;
             if (limits is not null)
             {
                 if (limits.ProcessMemoryBytes is { } processMemory)
                 {
-                    flags |= NativeConst.JOB_OBJECT_LIMIT_PROCESS_MEMORY;
                     info.ProcessMemoryLimit = (nuint)processMemory;
                 }
 
                 if (limits.JobMemoryBytes is { } jobMemory)
                 {
-                    flags |= NativeConst.JOB_OBJECT_LIMIT_JOB_MEMORY;
                     info.JobMemoryLimit = (nuint)jobMemory;
                 }
 
                 if (limits.ActiveProcessLimit is { } activeLimit)
                 {
-                    flags |= NativeConst.JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
                     info.BasicLimitInformation.ActiveProcessLimit = activeLimit;
                 }
 
                 if (limits.PriorityClass is { } priority)
                 {
-                    flags |= NativeConst.JOB_OBJECT_LIMIT_PRIORITY_CLASS;
                     info.BasicLimitInformation.PriorityClass = priority;
                 }
             }
 
-            info.BasicLimitInformation.LimitFlags = flags;
+            info.BasicLimitInformation.LimitFlags = LimitFlags(killOnClose, limits);
             Win32Error.ThrowIfFalse(
                 Kernel32.SetInformationJobObject(job, JOBOBJECTINFOCLASS.JobObjectExtendedLimitInformation, ref info, (uint)NativeString.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()),
                 nameof(Kernel32.SetInformationJobObject));
@@ -100,6 +100,23 @@ public sealed class JobObject : IDisposable
             job.Dispose();
             throw;
         }
+    }
+
+    /// <summary>The JOB_OBJECT_LIMIT_* flags <see cref="Create"/> sets for <paramref name="killOnClose"/> and <paramref name="limits"/>.</summary>
+    public static uint LimitFlags(bool killOnClose, JobLimits? limits)
+    {
+        uint flags = killOnClose ? NativeConst.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE : 0;
+        if (limits is null)
+        {
+            return flags;
+        }
+
+        flags |= limits.ProcessMemoryBytes is not null ? NativeConst.JOB_OBJECT_LIMIT_PROCESS_MEMORY : 0;
+        flags |= limits.JobMemoryBytes is not null ? NativeConst.JOB_OBJECT_LIMIT_JOB_MEMORY : 0;
+        flags |= limits.ActiveProcessLimit is not null ? NativeConst.JOB_OBJECT_LIMIT_ACTIVE_PROCESS : 0;
+        flags |= limits.PriorityClass is not null ? NativeConst.JOB_OBJECT_LIMIT_PRIORITY_CLASS : 0;
+        flags |= limits.AllowBreakaway ? NativeConst.JOB_OBJECT_LIMIT_BREAKAWAY_OK : 0;
+        return flags;
     }
 
     /// <summary>Assigns a process (handle needs PROCESS_SET_QUOTA | PROCESS_TERMINATE).</summary>

@@ -1546,6 +1546,11 @@ export interface AdminGame {
   gameProcessNames?: string[];
   /** The newest launch refused for want of administrator rights since the card was saved: on which PC and when. */
   elevationFailure?: { pc: string; at: string } | null;
+  /**
+   * D-117: the newest exit since the card was saved came within two minutes of the start (it "starts, then shows an
+   * error and quits"): on which PC, when, after how many seconds, the exit code (null — unknown).
+   */
+  earlyExit?: { pc: string; at: string; playedSec: number; exitCode: number | null } | null;
 }
 
 /** One registry value of a game: `key` under `HKCU\Software`, a `dword` (0..4294967295) or a `string`. */
