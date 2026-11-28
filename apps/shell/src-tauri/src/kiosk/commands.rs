@@ -130,8 +130,9 @@ pub async fn kiosk_focus(kiosk: State<'_, Arc<Kiosk>>, user: Option<bool>) -> Cm
     }
     if kiosk.is_game_mode() {
         // The HUD's "back to ClubShell" used to end up above and do nothing: the player had no way back but closing
-        // the game. The click is fresh input, so the game-focus handler leaves the Shell in front (GAME_REFOCUS_QUIET).
+        // the game. The game-focus handler and the game watch (D-120) leave the Shell in front.
         tracing::info!("back to the shell during a game (player)");
+        kiosk.player_chose_shell();
     }
     if !kiosk.window().focus() {
         tracing::debug!("kiosk_focus: window is not in the foreground after the request");

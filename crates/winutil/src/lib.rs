@@ -6,6 +6,7 @@
 //! - [`input`]: idle time (`GetLastInputInfo`), `BlockInput`, `SendInput`, cursor show/clip/position.
 //! - [`monitor`]: display enumeration (`EnumDisplayMonitors`) and a `WM_DISPLAYCHANGE` watcher.
 //! - [`pipe`]: async client for `\\.\pipe\clubshell-agent` (IPC_PROTOCOL.md §1–§4).
+//! - [`process`]: process parents (`CreateToolhelp32Snapshot`), Direct3D exclusive fullscreen detection.
 //! - [`window`]: topmost / borderless fullscreen / foreground / taskbar / capture-exclusion helpers.
 //!
 //! Every FFI call is wrapped in a safe function whose invariants are documented at the call site.
@@ -19,6 +20,7 @@ pub mod hooks;
 pub mod input;
 pub mod monitor;
 pub mod pipe;
+pub mod process;
 pub mod window;
 
 pub use hooks::{

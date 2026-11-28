@@ -461,6 +461,8 @@ Run on a real PC (not a VM) with the release build, `policies.example.json` appl
 | `blockCtrlAltDel` | false | informational only (cannot be hooked) |
 | `hideCursorAfterSec` | 0 | React (`apps/shell/src/main.tsx`) hides the cursor after N s without pointer movement (0 = never) |
 | `overlayOnLock` | true | `set_locked` overlay |
+| `gameFrontWatch` | true | D-120 game watch (`front::spawn_watch`): a game's (or its launcher's child's) window up without the foreground gets it back, as Alt+Tab twice did; `false` turns it off |
+| `toastsOverExclusiveFullscreen` | false | D-120: passive toasts / ads also over a Direct3D exclusive-fullscreen game (off: chime only) |
 | `allowVirtualKeyboard` | true | `kiosk_virtual_keyboard` (policy `kiosk.allowVirtualKeyboard` wins) |
 | `exitHotkey` | `Ctrl+Alt+Shift+F12` | `default_hotkeys` (empty = only `Ctrl+Alt+Shift+A`) |
 | `adminPinHash` | null | ignored (SHELL_CHANGES 40): the PIN is `secure\admin-pin`, set with `set-admin-pin.ps1` |
