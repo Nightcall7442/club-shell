@@ -1,3 +1,4 @@
+using ClubShell.Contracts.Errors;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Realtime;
 using ClubShell.Core.Security;
@@ -7,8 +8,8 @@ namespace ClubShell.Core.Http;
 
 /// <summary>
 /// How the Agent gets usable credentials when it starts (D-78). Stored tokens valid beyond the leeway are reused. Expiring
-/// ones are refreshed first, and only a refresh the server rejects (401/403: the refresh token expired, was reused or
-/// revoked) leads to <c>POST /agents/register</c>, which then proves the stored signing secret (<see cref="ServerClient"/>
+/// ones are refreshed first, and only a refresh the server rejects for good (<see cref="IsDefinitiveRejection"/>: the refresh
+/// token expired, was reused or revoked) leads to <c>POST /agents/register</c>, which then proves the stored signing secret (<see cref="ServerClient"/>
 /// signs it). A transport or server error never does: the refresh is retried with the registration backoff for as long as
 /// the server cannot be reached. Without stored tokens the PC registers unsigned. Before D-78 an expired access token
 /// meant a registration, so every PC switched off overnight re-registered each morning.
@@ -20,6 +21,19 @@ public static class AgentCredentials
 
     /// <summary>Longest wait between attempts.</summary>
     public static readonly TimeSpan RetryMax = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Whether a failed refresh means the stored credentials are gone for good, so that only a registration helps (D-110): a
+    /// <c>401</c> that is not about the request itself — <c>expired</c>, <c>reused</c>, <c>revoked</c>, no tokens at all.
+    /// A <c>401</c> for the clock (<c>clockSkew</c>), a signature or the club key, any <c>403</c> (a proxy or firewall page,
+    /// a disabled club), <c>429</c>, a <c>5xx</c> or a transport error is retried with the backoff, never answered with a
+    /// registration.
+    /// </summary>
+    public static bool IsDefinitiveRejection(ServerApiException exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        return exception.Code == ErrorCode.Unauthorized && exception.Reason is not ("clockSkew" or "signature" or "clubKey" or "rateLimited");
+    }
 
     /// <summary>
     /// Returns once <paramref name="tokens"/> hold credentials valid for more than <paramref name="leeway"/> (by
@@ -64,7 +78,7 @@ public static class AgentCredentials
                         logger.LogInformation("Stored agent tokens refreshed for PC {PcId}", stored.PcId);
                         return;
                     }
-                    catch (ServerApiException ex) when (ex.IsAuthFailure)
+                    catch (ServerApiException ex) when (IsDefinitiveRejection(ex))
                     {
                         // Expired (offline for longer than the refresh token lives), reused (a refresh response was lost) or
                         // revoked: the secret is still the PC's, and the registration proves it.

@@ -1,8 +1,8 @@
 /**
- * The date of birth and the minors' night curfew on the PC (D-107, D-108), in mock mode: a signed-in member without a
- * date (`?birth=none`) gives it once before any time is bought; a minor (`?birth=minor`) in the forbidden hours
- * (`?curfew=now`) is told «Несовершеннолетним нельзя играть с 22:00 до 06:00», and a purchase that would run into them
- * (`?curfew=soon`, 30 minutes away) is told how many minutes still fit.
+ * The date of birth and the minors' night curfew on the PC (D-107, D-108), in mock mode. Since 1.0.32 nothing is asked on
+ * the PC: a member without a date (`?birth=none`) plays by day like anyone, and in the forbidden hours (`?curfew=now`) is
+ * told «Ночью играть можно только с датой рождения — укажите её на кассе»; a minor (`?birth=minor`) then is told
+ * «Несовершеннолетним нельзя играть с 22:00 до 06:00».
  */
 import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -38,19 +38,32 @@ async function simulate(page: Page, name: string, ...args: unknown[]): Promise<v
   );
 }
 
-/** The desk tops the new account up until the picker's «start» can pay (the wallet follows the push). */
-async function topUpForPicker(page: Page, picker: Locator): Promise<Locator> {
-  const start = picker.getByRole('button', { name: ru('lock.startPlaying') });
-  await expect(async () => {
-    if (await start.isDisabled()) await simulate(page, 'counterTopUp', 50_000);
-    await expect(start).toBeEnabled({ timeout: 1_000 });
-  }).toPass({ timeout: 15_000 });
-  return start;
+/** The gate of a signed-in player without a session, in the sign-in card (D-115). */
+const gate = (page: Page): Locator => page.getByTestId('payg-gate');
+
+/** A new account has no money: «Пополните баланс на кассе»; the desk tops it up and pay as you go is tried by itself. */
+async function topUp(page: Page): Promise<void> {
+  await expect(gate(page).getByRole('heading', { name: ru('session.payg.noFundsTitle') })).toBeVisible();
+  await simulate(page, 'counterTopUp', 50_000);
+}
+
+/** The element is what the player sees at its centre: nothing (a dialog's backdrop) covers it. */
+async function expectOnTop(target: Locator): Promise<void> {
+  await expect(target).toBeVisible();
+  await expect
+    .poll(() =>
+      target.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return hit !== null && (el === hit || el.contains(hit));
+      }),
+    )
+    .toBe(true);
 }
 
 /**
- * A new account made on the lock screen (`?signup=on`): no money, so nothing starts by itself and the tariff picker
- * (or the date-of-birth question) follows. `?birth=` in the query replaces the date the mock account gets.
+ * A new account made on the lock screen (`?signup=on`): no money, so «Пополните баланс на кассе» follows. `?birth=` in
+ * the query replaces the date the mock account gets.
  */
 async function signUp(page: Page, query: string): Promise<void> {
   await page.goto(`/?signup=on&${query}#/lock`);
@@ -70,39 +83,28 @@ async function signUp(page: Page, query: string): Promise<void> {
 }
 
 test.describe('the date of birth and the minors’ curfew on the PC', () => {
-  test('a member without a date of birth gives it once before choosing the time', async ({ page }) => {
+  test('a member without a date of birth is asked nothing and plays by day', async ({ page }) => {
     await signUp(page, 'birth=none');
-    const ask = page.getByRole('dialog', { name: ru('birthDate.askTitle') });
-    await expect(ask).toBeVisible();
-    await expect(page.getByRole('dialog', { name: ru('wallet.chooseTariff') })).toHaveCount(0);
-    await expect(ask.getByText(ru('birthDate.onceHint'))).toBeVisible();
-
-    await ask.getByRole('button', { name: ru('birthDate.save') }).click();
-    await expect(ask.getByText(ru('birthDate.problem.required'))).toBeVisible();
-    await ask.getByLabel(ru('birthDate.day'), { exact: true }).selectOption('17');
-    await ask.getByLabel(ru('birthDate.month'), { exact: true }).selectOption('5');
-    await ask.getByLabel(ru('birthDate.year'), { exact: true }).selectOption('2001');
-    await ask.getByRole('button', { name: ru('birthDate.save') }).click();
-
-    await expect(ask).toHaveCount(0);
-    await expect(page.getByRole('dialog', { name: ru('wallet.chooseTariff') })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await topUp(page);
+    await expect(page).toHaveURL(/#\/home$/);
+    await expect(page.getByTestId('payg-meter')).toBeVisible();
   });
 
-  test('a minor in the forbidden hours is told the club’s hours', async ({ page }) => {
+  test('at night a member without a date of birth is sent to the desk for it', async ({ page }) => {
+    await signUp(page, 'birth=none&curfew=now');
+    await topUp(page);
+    await expect(gate(page).getByRole('heading', { name: ru('session.payg.curfewTitle') })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page).toHaveURL(/#\/lock$/);
+  });
+
+  test('a minor in the forbidden hours is told the club’s hours, in the dialog and on top of it', async ({ page }) => {
     await signUp(page, 'birth=minor&curfew=now');
-    const picker = page.getByRole('dialog', { name: ru('wallet.chooseTariff') });
-    await expect(picker).toBeVisible();
-    await (await topUpForPicker(page, picker)).click();
-    await expect(page.getByText(ru('errors.policy.minorCurfewHours', { from: '22:00', to: '06:00' }))).toBeVisible();
-  });
-
-  test('a minor’s purchase that would run into the curfew says how many minutes still fit', async ({ page }) => {
-    await signUp(page, 'birth=minor&curfew=soon');
-    const picker = page.getByRole('dialog', { name: ru('wallet.chooseTariff') });
-    await expect(picker).toBeVisible();
-    await (await topUpForPicker(page, picker)).click();
+    await topUp(page);
+    await expect(gate(page).getByRole('heading', { name: ru('session.payg.errorTitle') })).toBeVisible();
     await expect(
-      page.getByText(ru('errors.policy.minorCurfewUntil', { from: '22:00', to: '06:00', minutes: '30' })),
+      gate(page).getByText(ru('errors.policy.minorCurfewHours', { from: '22:00', to: '06:00' })),
     ).toBeVisible();
   });
 });

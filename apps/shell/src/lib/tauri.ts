@@ -362,7 +362,7 @@ export interface KioskMonitor extends MonitorInfo {
 }
 
 /** Native overlay kind. */
-export type OverlayKind = 'lock' | 'ads' | 'message' | 'hud' | 'none';
+export type OverlayKind = 'lock' | 'ads' | 'message' | 'hud' | 'switcher' | 'none';
 
 /** Response of `kiosk_state`. */
 export interface KioskState {

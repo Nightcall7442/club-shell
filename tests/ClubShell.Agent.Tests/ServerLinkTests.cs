@@ -256,6 +256,55 @@ public sealed class ServerLinkTests : IDisposable
         registered.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, null)]
+    [InlineData(HttpStatusCode.Unauthorized, "clockSkew")]
+    [InlineData(HttpStatusCode.TooManyRequests, null)]
+    [InlineData(HttpStatusCode.BadGateway, null)]
+    public async Task A_refresh_failure_that_is_not_a_rejection_for_good_is_retried_with_backoff_and_never_registers(HttpStatusCode status, string? reason)
+    {
+        // D-110: a proxy's 403 page, a wrong PC clock, a rate limit or a bad gateway says nothing about the PC's credentials.
+        // Re-registering on them is how a PC used to come back as a new one when its HWID had drifted.
+        var (server, tokens) = Stored(new AgentTokens(Guid.NewGuid(), "old", "refresh", "c2VjcmV0", T0.AddHours(-8)));
+        var error = reason is null ? null : new ServerError(ErrorCodes.FromHttpStatus((int)status), "nope", System.Text.Json.JsonSerializer.SerializeToElement(new { reason }), "t");
+        var attempts = new List<DateTimeOffset>();
+        server.RefreshAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            attempts.Add(_time.GetUtcNow());
+            return attempts.Count < 4
+                ? Task.FromException<AgentRefreshResponse>(new ServerApiException(ErrorCodes.FromHttpStatus((int)status), status, error, null))
+                : Task.FromResult(new AgentRefreshResponse("new", "refresh-2", T0.AddHours(1)));
+        });
+        var registered = 0;
+
+        await EnsureCredentialsAsync(server, tokens, _ =>
+        {
+            registered++;
+            return Task.CompletedTask;
+        });
+
+        registered.Should().Be(0);
+        attempts.Should().HaveCount(4);
+        attempts.Zip(attempts.Skip(1), (a, b) => b - a).Should().OnlyContain(gap => gap >= AgentCredentials.RetryMin && gap <= AgentCredentials.RetryMax);
+    }
+
+    [Theory]
+    [InlineData("expired", true)]
+    [InlineData("reused", true)]
+    [InlineData("revoked", true)]
+    [InlineData(null, true)]
+    [InlineData("clockSkew", false)]
+    [InlineData("signature", false)]
+    [InlineData("clubKey", false)]
+    public void Only_a_401_about_the_credentials_themselves_is_a_rejection_for_good(string? reason, bool definitive)
+    {
+        var details = reason is null ? (System.Text.Json.JsonElement?)null : System.Text.Json.JsonSerializer.SerializeToElement(new { reason });
+        AgentCredentials.IsDefinitiveRejection(new ServerApiException(
+            ErrorCode.Unauthorized, HttpStatusCode.Unauthorized, details is null ? null : new ServerError(ErrorCode.Unauthorized, "x", details, "t"), null))
+            .Should().Be(definitive);
+        AgentCredentials.IsDefinitiveRejection(new ServerApiException(ErrorCode.Forbidden, HttpStatusCode.Forbidden, null, null)).Should().BeFalse();
+    }
+
     [Fact]
     public async Task Without_tokens_the_pc_registers_and_a_403_keeps_the_register_backoff()
     {

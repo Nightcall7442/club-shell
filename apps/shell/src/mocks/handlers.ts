@@ -419,8 +419,8 @@ function isoDay(d: Date): string {
 }
 
 /**
- * `?birth=none` in the URL: the signed-in member has no date of birth yet (D-107: the Shell asks for it before time is
- * bought); `?birth=minor` — a 14-year-old (D-108).
+ * `?birth=none` in the URL: the signed-in member has no date of birth (an account made before D-107: nothing is asked on
+ * the PC, it only matters in the minors' forbidden hours); `?birth=minor` — a 14-year-old (D-108).
  */
 function withBirth(user: User): User {
   if (typeof window === 'undefined' || user.role === 'guest') return user;
@@ -434,6 +434,17 @@ function withBirth(user: User): User {
 }
 
 /**
+ * `?money=none` in the URL: the signed-in member has nothing on the balance nor on the bonus account (D-115: «Пополните
+ * баланс на кассе», and a `simulate.counterTopUp` starts pay as you go by itself).
+ */
+function withMoney(user: User): User {
+  if (typeof window === 'undefined' || user.role === 'guest') return user;
+  return new URLSearchParams(window.location.search).get('money') === 'none'
+    ? { ...user, balance: uzs(0), bonus: uzs(0) }
+    : user;
+}
+
+/**
  * `?curfew=now` in the URL: the minors' forbidden hours are on now (D-108), as the server would refuse; `?curfew=soon` —
  * they start in 30 minutes, so a longer purchase is refused with what still fits.
  */
@@ -442,11 +453,17 @@ function curfewMode(): 'now' | 'soon' | null {
   return raw === 'now' || raw === 'soon' ? raw : null;
 }
 
-/** The server's rule 5 (D-107/D-108) for the player's own purchase of `minutes` on top of `leftSec`. */
+/**
+ * The server's rule 5 (D-107/D-108) for the player's own purchase of `minutes` on top of `leftSec`. Without a date of
+ * birth the age is unknown: refused in the forbidden hours only (the owner's change in 1.0.32), never taken for an adult.
+ */
 function checkCurfew(user: User, minutes: number | null, leftSec = 0): void {
   if (user.role === 'guest') return;
   if (!user.birthDate) {
-    mockError('policyDenied', 'Укажите дату рождения', { rule: 'birthDateRequired', reason: 'birthDateRequired' });
+    if (curfewMode() === 'now') {
+      mockError('policyDenied', 'Укажите дату рождения', { rule: 'birthDateRequired', reason: 'birthDateRequired' });
+    }
+    return;
   }
   const d = new Date();
   const [y, m, day] = user.birthDate.split('-').map(Number) as [number, number, number];
@@ -475,7 +492,7 @@ function setUser(user: User): void {
   if (mockState.user && mockState.user.id !== user.id) {
     leaveAccount();
   }
-  mockState.user = clone(withBirth(user));
+  mockState.user = clone(withMoney(withBirth(user)));
   mockState.expiresAt = isoIn(3600);
   mockState.balance = balanceFor(mockState.user);
   // The server sends the bonus account with the player (D-106).
@@ -525,6 +542,7 @@ function enterAccount(user: User): void {
     s.showMetricsOverlay = prefs.showMetricsOverlay ?? s.showMetricsOverlay;
   }
   s.favorites = [...(prefs?.favorites ?? [])];
+  s.mouse = prefs?.mouse ? { ...prefs.mouse } : null;
   s.accountPrefs = true;
   mockState.volume = { level: s.volume, muted: s.muted };
   emitMock('agent://settings.changed', clone(s));
@@ -537,7 +555,7 @@ function leaveAccount(): void {
     return;
   }
   const s = mockState.settings;
-  Object.assign(s, device, { favorites: [], accountPrefs: false });
+  Object.assign(s, device, { favorites: [], accountPrefs: false, mouse: null });
   mockState.deviceSettings = null;
   mockState.volume = { level: s.volume, muted: s.muted };
   emitMock('agent://settings.changed', clone(s));
@@ -552,9 +570,12 @@ function saveAccount(): void {
   const prefs: UserPrefs = {
     ...accountSettings(mockState.settings),
     favorites: [...(mockState.settings.favorites ?? [])],
+    mouse: mockState.settings.mouse ?? null,
   };
   mockState.accountPrefs[user.id] = prefs;
   mockState.prefsSaves.push({ userId: user.id, prefs: clone(prefs) });
+  // The Agent tells the Shell how the save went (D-114).
+  emitMock('agent://sync.status', { kind: 'prefs', state: 'saved', at: new Date().toISOString() });
 }
 
 /** `player` / `player`: a member without an unlock PIN (the unlock form opens on the password). */
@@ -800,6 +821,11 @@ function tick(): void {
           s.warningsSent = step.sent;
           if (step.warn !== null) {
             emitWarning(s, step.warn);
+          }
+          // As the server's tick (D-10): the minute the money cannot pay for does not start — the session ends there.
+          if (tariffPriceFor(tariff, Math.ceil((s.secondsUsed + 1) / 60)).amount > available) {
+            endSession('timeUp');
+            return;
           }
         }
       }
@@ -1260,6 +1286,13 @@ export const simulate = {
     persistAuth(null);
     emitMock('agent://auth.expired', { reason });
   },
+  /** The session has run `seconds` (pay as you go: what it costs so far follows on the next tick). */
+  playedSeconds(seconds: number): void {
+    if (mockState.session) {
+      mockState.session.secondsUsed = seconds;
+      emitSession();
+    }
+  },
   sessionSeconds(seconds: number): void {
     if (mockState.session) {
       mockState.session.secondsLeft = seconds;
@@ -1646,6 +1679,8 @@ cmd('session_quote', (args): SessionQuote => {
   if (mockState.serverOffline) {
     mockError('conflict', 'The club server is unreachable', { reason: 'offlineUnavailable' });
   }
+  // As the server's quote: the purchase rules (D-107/D-108), not the minutes left before the curfew.
+  checkCurfew(user, null);
   return quoteFor(tariffById(req.tariffId), req.minutes ?? null, user);
 });
 
@@ -1939,6 +1974,19 @@ cmd('games_kill', (args): GamesKillResponse => {
       at: nowIso(),
       exitCode: 137,
     });
+    // D-114: the Agent saves a member's settings of a game that carries them once it has closed.
+    const game = mockState.games.find((g) => g.id === v.gameId);
+    if (game?.settingsPaths?.length && mockState.user && mockState.user.role !== 'guest') {
+      setTimeout(() => {
+        emitMock('agent://sync.status', {
+          kind: 'gameSettings',
+          state: 'saved',
+          at: nowIso(),
+          gameId: v.gameId,
+          title: v.title,
+        });
+      }, 50);
+    }
   }
   return { killed: victims.length, pids: victims.map((v) => v.pid) };
 });
@@ -2607,6 +2655,13 @@ cmd('settings_set', (args): ShellSettings => {
   if (patch.uiSounds != null) {
     s.uiSounds = patch.uiSounds;
   }
+  if (patch.mouse != null) {
+    // D-114: the member's pointer settings, kept on their account (the Shell applied them with `pc_mouse_set`).
+    if (!mockState.user || mockState.user.role === 'guest' || !mockState.deviceSettings) {
+      mockError('forbidden', "Mouse settings need a member's account", { reason: 'noAccount' });
+    }
+    s.mouse = { ...patch.mouse };
+  }
   saveAccount();
   if (patch.theme != null) {
     emitMock('kiosk://themeChanged', clone(builtinThemes[patch.theme] ?? DEFAULT_THEME));
@@ -2879,7 +2934,14 @@ cmd(
   'kiosk_show_overlay',
   (args): null => {
     const kind = str(args, 'kind');
-    if (kind !== 'lock' && kind !== 'ads' && kind !== 'message' && kind !== 'hud' && kind !== 'none') {
+    if (
+      kind !== 'lock' &&
+      kind !== 'ads' &&
+      kind !== 'message' &&
+      kind !== 'hud' &&
+      kind !== 'switcher' &&
+      kind !== 'none'
+    ) {
       mockError('validation', 'Unknown overlay kind', { field: 'kind', reason: 'format' });
     }
     mockState.kiosk.overlay = kind;

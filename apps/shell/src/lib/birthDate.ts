@@ -1,6 +1,7 @@
 /**
- * The player's date of birth on the PC (D-107): asked at registration and once from a signed-in player who has none,
- * before any time is bought. Pure, so the rules are unit-tested; the server checks the same on the club's date.
+ * The player's date of birth on the PC (D-107): asked at registration only — since 1.0.32 a signed-in player who has
+ * none is asked nothing (the desk fills it in). Pure, so the rules are unit-tested; the server checks the same on the
+ * club's date.
  */
 
 export const BIRTH_MIN_AGE = 5;
@@ -66,9 +67,4 @@ export function birthDateProblemOf(reason: string | null): BirthDateProblem {
 export function birthYears(today: Date): number[] {
   const y = today.getFullYear();
   return Array.from({ length: BIRTH_MAX_AGE - BIRTH_MIN_AGE + 1 }, (_, i) => y - BIRTH_MIN_AGE - i);
-}
-
-/** A member who still has to give the date (D-107): not a guest, signed in, none on the account. */
-export function needsBirthDate(user: { role: string; birthDate?: string | null } | null | undefined): boolean {
-  return !!user && user.role !== 'guest' && user.role !== 'admin' && !user.birthDate;
 }

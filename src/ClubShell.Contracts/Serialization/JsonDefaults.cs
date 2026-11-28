@@ -408,6 +408,7 @@ public sealed class ClubTimeConverter : JsonConverter<TimeOnly>
 [JsonSerializable(typeof(AuthExpired))]
 [JsonSerializable(typeof(PlayerSavesState))]
 [JsonSerializable(typeof(PlayerSavesStatus))]
+[JsonSerializable(typeof(PlayerSyncStatus))]
 [JsonSerializable(typeof(PcReadinessState))]
 [JsonSerializable(typeof(PcReadinessDisk))]
 [JsonSerializable(typeof(PcReadiness))]

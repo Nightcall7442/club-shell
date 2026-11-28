@@ -1,6 +1,8 @@
-//! Window-switch prevention. The switch chords (`Alt+Tab`, `Alt+Esc`, `Win+Tab`, `Ctrl+Alt+Tab`) are
+//! Window-switch prevention. Windows' own switch chords (`Alt+Esc`, `Win+Tab`, `Ctrl+Alt+Tab`) are
 //! blocked by the single process-wide keyboard hook through
-//! [`HookPolicy::block_alt_tab`](super::keyboard_hook::HookPolicy); this module owns the window side:
+//! [`HookPolicy::block_alt_tab`](super::keyboard_hook::HookPolicy); `Alt+Tab` itself is taken earlier by
+//! the kiosk's own switcher (D-113, [`super::switcher`]), which only ever offers the Shell and the
+//! player's programs, so Windows' switcher never shows. This module owns the window side:
 //! winutil's [`TopmostGuard`] re-asserting `HWND_TOPMOST` + foreground every 250 ms
 //! (`ARCHITECTURE.md` §5.2 "Window guard") and `minimize_others` when the guard is (re-)armed.
 //! Disabled while a game runs so the guard never steals the game's focus.

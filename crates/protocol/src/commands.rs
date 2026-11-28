@@ -14,8 +14,8 @@ use crate::pc::{
 use crate::session::{Session, SessionEndReason, SessionState};
 use crate::shop::{Order, OrderLineRequest, Product, ProductCategory};
 use crate::user::{
-    Achievement, AuthKind, Booking, ChatMessage, LeaderboardEntry, Locale, NotificationLevel, Seat,
-    Tournament, TournamentState, User,
+    Achievement, AuthKind, Booking, ChatMessage, LeaderboardEntry, Locale, NotificationLevel,
+    PlayerMouse, Seat, Tournament, TournamentState, User,
 };
 use crate::wallet::{Money, Tariff, TopupProvider, Transaction, TransactionType};
 
@@ -810,6 +810,10 @@ pub mod names {
         /// without the Shell asking — a member's account preferences came in after sign-in, or the
         /// PC's own came back at sign-out (D-86).
         pub const SETTINGS_CHANGED: &str = "settings.changed";
+        /// Payload `PlayerSyncStatus` (D-114): the signed-in member's Shell preferences or one
+        /// game's settings were saved to their account, or could not be; the Shell shows «Настройки
+        /// сохранены» or the error.
+        pub const SYNC_STATUS: &str = "sync.status";
 
         /// All values.
         pub const ALL: &[&str] = &[
@@ -835,6 +839,7 @@ pub mod names {
             SYS_READINESS_CHANGED,
             GAMES_CHANGED,
             SETTINGS_CHANGED,
+            SYNC_STATUS,
         ];
     }
 }
@@ -1072,6 +1077,10 @@ pub struct SettingsSetRequest {
     /// The member's starred games and apps as a whole (replaces the list).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub favorites: Option<Vec<String>>,
+    /// The member's pointer settings as the Shell applied them (D-114); needs a member, as
+    /// `favorites`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mouse: Option<PlayerMouse>,
 }
 
 /// Shell capabilities advertised in `AuthHelloRequest.Capabilities`.
@@ -1157,6 +1166,10 @@ pub struct ShellSettings {
     /// with nobody signed in.
     #[serde(default)]
     pub account_prefs: bool,
+    /// The signed-in member's saved pointer settings (D-114), which the Shell applies with
+    /// `pc_mouse_set`; `null` when none are saved, for a guest and with nobody signed in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mouse: Option<PlayerMouse>,
 }
 
 /// Request of `shop.order`.
@@ -1705,6 +1718,17 @@ pub struct AgentRegisterRequest {
     /// Hint for re-registration after reinstall.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_pc_id: Option<Uuid>,
+    /// Beyond the contract (D-110): the Windows `MachineGuid`
+    /// (HKLM\SOFTWARE\Microsoft\Cryptography), lower case. With a MAC in common it names the same
+    /// machine when its HWID drifted; a clone made without sysprep shares it, so it is never enough
+    /// on its own. Null from agents before 1.0.33.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_guid: Option<String>,
+    /// Beyond the contract (D-110): the MACs of the PC's physical network adapters (universally
+    /// administered, no virtual or VPN adapters), `AgentRegisterRequest.MacAddress` included; at
+    /// most 8. Null from agents before 1.0.33.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac_addresses: Option<Vec<String>>,
 }
 
 /// Response of `POST /agents/register`. Secrets are stored DPAPI-protected in
@@ -3348,7 +3372,7 @@ mod tests {
         );
         assert!(AgentCommand::try_from("nope.nope").is_err());
         assert!(!AgentCommand::is_known("Session.Start"));
-        assert_eq!(names::events::ALL.len(), 22);
+        assert_eq!(names::events::ALL.len(), 23);
     }
 
     #[test]
@@ -3722,6 +3746,7 @@ mod tests {
             club: None,
             favorites: Some(vec!["game:1".into()]),
             account_prefs: true,
+            mouse: None,
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(

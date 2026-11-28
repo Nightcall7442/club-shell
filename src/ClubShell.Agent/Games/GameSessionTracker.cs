@@ -72,6 +72,9 @@ public sealed class GameSessionTracker : IAsyncDisposable, IDisposable
     public static readonly TimeSpan EarlyExit = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan SuccessorPoll = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>How often the game's job is looked at for new processes during <see cref="GameProcessJournal.EarlyExit"/> (D-117).</summary>
+    private static readonly TimeSpan JournalPoll = TimeSpan.FromSeconds(1);
+
     private readonly IServerClient _server;
     private readonly OfflineSessionStore _outbox;
     private readonly AccountPool _pool;
@@ -100,6 +103,12 @@ public sealed class GameSessionTracker : IAsyncDisposable, IDisposable
         PlayerSettingsSync? playerSettings = null)
     {
         _playerSettings = playerSettings;
+        if (playerSettings is not null)
+        {
+            // The final save at the session end waits for these to close (D-114).
+            playerSettings.RunningGames = () => _games.Values.Select(t => t.Record.Game.Id).ToHashSet();
+        }
+
         _server = server;
         _outbox = outbox;
         _pool = pool;
@@ -180,14 +189,17 @@ public sealed class GameSessionTracker : IAsyncDisposable, IDisposable
         ArgumentNullException.ThrowIfNull(record);
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_cts.IsCancellationRequested, this);
-        var tracked = new TrackedGame(record) { WatchedSince = _clock.GetTimestamp() };
+        var tracked = new TrackedGame(record, CancellationTokenSource.CreateLinkedTokenSource(_cts.Token)) { WatchedSince = _clock.GetTimestamp() };
         if (!_games.TryAdd(record.Running.Pid, tracked))
         {
+            tracked.Ended.Dispose();
             throw IpcError.Conflict($"Pid {record.Running.Pid} is already tracked").ToException();
         }
 
         Persist();
+        _ = tracked.Journal.Started(record.Running.Pid, null, ImageName(record.Running.Pid), record.Running.StartedAt);
         tracked.Watch = Task.Run(() => WatchAsync(tracked), CancellationToken.None);
+        _ = Task.Run(() => ObserveJobAsync(tracked), CancellationToken.None);
         _logger.LogInformation("Tracking {Title} pid {Pid} (session {SessionId}, lease {LeaseId})", record.Game.Title, record.Running.Pid, record.Request.SessionId, record.Lease?.LeaseId);
         return Task.CompletedTask;
     }
@@ -294,13 +306,17 @@ public sealed class GameSessionTracker : IAsyncDisposable, IDisposable
             tracked.Record = tracked.Record with { Running = tracked.Record.Running with { Pid = successor } };
             tracked.WatchedSince = _clock.GetTimestamp();
             Persist();
+            string? successorName = ImageName(successor);
+            tracked.Journal.Exited(pid, exitCode, _clock.UtcNow);
+            _ = tracked.Journal.Started(successor, null, successorName, _clock.UtcNow);
             _logger.LogInformation(
-                "{Title}: pid {Pid} exited with code {ExitCode} after {RanSec}s and handed over to pid {Successor}; following it",
+                "{Title}: pid {Pid} exited with code {ExitCode} after {RanSec}s and handed over to pid {Successor} ({Name}); following it",
                 tracked.Record.Game.Title,
                 pid,
-                exitCode,
+                ExitCodes.Format(exitCode),
                 (int)Math.Max(0, (_clock.UtcNow - tracked.Record.Running.StartedAt).TotalSeconds),
-                successor);
+                successor,
+                successorName);
             await PublishAsync(new GameStateChanged(tracked.Record.Game.Id, tracked.Record.Game.Title, GameState.Running, _clock.UtcNow, successor), ct).ConfigureAwait(false);
             pid = successor;
         }
@@ -311,7 +327,31 @@ public sealed class GameSessionTracker : IAsyncDisposable, IDisposable
         DateTimeOffset now = _clock.UtcNow;
         int playedSec = (int)Math.Max(0, (now - record.Running.StartedAt).TotalSeconds);
         GameState state = tracked.Killed ? GameState.Killed : GameState.Exited;
-        _logger.LogInformation("{Title} pid {Pid} {State} with exit code {ExitCode} after {PlayedSec}s", record.Game.Title, pid, state, exitCode, playedSec);
+        _logger.LogInformation("{Title} pid {Pid} {State} with exit code {ExitCode} after {PlayedSec}s", record.Game.Title, pid, state, ExitCodes.Format(exitCode), playedSec);
+        tracked.Journal.Exited(pid, exitCode, now);
+        if (!tracked.Killed && GameProcessJournal.IsEarlyExit(TimeSpan.FromSeconds(playedSec)))
+        {
+            // D-117: "it starts, then an error comes up and it quits" — what the game's processes did, in one line.
+            _logger.LogWarning(
+                "{Title} ended {PlayedSec}s after its start (exit code {ExitCode}{Meaning}). Its processes: {Journal}. If the game was still on screen, its "
+                + "real process ran outside what the Agent follows (list it in the card's «Процессы игры»); if it showed an error, its text and the "
+                + "Windows Application event log name the cause",
+                record.Game.Title,
+                playedSec,
+                ExitCodes.Format(exitCode),
+                ExitCodes.Describe(exitCode) is { } meaning ? ": " + meaning : "",
+                tracked.Journal.Summary());
+        }
+
+        try
+        {
+            await tracked.Ended.CancelAsync().ConfigureAwait(false);
+            tracked.Ended.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Disposed with the tracker.
+        }
 
         await PublishAsync(new GameStateChanged(record.Game.Id, record.Game.Title, state, now, pid, exitCode), ct).ConfigureAwait(false);
 
@@ -436,7 +476,7 @@ public sealed class GameSessionTracker : IAsyncDisposable, IDisposable
             _logger.LogDebug(ex, "Job of {Title} not queryable", record.Game.Title);
         }
 
-        if (names.Count == 0 || sessionId is null)
+        if (sessionId is null)
         {
             return null;
         }
@@ -464,7 +504,149 @@ public sealed class GameSessionTracker : IAsyncDisposable, IDisposable
             }
         }
 
+        return ChildOutsideJob(record, exitedPid, sessionId.Value, launchedLocal);
+    }
+
+    /// <summary>
+    /// D-117: a process the exited one started outside the game's job — a launcher that creates the game with
+    /// <c>CREATE_BREAKAWAY_FROM_JOB</c>, which the job allows — in the same session and since the launch; put into the job.
+    /// </summary>
+    private int? ChildOutsideJob(GameLaunchRecord record, int exitedPid, uint sessionId, DateTime launchedLocal)
+    {
+        IReadOnlyList<ProcessSnapshotEntry> snapshot;
+        try
+        {
+            snapshot = ProcessKiller.Snapshot();
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            _logger.LogDebug(ex, "Process snapshot failed while looking for the successor of {Title}", record.Game.Title);
+            return null;
+        }
+
+        var processes = snapshot.Select(e => (e.Pid, e.ParentPid, (string?)e.ExeName)).ToList();
+        var rejected = new HashSet<int>();
+        while (GameImages.ChooseChild(processes, exitedPid, record.Game, p => _games.ContainsKey(p) || rejected.Contains(p)) is { } child)
+        {
+            try
+            {
+                using System.Diagnostics.Process candidate = System.Diagnostics.Process.GetProcessById(child);
+                if ((uint)candidate.SessionId == sessionId && candidate.StartTime >= launchedLocal)
+                {
+                    AdoptIntoJob(record, child, candidate.ProcessName);
+                    return child;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                // Exited meanwhile or not queryable.
+            }
+
+            _ = rejected.Add(child);
+        }
+
         return null;
+    }
+
+    /// <summary>
+    /// D-117: logs every process that shows up in the game's job during <see cref="GameProcessJournal.EarlyExit"/> and how
+    /// it ends, into the game's <see cref="GameProcessJournal"/>. Stops with the game.
+    /// </summary>
+    private async Task ObserveJobAsync(TrackedGame tracked)
+    {
+        CancellationToken ct;
+        try
+        {
+            ct = tracked.Ended.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        long until = Environment.TickCount64 + (long)GameProcessJournal.EarlyExit.TotalMilliseconds;
+        try
+        {
+            while (!ct.IsCancellationRequested && Environment.TickCount64 < until)
+            {
+                List<int> fresh;
+                try
+                {
+                    fresh = tracked.Record.Job.QueryProcessIds().Where(p => !tracked.Journal.Contains(p)).ToList();
+                }
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or ObjectDisposedException or InvalidOperationException)
+                {
+                    return;
+                }
+
+                if (fresh.Count > 0)
+                {
+                    Dictionary<int, ProcessSnapshotEntry> byPid;
+                    try
+                    {
+                        byPid = ProcessKiller.Snapshot().GroupBy(e => e.Pid).ToDictionary(g => g.Key, g => g.First());
+                    }
+                    catch (System.ComponentModel.Win32Exception)
+                    {
+                        byPid = [];
+                    }
+
+                    foreach (int pid in fresh)
+                    {
+                        ProcessSnapshotEntry? entry = byPid.GetValueOrDefault(pid);
+                        string? name = entry?.ExeName ?? ImageName(pid);
+                        if (tracked.Journal.Started(pid, entry?.ParentPid, name, _clock.UtcNow))
+                        {
+                            _logger.LogInformation("{Title}: {Name} pid {Pid} (parent {Parent}) started in the game's job", tracked.Record.Game.Title, name, pid, entry?.ParentPid);
+                            _ = Task.Run(() => WatchJobProcessAsync(tracked, pid, name, ct), CancellationToken.None);
+                        }
+                    }
+                }
+
+                await Task.Delay(JournalPoll, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The game ended or the Agent stops.
+        }
+    }
+
+    /// <summary>Logs how a process of the game's job ended (D-117).</summary>
+    private async Task WatchJobProcessAsync(TrackedGame tracked, int pid, string? name, CancellationToken ct)
+    {
+        DateTimeOffset started = _clock.UtcNow;
+        int code;
+        try
+        {
+            code = await ProcessWatcher.WatchPidAsync(pid, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex) when (ex is ArgumentException or System.ComponentModel.Win32Exception)
+        {
+            code = -1;
+        }
+
+        tracked.Journal.Exited(pid, code, _clock.UtcNow);
+        int ran = (int)Math.Max(0, (_clock.UtcNow - started).TotalSeconds);
+        if (code == 0)
+        {
+            _logger.LogInformation("{Title}: {Name} pid {Pid} exited with code 0 after {RanSec}s", tracked.Record.Game.Title, name, pid, ran);
+        }
+        else
+        {
+            _logger.LogWarning(
+                "{Title}: {Name} pid {Pid} exited with code {ExitCode}{Meaning} after {RanSec}s",
+                tracked.Record.Game.Title,
+                name,
+                pid,
+                ExitCodes.Format(code),
+                ExitCodes.Describe(code) is { } meaning ? " (" + meaning + ")" : "",
+                ran);
+        }
     }
 
     /// <summary>A successor found outside the game's job goes into it, so the job's kill-on-close still ends it with the game.</summary>
@@ -508,9 +690,10 @@ public sealed class GameSessionTracker : IAsyncDisposable, IDisposable
 
     private sealed class TrackedGame
     {
-        public TrackedGame(GameLaunchRecord record)
+        public TrackedGame(GameLaunchRecord record, CancellationTokenSource ended)
         {
             Record = record;
+            Ended = ended;
             SessionId = ClubShell.Windows.Native.Kernel32.ProcessIdToSessionId((uint)record.Running.Pid, out uint session) ? session : null;
         }
 
@@ -528,5 +711,11 @@ public sealed class GameSessionTracker : IAsyncDisposable, IDisposable
         public bool Killed { get; set; }
 
         public AccountLeaseReleaseReason? ReleaseReason { get; set; }
+
+        /// <summary>The game's processes since its start (D-117).</summary>
+        public GameProcessJournal Journal { get; } = new();
+
+        /// <summary>Cancelled once the game's exit is processed: ends the job observation (D-117).</summary>
+        public CancellationTokenSource Ended { get; }
     }
 }

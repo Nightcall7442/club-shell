@@ -4,9 +4,9 @@
  * - Top: club mark and the PC line (name · zone · graphics card · Hz, → the PC block on Home), the section tabs
  *   (`LB` · tabs · `RB`), a link dot only while the link is down, the PC's vitals (temperatures, FPS in a game), the
  *   clock, one sound-and-language menu that shows the volume, and lock.
- * - Bottom (status line): the player (→ profile), time left (→ add time), balance (→ wallet / top up), the dock of
- *   open programs in the middle (→ bring one to the front), the controller prompts for what the buttons do here and
- *   "end and leave" at the right end.
+ * - Bottom (status line): the player (→ profile), time left (→ add time), the pay-as-you-go rate and what the money
+ *   still covers (D-115), balance (→ wallet / top up), the dock of open programs in the middle (→ bring one to the
+ *   front), the controller prompts for what the buttons do here and "end and leave" at the right end.
  *
  * Every control is a `data-nav` button.
  */
@@ -26,6 +26,7 @@ import { useSession } from '@/hooks/useSession';
 import { formatMoney } from '@/lib/format';
 import { formatClock, serverNow } from '@/lib/time';
 import { NavBar, visibleNavItems } from '@/screens/Desktop/NavBar';
+import { PayAsYouGoMeter } from '@/screens/Desktop/PayAsYouGoMeter';
 import { LeaveButton } from '@/screens/Desktop/LeaveButton';
 import { RunningDock } from '@/screens/Desktop/RunningDock';
 import { PlusButton, SessionTimer } from '@/screens/Desktop/SessionTimer';
@@ -446,6 +447,7 @@ export function StatusBar(): JSX.Element {
         )}
         <span aria-hidden="true" className="mx-1 h-6 w-px bg-text/15" />
         <SessionTimer compact />
+        <PayAsYouGoMeter />
         {balance && <BalanceButton amount={balance} bonus={bonus} topUp={features.topup} />}
       </div>
 

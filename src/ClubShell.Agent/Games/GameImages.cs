@@ -89,7 +89,8 @@ public static class GameImages
 
     /// <summary>
     /// Which of the processes left in the game's job a launcher that exited handed over to: one with a configured game
-    /// image name first, then one with any of the game's names, else the first; <see langword="null"/> for none.
+    /// image name first, then one with any of the game's names, then the first that is not a helper
+    /// (<see cref="IsHelperImage"/>: a crash reporter, a console host), else the first; <see langword="null"/> for none.
     /// </summary>
     public static int? ChooseInJob(IReadOnlyList<(int Pid, string? Name)> inJob, Game game)
     {
@@ -112,7 +113,64 @@ public static class GameImages
             }
         }
 
+        // D-117: GTA V's PlayGTAV.exe leaves GTAVLauncher.exe and a crash handler behind; the game is not the handler.
+        foreach ((int pid, string? name) in inJob)
+        {
+            if (!IsHelperImage(name))
+            {
+                return pid;
+            }
+        }
+
         return inJob[0].Pid;
+    }
+
+    /// <summary>
+    /// Image-name fragments of processes that run beside a game but are never the game: crash reporters, Windows Error
+    /// Reporting, console hosts, web helpers of a launcher's UI, installers of runtimes.
+    /// </summary>
+    private static readonly string[] HelperFragments =
+    [
+        "crashhandler", "crashreport", "crashsender", "crashpad", "crashpad_handler", "unitycrash", "bugsplat", "werfault", "conhost",
+        "cefsharp", "cefprocess", "webhelper", "socialclubhelper", "vcredist", "dxsetup", "dotnetfx", "_setup", "uninstall",
+    ];
+
+    /// <summary>Whether <paramref name="imageName"/> is a helper that is never the game itself (<see cref="HelperFragments"/>).</summary>
+    public static bool IsHelperImage(string? imageName)
+    {
+        string? bare = Bare(imageName);
+        return bare is not null && HelperFragments.Any(f => bare.Contains(f, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// D-117: a process the exited <paramref name="exitedPid"/> started outside the game's job (it asked to break away
+    /// from the job, as some launchers do for the game they start), not followed already: a game image first, then any
+    /// child that is not a helper; <see langword="null"/> for none. The caller checks the session and the start time
+    /// (a pid is reused).
+    /// </summary>
+    public static int? ChooseChild(IReadOnlyList<(int Pid, int ParentPid, string? Name)> processes, int exitedPid, Game game, Func<int, bool> followed)
+    {
+        ArgumentNullException.ThrowIfNull(processes);
+        ArgumentNullException.ThrowIfNull(followed);
+        List<(int Pid, string? Name)> children = processes
+            .Where(p => p.ParentPid == exitedPid && p.Pid != exitedPid && p.Pid > 4 && !followed(p.Pid) && !IsHelperImage(p.Name))
+            .Select(p => (p.Pid, p.Name))
+            .ToList();
+        if (children.Count == 0)
+        {
+            return null;
+        }
+
+        IReadOnlyList<string> all = All(game);
+        foreach ((int pid, string? name) in children)
+        {
+            if (all.Count > 0 && Matches(name, all))
+            {
+                return pid;
+            }
+        }
+
+        return children[0].Pid;
     }
 
     /// <summary>How long after the game's process exits its successor is looked for: longer when the catalogue names the game's images (a launcher may take a while to start <c>war3.exe</c>).</summary>

@@ -60,8 +60,29 @@ public sealed class TestAgent(ServerFixture server, JsonElement registration, st
     public Task<HttpResponseMessage> ReRegisterAsync(byte[]? secret = null, long? timestamp = null) =>
         RegisterSignedAsync(server, RegisterBody(Hwid, RandomMac()), secret ?? Secret, timestamp);
 
-    /// <summary>A contract-valid <c>AgentRegisterRequest</c>.</summary>
-    public static string RegisterBody(string hwid, string mac, Guid? previousPcId = null, string machineName = "CLUB-PC", string agentVersion = "1.4.2") => JsonSerializer.Serialize(new
+    /// <summary>
+    /// A contract-valid <c>AgentRegisterRequest</c>; <paramref name="machineGuid"/> and <paramref name="macAddresses"/> (beyond
+    /// the contract, D-110) are sent only when given, as agents before 1.0.33 do not send them.
+    /// </summary>
+    public static string RegisterBody(
+        string hwid, string mac, Guid? previousPcId = null, string machineName = "CLUB-PC", string agentVersion = "1.4.2", string? machineGuid = null,
+        string[]? macAddresses = null)
+    {
+        var body = System.Text.Json.Nodes.JsonNode.Parse(RegisterBodyCore(hwid, mac, previousPcId, machineName, agentVersion))!.AsObject();
+        if (machineGuid is not null)
+        {
+            body["machineGuid"] = machineGuid;
+        }
+
+        if (macAddresses is not null)
+        {
+            body["macAddresses"] = new System.Text.Json.Nodes.JsonArray(macAddresses.Select(m => (System.Text.Json.Nodes.JsonNode?)m).ToArray());
+        }
+
+        return body.ToJsonString();
+    }
+
+    private static string RegisterBodyCore(string hwid, string mac, Guid? previousPcId, string machineName, string agentVersion) => JsonSerializer.Serialize(new
     {
         hwid,
         machineName,

@@ -74,6 +74,10 @@ public static class AgentServiceCollectionExtensions
         AddIpcSubsystem(services);
         AddCrossSubsystemAdapters(services);
         AddHostedServices(services);
+
+        // D-110: a subsystem that fails to start or faults is logged and restarted on its own, instead of stopping the
+        // whole service into an SCM restart loop (the Shell's «Потеряна связь со службой клуба»).
+        services.SuperviseHostedServices();
         return services;
     }
 
@@ -152,7 +156,15 @@ public static class AgentServiceCollectionExtensions
         services.TryAddSingleton<AccountPool>();
         services.TryAddSingleton<AccountInjector>();
         services.TryAddSingleton<CloudSaveSync>();
-        services.TryAddSingleton<PlayerSettingsSync>();
+        services.TryAddSingleton(sp =>
+        {
+            // {steamPath} is the configured or installed Steam client, never the one the player's own registry names (D-114).
+            var sync = ActivatorUtilities.CreateInstance<PlayerSettingsSync>(sp);
+            GameDetector detector = sp.GetRequiredService<GameDetector>();
+            sync.SteamFolder = detector.SteamClientFolder;
+            return sync;
+        });
+        services.TryAddSingleton<IPlayerSettingsFlush>(sp => sp.GetRequiredService<PlayerSettingsSync>());
         services.TryAddSingleton<GameRegistryDefaults>();
         services.TryAddSingleton<GameSessionTracker>();
         services.TryAddSingleton<IGameCloseRequester, TaskkillCloseRequester>();
@@ -183,6 +195,10 @@ public static class AgentServiceCollectionExtensions
         services.AddSingleton<IPolicyModule>(sp => sp.GetRequiredService<ProcessAllowlistModule>());
         services.AddSingleton<IPolicyModule, UsbPolicyModule>();
         services.AddSingleton<IPolicyModule, WebFilterPolicyModule>();
+
+        // D-112: browsers always private (HKLM\SOFTWARE\Policies, owner's switch games.browser.incognito).
+        services.TryAddSingleton<IPolicyValueStore, RegistryPolicyValueStore>();
+        services.TryAddSingleton<BrowserPrivacyService>();
 
         services.TryAddSingleton<PolicyEnforcer>();
         services.TryAddSingleton<IPolicyEnforcer>(sp => sp.GetRequiredService<PolicyEnforcer>());
@@ -368,6 +384,7 @@ public static class AgentServiceCollectionExtensions
         services.AddHostedService<TelemetryReporter>();
         services.AddHostedService(sp => sp.GetRequiredService<PowerScheduler>());
         services.AddHostedService(sp => sp.GetRequiredService<GamesShareMounter>());
+        services.AddHostedService(sp => sp.GetRequiredService<BrowserPrivacyService>());
         services.AddHostedService(sp => sp.GetRequiredService<AntiCheatMonitor>());
         services.AddHostedService(sp => sp.GetRequiredService<AgentUpdater>());
         services.AddHostedService(sp => sp.GetRequiredService<ShellWatchdog>());
@@ -377,6 +394,8 @@ public static class AgentServiceCollectionExtensions
         services.AddHostedService(sp => sp.GetRequiredService<PcReadinessService>());
         // Pings the diskless helper at start so its version (or its absence) is in the log.
         services.AddHostedService(sp => sp.GetRequiredService<PlayerSavesService>());
+        // Saves the player's game settings while they play and retries what the server did not take (D-114).
+        services.AddHostedService(sp => sp.GetRequiredService<PlayerSettingsSync>());
         // Caches the catalogue's art after each catalogue change (SHELL_CHANGES 46).
         services.AddHostedService(sp => sp.GetRequiredService<GameMediaCache>());
         // Nothing depends on ProfileResetService; hosting it is what constructs it and subscribes the post-session reset.

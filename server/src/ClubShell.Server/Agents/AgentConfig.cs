@@ -133,10 +133,26 @@ public static class AgentConfig
         });
     }
 
-    private static readonly JsonElement Games = JsonSerializer.SerializeToElement(new
+    /// <summary>
+    /// D-112: the owner's «Браузер всегда в режиме инкогнито» (<c>limits.browserIncognito</c>, beyond the contract; on
+    /// unless switched off).
+    /// </summary>
+    public static bool BrowserIncognitoOf(string? settingsJson)
+    {
+        using var doc = JsonDocument.Parse(string.IsNullOrEmpty(settingsJson) ? "{}" : settingsJson);
+        return !(doc.RootElement.TryGetProperty("limits", out var l) && l.ValueKind == JsonValueKind.Object
+            && l.TryGetProperty("browserIncognito", out var b) && b.ValueKind == JsonValueKind.False);
+    }
+
+    /// <summary>
+    /// <c>games</c> of the agent config: the account pool and cloud saves off (no route serves them), and D-112's
+    /// <c>browser.incognito</c> (agent.json → games.browser, beyond the contract; an agent that does not know it ignores it).
+    /// </summary>
+    public static JsonElement GamesOf(string? settingsJson) => JsonSerializer.SerializeToElement(new
     {
         accountPool = new { enabled = false },
         cloudSave = new { enabled = false },
+        browser = new { incognito = BrowserIncognitoOf(settingsJson) },
     });
 
     // anticheat/report is implemented (S3): violations queued while offline still reach the server.
@@ -164,7 +180,7 @@ public static class AgentConfig
             heartbeatSec = agents.HeartbeatSec, graceSec = sessions.GraceSec, warningMinutes = Sessions.Billing.ClubPricing.WarningMinutesOf(club.Settings),
         }),
         Offline: JsonSerializer.SerializeToElement(new { maxOfflineMinutes = sessions.MaxOfflineMinutes, minorCurfew = MinorCurfewOf(club) }),
-        Games: Games,
+        Games: GamesOf(club.Settings),
         // The scheduled update check only where the owner turned on automatic updates (UPDATES.md §8); the admin console's
         // «Обновить ClubShell» works without it.
         Updates: new UpdatesConfigOverride(Enabled: club.AutoUpdate),

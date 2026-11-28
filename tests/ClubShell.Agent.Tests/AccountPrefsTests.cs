@@ -165,6 +165,70 @@ public sealed class AccountPrefsTests : IDisposable
         (await GetAsync()).Should().BeEquivalentTo(new { Theme = "club", Volume = 40 });
     }
 
+    [Fact]
+    public async Task An_offline_sign_in_reads_the_account_once_it_is_online_without_any_change()
+    {
+        // D-114: 1.0.32 waited for the player's next change, which may never come, and their saved theme never arrived.
+        _server.GetUserPrefsAsync(_member.Id, Arg.Any<CancellationToken>()).ThrowsAsync(
+            new ServerApiException(ErrorCode.ServerUnavailable, HttpStatusCode.ServiceUnavailable, null, null, "connection refused"));
+        _users.Set(_member, T0.AddHours(8), ConnectivityState.Offline);
+        await _sync.WhenIdleAsync();
+        (await GetAsync()).Theme.Should().Be("club");
+
+        _server.GetUserPrefsAsync(_member.Id, Arg.Any<CancellationToken>()).Returns(new UserPrefs("neon", Mouse: new PlayerMouse(14, false, 400)));
+        _users.Set(_member, T0.AddHours(8), ConnectivityState.Online); // the sign-in got its server token
+        await _sync.WhenIdleAsync();
+
+        ShellSettings settings = await GetAsync();
+        settings.Theme.Should().Be("neon");
+        settings.Mouse.Should().Be(new PlayerMouse(14, false, 400));
+        await _server.DidNotReceive().SaveUserPrefsAsync(Arg.Any<Guid>(), Arg.Any<UserPrefs>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_failed_read_or_save_is_tried_again_and_the_shell_is_told_how_it_went()
+    {
+        _server.GetUserPrefsAsync(_member.Id, Arg.Any<CancellationToken>()).ThrowsAsync(
+            new ServerApiException(ErrorCode.ServerUnavailable, HttpStatusCode.ServiceUnavailable, null, null, "connection refused"));
+        await SignInAsync(_member);
+        _server.GetUserPrefsAsync(_member.Id, Arg.Any<CancellationToken>()).Returns(new UserPrefs("neon"));
+        _sync.RetryNow();
+        await _sync.WhenIdleAsync();
+        (await GetAsync()).Theme.Should().Be("neon");
+
+        _server.SaveUserPrefsAsync(_member.Id, Arg.Any<UserPrefs>(), Arg.Any<CancellationToken>()).ThrowsAsync(
+            new ServerApiException(ErrorCode.ServerUnavailable, HttpStatusCode.ServiceUnavailable, null, null, "timeout"));
+        (await SetAsync(new SettingsSetRequest(Volume: 20))).IsError.Should().BeFalse();
+        await _sync.WhenIdleAsync();
+        await _publisher.Received().PublishAsync(
+            IpcMessages.Events.SyncStatus, Arg.Is<PlayerSyncStatus>(s => s.Kind == PlayerSyncKind.Prefs && s.State == PlayerSyncState.Failed), Arg.Any<CancellationToken>());
+
+        _server.SaveUserPrefsAsync(_member.Id, Arg.Any<UserPrefs>(), Arg.Any<CancellationToken>()).Returns(ci => ci.Arg<UserPrefs>());
+        _sync.RetryNow(); // the 30 s timer
+        await _sync.WhenIdleAsync();
+        await _server.Received().SaveUserPrefsAsync(_member.Id, Arg.Is<UserPrefs>(p => p.Volume == 20 && p.Theme == "neon"), Arg.Any<CancellationToken>());
+        await _publisher.Received().PublishAsync(
+            IpcMessages.Events.SyncStatus, Arg.Is<PlayerSyncStatus>(s => s.Kind == PlayerSyncKind.Prefs && s.State == PlayerSyncState.Saved), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Mouse_settings_go_to_the_account_and_need_a_member()
+    {
+        (await SetAsync(new SettingsSetRequest(Mouse: new PlayerMouse(12, true, 500)))).Error!.Code.Should().Be(ErrorCode.Forbidden);
+
+        _server.GetUserPrefsAsync(_member.Id, Arg.Any<CancellationToken>()).Returns(new UserPrefs());
+        await SignInAsync(_member);
+        (await SetAsync(new SettingsSetRequest(Mouse: new PlayerMouse(25, true, 500)))).Error!.Code.Should().Be(ErrorCode.Validation);
+        (await SetAsync(new SettingsSetRequest(Mouse: new PlayerMouse(12, true, 500)))).IsError.Should().BeFalse();
+        await _sync.WhenIdleAsync();
+
+        await _server.Received().SaveUserPrefsAsync(_member.Id, Arg.Is<UserPrefs>(p => p.Mouse == new PlayerMouse(12, true, 500)), Arg.Any<CancellationToken>());
+        File.ReadAllText(_settings.FilePath).Should().NotContain("mouse");
+        _users.Clear();
+        await _sync.WhenIdleAsync();
+        (await GetAsync()).Mouse.Should().BeNull("the club's own pointer settings are the Shell's to put back");
+    }
+
     private async Task SignInAsync(User user)
     {
         _users.Set(user, T0.AddHours(8), ConnectivityState.Online);

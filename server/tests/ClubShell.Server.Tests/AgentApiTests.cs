@@ -80,6 +80,20 @@ public sealed class AgentApiTests(ServerFixture server) : IClassFixture<ServerFi
     public void Lock_screen_power_is_on_unless_the_owner_turns_it_off(string? settings, bool power) =>
         Assert.Equal(power, ClubShell.Server.Agents.AgentConfig.FeaturesOf(settings).GetProperty("lockScreenPower").GetBoolean());
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("""{"limits":{"minorAge":18}}""", true)]
+    [InlineData("""{"limits":{"browserIncognito":true}}""", true)]
+    [InlineData("""{"limits":{"browserIncognito":false}}""", false)]
+    public void Browsers_are_private_unless_the_owner_turns_it_off(string? settings, bool incognito)
+    {
+        // D-112: agent.json → games.browser.incognito, next to the account pool and cloud saves (still off).
+        var games = ClubShell.Server.Agents.AgentConfig.GamesOf(settings);
+        Assert.Equal(incognito, games.GetProperty("browser").GetProperty("incognito").GetBoolean());
+        Assert.False(games.GetProperty("accountPool").GetProperty("enabled").GetBoolean());
+        Assert.False(games.GetProperty("cloudSave").GetProperty("enabled").GetBoolean());
+    }
+
     [Fact]
     public async Task A_pending_clone_renamed_in_windows_moves_to_that_seat()
     {
@@ -124,10 +138,11 @@ public sealed class AgentApiTests(ServerFixture server) : IClassFixture<ServerFi
     }
 
     [Fact]
-    public async Task Unknown_hwid_with_the_mac_of_a_live_pc_is_pending_with_its_seat()
+    public async Task Unknown_hwid_with_only_the_mac_of_a_live_pc_is_a_pending_duplicate_with_a_free_seat()
     {
-        // Disk replacement (DESIGN §9): the HWID changed, the MAC did not. The new PC gets the old seat but waits for the
-        // owner even though the fixture auto-approves; no silent rebinding by MAC.
+        // Disk replacement without the PC's credentials (DESIGN §9): the HWID changed, the MAC did not, and nothing proves the
+        // machine is that PC. It waits for the owner even though the fixture auto-approves, marked as a duplicate of the PC
+        // to merge into it — with a number of its own: never a second live PC with the same number (D-110).
         var mac = TestAgent.RandomMac();
         var old = await TestAgent.CreateAsync(server, mac: mac);
         using var response = await TestAgent.RegisterAsync(server, TestAgent.RegisterBody(TestAgent.RandomHwid(), mac.ToLowerInvariant().Replace(':', '-'), old.PcId));
@@ -136,12 +151,13 @@ public sealed class AgentApiTests(ServerFixture server) : IClassFixture<ServerFi
         Assert.NotEqual(old.PcId, pending);
 
         await using var c = await server.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
-        var rows = (await c.QueryAsync<(Guid Id, int Number, bool Approved, bool Maintenance, byte[]? Secret)>(
-            "SELECT id, number, approved, maintenance, signing_secret FROM pcs WHERE id = ANY(@ids)", new { ids = new[] { old.PcId, pending } })).ToDictionary(r => r.Id);
-        Assert.Equal(rows[old.PcId].Number, rows[pending].Number);
+        var rows = (await c.QueryAsync<(Guid Id, int Number, bool Approved, bool Maintenance, byte[]? Secret, Guid? DuplicateOf)>(
+            "SELECT id, number, approved, maintenance, signing_secret, duplicate_of FROM pcs WHERE id = ANY(@ids)", new { ids = new[] { old.PcId, pending } })).ToDictionary(r => r.Id);
+        Assert.NotEqual(rows[old.PcId].Number, rows[pending].Number);
         Assert.False(rows[pending].Approved);
         Assert.True(rows[pending].Maintenance);
         Assert.Null(rows[pending].Secret);
+        Assert.Equal(old.PcId, rows[pending].DuplicateOf);
 
         // A repeat keeps answering pendingApproval with the same PC.
         using var again = await TestAgent.RegisterAsync(server, TestAgent.RegisterBody(await c.QuerySingleAsync<string>("SELECT hwid FROM pcs WHERE id = @pending", new { pending }), mac));

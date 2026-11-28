@@ -12,7 +12,8 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type APIResponse, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 
-const API = 'http://localhost:8091/api/v1';
+// ADMIN_API_URL: a local config that runs the servers on other ports says where the API is.
+const API = process.env['ADMIN_API_URL'] ?? 'http://localhost:8091/api/v1';
 /** D-107: every new account has a date of birth; an adult, so the minors' curfew (D-108) never touches a test. */
 const ADULT_BIRTH_DATE = '1995-03-12';
 const OWNER_PIN = '0000';
@@ -960,6 +961,43 @@ test('the owner sets the screensaver of the free PCs on «Экран игрок�
   }
 });
 
+test('the PCs browsers are private by default and the owner can turn it off on «Экран игрока» (D-112)', async ({
+  page,
+  request,
+}) => {
+  const owner = await tokenFor(request, OWNER_PIN);
+  type Limits = Record<string, unknown> & { browserIncognito?: boolean };
+  const limits = async (): Promise<Limits> =>
+    ((await (await request.get(`${API}/admin/club`, { headers: auth(owner) })).json()) as { limits: Limits }).limits;
+  const pc = await registerAgent(request, 'browser');
+  const incognito = async (): Promise<boolean> =>
+    (
+      (await (await agentCall(request, pc, 'GET', `/agents/${pc.pcId}/config`)).json()) as {
+        games: { browser: { incognito: boolean } };
+      }
+    ).games.browser.incognito;
+  try {
+    expect((await limits()).browserIncognito).toBe(true);
+    expect(await incognito()).toBe(true);
+
+    await signIn(page, OWNER_PIN);
+    await page.goto('/#/club');
+    const toggle = page.getByRole('switch', { name: 'Браузер всегда в режиме инкогнито' });
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Сохранено' })).toBeVisible();
+
+    expect((await limits()).browserIncognito).toBe(false);
+    expect(await incognito()).toBe(false);
+  } finally {
+    await request.patch(`${API}/admin/club`, {
+      headers: auth(owner),
+      data: { limits: { ...(await limits()), browserIncognito: true } },
+    });
+  }
+});
+
 test('the owner uploads the club logo and picks the PCs theme under «Интерфейс и логотипы»; the PCs get both (D-93)', async ({
   page,
   request,
@@ -1175,7 +1213,8 @@ test('the owner sees and edits where a game keeps player settings', async ({ pag
   await expect(cs2.getByRole('button', { name: 'Пути заданы' })).toBeVisible();
 
   const rust = page.getByRole('row').filter({ hasText: 'Rust' });
-  await rust.getByRole('button', { name: 'Не заданы' }).click();
+  // D-114: the real server gives Rust its preset of paths; the mock keeps none.
+  await rust.getByRole('button', { name: /^(Не заданы|Шаблон)$/ }).click();
   await page.getByLabel('Пути к настройкам игрока').fill('%APPDATA%\\Rust\\cfg');
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
   await expect(rust.getByRole('button', { name: 'Пути заданы' })).toBeVisible();
@@ -3476,6 +3515,77 @@ test('the hall editor shows the hardware the selected PC reported', async ({ pag
   await expect(diskless).toHaveAttribute('aria-checked', 'true');
 });
 
+test('one machine registered twice is a pending duplicate with its own number, which the owner merges back (D-110)', async ({
+  page,
+  request,
+}) => {
+  // The field bug «два ПК с номером 17»: a PC whose hardware id changed came back as a new PC with the old number.
+  const mac = `A8:A1:59:${randomBytes(3).toString('hex').match(/../g)!.join(':').toUpperCase()}`;
+  const body = (hwid: string, machineGuid: string): Record<string, unknown> => ({
+    hwid,
+    machineName: 'E2E-DUP',
+    agentVersion: '1.0.33',
+    hardware: {
+      cpu: { model: 'E2E CPU', cores: 4, threads: 8 },
+      gpu: [],
+      ramMb: 8192,
+      disks: [],
+      monitors: [],
+      network: { mac, ip: '10.0.9.17', adapter: 'Ethernet' },
+      os: { version: '10.0.22631', build: '22631' },
+      peripherals: [],
+    },
+    ipAddress: '10.0.9.17',
+    macAddress: mac,
+    machineGuid,
+    macAddresses: [mac],
+  });
+  const register = (hwid: string, machineGuid: string): Promise<APIResponse> =>
+    request.post(`${API}/agents/register`, { headers: { 'X-Club-Key': 'e2e' }, data: body(hwid, machineGuid) });
+  const original = await register(`e2e-dup-a-${Date.now()}`, randomUUID());
+  expect(original.ok(), await original.text()).toBeTruthy();
+  const { pcId: kept } = (await original.json()) as { pcId: string };
+
+  // Windows reinstalled (another MachineGuid) and another hardware id: only the network card is the same.
+  const hwid = `e2e-dup-b-${Date.now()}`;
+  const guid = randomUUID();
+  const again = await register(hwid, guid);
+  expect(again.status()).toBe(403);
+  const duplicate = ((await again.json()) as { error: { details: { reason: string; pcId: string } } }).error.details;
+  expect(duplicate.reason).toBe('pendingApproval');
+  expect(duplicate.pcId).not.toBe(kept);
+
+  const owner = auth(await tokenFor(request, OWNER_PIN));
+  const hall = (await (await request.get(`${API}/admin/pcs`, { headers: owner })).json()) as {
+    items: { id: string; name: string; number: number; duplicateOf?: string | null }[];
+  };
+  const keptPc = hall.items.find((p) => p.id === kept)!;
+  const dupPc = hall.items.find((p) => p.id === duplicate.pcId)!;
+  expect(dupPc.duplicateOf).toBe(kept);
+  expect(dupPc.number).not.toBe(keptPc.number);
+  expect(hall.items.filter((p) => p.number === keptPc.number)).toHaveLength(1);
+
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/hall');
+  const row = page.getByTestId('duplicate-pc').filter({ hasText: dupPc.name });
+  await expect(row).toContainText(`похоже, тот же компьютер, что ${keptPc.name}`);
+  await row.getByRole('button', { name: `Объединить с ${keptPc.name}` }).click();
+  await expect(row).toContainText(`Объединить ${dupPc.name} с ${keptPc.name}?`);
+  await row.getByRole('button', { name: 'Объединить', exact: true }).click();
+  await expect(page.getByText(`${dupPc.name} объединён с ${keptPc.name}`)).toBeVisible();
+  await expect(page.getByTestId('duplicate-pc').filter({ hasText: dupPc.name })).toHaveCount(0);
+
+  // The agent, still asking with its backoff, now gets the original PC with its number.
+  const merged = await register(hwid, guid);
+  expect(merged.ok(), await merged.text()).toBeTruthy();
+  const back = (await merged.json()) as { pcId: string; pc: { number: number } };
+  expect([back.pcId, back.pc.number]).toEqual([kept, keptPc.number]);
+
+  // Out of the way of the hall tests below, which count on the PCs the other tests registered.
+  const gone = await request.delete(`${API}/admin/pcs/${kept}`, { headers: owner });
+  expect(gone.ok(), await gone.text()).toBeTruthy();
+});
+
 test('the owner marks a PC as without persistent storage, a cashier cannot (SHELL_CHANGES 25)', async ({ request }) => {
   const pc = await registerAgent(request, 'stateless');
   const owner = auth(await tokenFor(request, OWNER_PIN));
@@ -4041,4 +4151,116 @@ test('a wrong desk top-up is corrected from the feed in one step: the difference
   });
   expect(refused.status()).toBe(409);
   expect(await reasonOf(refused)).toBe('topUpSpent');
+});
+
+test('the «Закрытие смены» row opens the full report of the closed shift: drawer, methods, top-ups with bonus, refunds, bar (D-116)', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await closeShift(request);
+  const cashier = auth(await tokenFor(request, CASHIER_PIN));
+  const opened = await request.post(`${API}/admin/shift/open`, { headers: cashier, data: { openingCash: 10_000_000 } });
+  expect(opened.ok(), await opened.text()).toBeTruthy();
+  const alice = await newClient(request, 'rep-a');
+  const bob = await newClient(request, 'rep-b');
+  // 600 000 сум in cash to Alice (a tier bonus on it), 30 000 by Payme to Bob taken back as the wrong client.
+  const top = await moneyPost(request, '/admin/wallet/topup', { userId: alice.id, amount: 60_000_000, method: 'cash' });
+  expect(top.ok(), await top.text()).toBeTruthy();
+  const bonus = ((await top.json()) as { bonus: { amount: number } }).bonus.amount;
+  const wrong = await moneyPost(request, '/admin/wallet/topup', { userId: bob.id, amount: 3_000_000, method: 'payme' });
+  expect(wrong.ok(), await wrong.text()).toBeTruthy();
+  const wrongId = ((await wrong.json()) as { transaction: { id: string } }).transaction.id;
+  const cancel = await moneyPost(request, '/admin/wallet/topup/cancel', {
+    transactionId: wrongId,
+    reasonCode: 'wrongClient',
+  });
+  expect(cancel.ok(), await cancel.text()).toBeTruthy();
+  // The bar: two of a drink for cash; one chocolate by card, voided.
+  const drink = await newProduct(request, 'rep-drink', { price: 1_500_000, stockQty: null });
+  const sweet = await newProduct(request, 'rep-sweet', { price: 800_000, stockQty: null });
+  expect((await barSale(request, [{ product: drink, qty: 2 }])).status()).toBe(201);
+  const card = await barSale(request, [{ product: sweet, qty: 1 }], { method: 'card' });
+  expect(card.status(), await card.text()).toBe(201);
+  const saleId = ((await card.json()) as { sale: { id: string } }).sale.id;
+  const voided = await moneyPost(request, `/admin/shop/sales/${saleId}/void`, { reasonCode: 'returned' });
+  expect(voided.ok(), await voided.text()).toBeTruthy();
+  // 100 000 + 600 000 + 30 000 bar cash = 730 000 сум expected; the cashier counts 729 000.
+  const state = await shiftState(request);
+  expect(state.expectedCash).toBe(73_000_000);
+
+  await stubPrint(page);
+  await signIn(page, CASHIER_PIN);
+  await nav(page).getByRole('button', { name: 'Смена', exact: true }).click();
+  await page.getByLabel('Посчитано в кассе').fill('729000');
+  await page.getByRole('button', { name: 'Закрыть смену' }).click();
+  await page.getByRole('button', { name: /^Закрыть с расхождением −1\s000/ }).click();
+  await expect(page.getByText('Смена закрыта')).toBeVisible();
+
+  // The closed shift's feed, «Касса»: the closing row opens the report.
+  const feedSection = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Операции смены' }) });
+  await feedSection.getByRole('button', { name: 'Касса', exact: true }).click();
+  await feedSection.locator('[data-report-row]').filter({ hasText: 'Закрытие смены' }).click();
+  const report = page.getByRole('dialog', { name: /^Отчёт смены № / });
+  await expect(report).toBeVisible();
+
+  const drawer = report.getByRole('group', { name: 'Касса' });
+  await expect(drawer.getByRole('group', { name: 'На начало смены' })).toContainText(/100\s000/);
+  await expect(drawer.getByRole('group', { name: '+ наличные пополнения' })).toContainText(/600\s000/);
+  await expect(drawer.getByRole('group', { name: '+ наличные продажи бара' })).toContainText(/30\s000/);
+  await expect(drawer.getByRole('group', { name: 'Ожидалось в кассе' })).toContainText(/730\s000/);
+  await expect(drawer.getByRole('group', { name: 'Посчитано' })).toContainText(/729\s000/);
+  const diff = drawer.getByRole('group', { name: 'Расхождение' });
+  await expect(diff).toContainText(/−1\s000/);
+  await expect(diff).toContainText('недостача');
+  await expect(diff.locator('.num-dot')).toHaveClass(/text-warning/);
+
+  // By method: the cash top-up and the bar's cash; Payme nets out to 0, the card sale voided.
+  const methods = report.getByRole('table', { name: 'Деньги по способам оплаты' });
+  await expect(methods.getByRole('row', { name: 'Наличные' })).toContainText(/600\s000\s*30\s000\s*630\s000/);
+  await expect(methods.getByRole('row', { name: 'Payme' })).toHaveText(/^Payme\s*0\s*0\s*0$/);
+
+  // Top-ups: who, how much, the bonus; the cancelled one marked; the refund with its reason.
+  const topUps = report.getByRole('list', { name: 'Пополнения' });
+  const aliceRow = topUps.getByRole('listitem').filter({ hasText: alice.displayName });
+  await expect(aliceRow).toContainText(alice.username);
+  await expect(aliceRow).toContainText(/600\s000/);
+  await expect(aliceRow).toContainText('Наличные');
+  if (bonus > 0) await expect(aliceRow).toContainText(wholeSum(bonus));
+  await expect(topUps.getByRole('listitem').filter({ hasText: bob.displayName })).toContainText('отменено');
+  const refunds = report.getByRole('list', { name: 'Возвраты и отмены' });
+  await expect(refunds.getByRole('listitem').filter({ hasText: 'Отмена пополнения' })).toContainText('Не тот клиент');
+  await expect(refunds.getByRole('listitem').filter({ hasText: 'Аннулирование бара' })).toContainText(sweet.title);
+
+  // The bar's goods: the drink sold, the voided chocolate not.
+  const goods = report.getByRole('table', { name: 'Проданные товары' });
+  await expect(goods.getByRole('row', { name: drink.title })).toContainText(/2\s*30\s000/);
+  await expect(goods.getByRole('row', { name: sweet.title })).toHaveCount(0);
+
+  // Every operation of the shift, in full; a tap unfolds a row.
+  const all = report.getByRole('list', { name: 'Все операции' });
+  await expect(all.getByRole('listitem').first()).toContainText('Открытие смены');
+  await expect(all.getByRole('listitem').last()).toContainText('Закрытие смены');
+  await all.getByRole('listitem').filter({ hasText: 'Отмена пополнения' }).getByRole('button').first().click();
+  await expect(report.locator('[data-row-details]')).toContainText('Не тот клиент');
+
+  // The same figures from the server, and the Z slip from the report.
+  const history = (await (await request.get(`${API}/admin/shift`, { headers: cashier })).json()) as {
+    history: { id: string }[];
+  };
+  const r = (await (
+    await request.get(`${API}/admin/shift/${history.history[0]!.id}/report`, { headers: cashier })
+  ).json()) as {
+    difference: number;
+    topUps: { amount: number; bonus: number; cancelled: boolean }[];
+    bar: { items: { title: string; qty: number; total: number }[] };
+  };
+  expect(r.difference).toBe(-100_000);
+  expect(r.topUps.map((x) => [x.amount, x.bonus, x.cancelled])).toEqual([
+    [60_000_000, bonus, false],
+    [3_000_000, 0, true],
+  ]);
+  expect(r.bar.items).toEqual([{ title: drink.title, qty: 2, total: 3_000_000 }]);
+  await report.getByRole('button', { name: 'Печать Z' }).click();
+  await expect.poll(() => printed(page)).toContain('Z-отчёт');
 });

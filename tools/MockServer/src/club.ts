@@ -412,6 +412,8 @@ export interface ClubConfig {
     minorCurfewEnabled?: boolean;
     /** D-108: the end of the forbidden hours; absent — 06:00. */
     minorCurfewEnd?: string;
+    /** D-112: the PCs' browsers always private; absent — on. */
+    browserIncognito?: boolean;
   };
   /** D-107: the birthday gift (`minors.ts`); absent — the off example. */
   birthdayGift?: import('./minors.js').BirthdayGift;

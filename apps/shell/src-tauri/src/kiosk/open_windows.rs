@@ -221,6 +221,12 @@ pub(crate) fn program_windows() -> Vec<WindowDescriptor> {
         .collect()
 }
 
+/// Every top-level window in Z order, front-most first, unfiltered (the switcher picks the Shell's own window out of
+/// it as well as the programs). Blocking.
+pub(crate) fn all_windows() -> Vec<WindowDescriptor> {
+    native::windows()
+}
+
 /// Asks every program window of `pids` to close (`WM_CLOSE`, the title bar's ×), never one of the
 /// Shell's; returns how many were asked. The Agent's `apps.kill` runs in session 0 and cannot reach
 /// these windows, so the Shell asks first: a browser keeps its tabs, an app saves what it must.
@@ -266,7 +272,7 @@ fn icon_cache() -> &'static Mutex<HashMap<String, Option<Arc<str>>>> {
 }
 
 /// Exe icon as a PNG data URL, extracted once per exe path (a miss is remembered too).
-fn icon_for(exe_path: &str) -> Option<String> {
+pub(crate) fn icon_for(exe_path: &str) -> Option<String> {
     if exe_path.is_empty() {
         return None;
     }

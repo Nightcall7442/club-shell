@@ -6,8 +6,10 @@
  */
 import type { PcReadiness, Session } from '@clubshell/contracts';
 import i18n, { initI18n } from '@/i18n';
+import { gameExitView } from '@/lib/gameExit';
 import { shouldAdoptSignIn } from '@/lib/idlePolicy';
 import { log } from '@/lib/logger';
+import { syncToast } from '@/lib/playerSync';
 import { clearQuoteCache } from '@/lib/quotes';
 import { api, events, isTauri } from '@/lib/tauri';
 import { setAccentOverride, setDisplayFont } from '@/theme/themes';
@@ -264,7 +266,8 @@ function wireListeners(): void {
     }),
     events.on('session.ended', (e) => {
       session().onEnded(e);
-      // The owner's auto-start follows a fresh sign-in only: never a session that ran out or was ended.
+      // Pay as you go never starts by itself after a session ran out or was ended — unless there is no money left
+      // to play on, and then only once some arrives (the lock screen's gate, D-115).
       auth().disarmAutoStart();
       notify().clearSessionWarning();
       games().reset();
@@ -291,6 +294,15 @@ function wireListeners(): void {
     }),
     // D-86: a member's own theme, language, volume and favourites at sign-in, the PC's own back at sign-out.
     events.on('settings.changed', (s) => void settings().applyPushed(s)),
+    // D-114: the member's settings reached their account (or not): «Настройки сохранены» or the error.
+    events.on('sync.status', (e) => {
+      const previous = settings().onSyncStatus(e);
+      const running = new Set(games().running.map((r) => r.gameId));
+      const toast = syncToast(e, previous, running, t);
+      if (toast) {
+        notify().push(toast);
+      }
+    }),
     events.on('saves.status', (e) => {
       const before = games().saves;
       games().onSavesStatus(e);
@@ -364,12 +376,25 @@ function wireListeners(): void {
 
     // ----- games -------------------------------------------------------------------------------------------------------
     events.on('game.stateChanged', (e) => {
+      const startedAt = games().running.find((r) => r.gameId === e.gameId)?.startedAt;
       games().onStateChanged(e);
       if (e.state === 'failed' && !isLaunchCancelled(e.error)) {
         notify().push({
           title: t('notifications.gameFailed', { title: e.title }),
           body: e.error ? t(`errors.${e.error.code}`) : '',
           level: 'error',
+          source: 'system',
+        });
+      } else if (e.state === 'exited' && gameExitView(startedAt, e.at, e.exitCode).early) {
+        // D-117: it quit right after its start — most likely with an error of its own; the desk needs that error.
+        const exit = gameExitView(startedAt, e.at, e.exitCode);
+        notify().push({
+          title: t('notifications.gameExitedEarly', { title: e.title, seconds: exit.ranSec ?? 0 }),
+          body: exit.code
+            ? t('notifications.gameExitedEarlyCode', { code: exit.code })
+            : t('notifications.gameExitedEarlyBody'),
+          level: 'warning',
+          ttlSec: 20,
           source: 'system',
         });
       } else if (e.state === 'exited') {

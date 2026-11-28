@@ -49,6 +49,12 @@ public static class ClubShellPaths
     /// <summary>Persistent random hardware-id fallback (<c>secure\hwid.fallback</c>).</summary>
     public const string HwidFallbackFileName = "hwid.fallback";
 
+    /// <summary>
+    /// The hardware id the agent keeps once computed and the markers of the machine it was computed on (<c>secure\hwid.json</c>,
+    /// D-110): a WMI query that times out at boot or another primary adapter no longer changes it.
+    /// </summary>
+    public const string HwidIdentityFileName = "hwid.json";
+
     /// <summary>DPAPI-wrapped club key (<c>secure\club.key</c>, SHELL_CHANGES 41).</summary>
     public const string ClubKeyFileName = "club.key";
 
@@ -606,6 +612,29 @@ public sealed class GamesSettings
     /// <summary>Launcher clients.</summary>
     [Required]
     public LaunchersSettings Launchers { get; set; } = new();
+
+    /// <summary>The PC's web browsers: always private (D-112).</summary>
+    [Required]
+    public BrowserPrivacySettings Browser { get; set; } = new();
+}
+
+/// <summary>
+/// <c>agent.json → games.browser</c> (D-112): players share the PC, so a browser must never keep history, cookies or
+/// sign-ins from one player to the next. While <see cref="Incognito"/> is on, the Agent writes the browsers' enterprise
+/// policies under <c>HKLM\SOFTWARE\Policies</c> (Chrome incognito forced, Edge InPrivate forced, Yandex Browser
+/// incognito forced; browser sign-in, sync, the password manager and new profiles off) — whatever starts the browser —
+/// and re-checks them every <see cref="VerifyIntervalSec"/>; a browser started from the catalogue also gets its private
+/// switch. Off, it removes the values it wrote (only those). The server sends the owner's switch
+/// («Браузер всегда в режиме инкогнито», on unless switched off).
+/// </summary>
+public sealed class BrowserPrivacySettings
+{
+    /// <summary>Browsers always private.</summary>
+    public bool Incognito { get; set; } = true;
+
+    /// <summary>How often the policies are checked and written back if something changed them.</summary>
+    [Range(30, 86400)]
+    public int VerifyIntervalSec { get; set; } = 300;
 }
 
 /// <summary><c>agent.json → games.accountPool</c>.</summary>
@@ -654,9 +683,27 @@ public sealed class PlayerSettingsSyncSettings
     [Required]
     public string Root { get; set; } = "cache\\player-settings";
 
-    /// <summary>Maximum bundle size; settings are small, anything bigger is a misconfigured path.</summary>
+    /// <summary>
+    /// Maximum bundle size; settings are small, anything bigger is a misconfigured path. The club server keeps at most
+    /// <c>PlayerSettings:MaxBundleBytes</c> (8 MB by default) and says so in every upload target.
+    /// </summary>
     [Range(1, 1000)]
-    public int MaxMb { get; set; } = 16;
+    public int MaxMb { get; set; } = 8;
+
+    /// <summary>
+    /// D-114: how often the settings of a game the player is playing are saved to their account while it runs (only when
+    /// they changed), so a crash, a power cut or a profile wiped before the end of the session loses at most this much.
+    /// </summary>
+    [Range(30, 3600)]
+    public int UploadIntervalSec { get; set; } = 300;
+
+    /// <summary>At the end of a session, how long the final save waits for the player's games to close before it packs anyway.</summary>
+    [Range(5, 600)]
+    public int FlushWaitSec { get; set; } = 90;
+
+    /// <summary>How long a save the server did not take is kept on the PC and retried.</summary>
+    [Range(1, 168)]
+    public int OutboxMaxAgeHours { get; set; } = 24;
 }
 
 /// <summary>

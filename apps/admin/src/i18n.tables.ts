@@ -79,9 +79,21 @@ export const UZ: Record<string, string> = {
   'этот сервер': 'shu server',
   'Настройки игрока': 'Oʻyinchi sozlamalari',
   'Настройки игрока · {title}': 'Oʻyinchi sozlamalari · {title}',
-  'Файлы и папки, где игра хранит бинды, чувствительность и графику игрока. Пути запоминаются, но перенос настроек между ПК пока не работает: сервер их ещё не хранит. По одному пути в строке; можно {installPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%.':
-    'Oʻyin oʻyinchining tugmalari, sezgirligi va grafikasini saqlaydigan fayl va papkalar. Yoʻllar eslab qolinadi, lekin sozlamalarni kompyuterlar orasida koʻchirish hozircha ishlamaydi: server ularni hali saqlamaydi. Har qatorda bitta yoʻl; {installPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE% ishlatish mumkin.',
+  'Файлы и папки, где игра хранит бинды, чувствительность и графику игрока: они сохраняются в аккаунт игрока во время игры и после неё и подтягиваются перед запуском на любом ПК клуба. По одному пути в строке; можно {installPath}, {steamPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%, %DOCUMENTS%, %SAVEDGAMES% и одну папку «*». Файлы входа лаунчеров (Steam, Riot, Epic, Battle.net) не переносятся никогда.':
+    'Oʻyin oʻyinchining tugmalari, sezgirligi va grafikasini saqlaydigan fayl va papkalar: ular oʻyin davomida va undan keyin oʻyinchi hisobiga saqlanadi va klubning istalgan kompyuterida ishga tushirishdan oldin yuklanadi. Har qatorda bitta yoʻl; {installPath}, {steamPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%, %DOCUMENTS%, %SAVEDGAMES% va bitta «*» papka ishlatish mumkin. Launcherlarning kirish fayllari (Steam, Riot, Epic, Battle.net) hech qachon koʻchirilmaydi.',
   'Пути к настройкам игрока': 'Oʻyinchi sozlamalari yoʻllari',
+  Шаблон: 'Shablon',
+  'Шаблоны путей': 'Yoʻl shablonlari',
+  'Подставить шаблон': 'Shablonni qoʻyish',
+  'не проверен': 'tekshirilmagan',
+  'Вернуть шаблон': 'Shablonni qaytarish',
+  'Игра хранит настройки в аккаунте лаунчера — переносить нечего.':
+    'Oʻyin sozlamalarni launcher hisobida saqlaydi — koʻchiradigan narsa yoʻq.',
+  'Сейчас действует шаблон для этой игры.': 'Hozir bu oʻyin uchun shablon amal qiladi.',
+  'Путь не проверен на клубном ПК — проверьте после первой игры.':
+    'Yoʻl klub kompyuterida tekshirilmagan — birinchi oʻyindan keyin tekshiring.',
+  'Часть настроек игра хранит и в облаке аккаунта лаунчера.':
+    'Sozlamalarning bir qismini oʻyin launcher hisobining bulutida ham saqlaydi.',
   'Пути заданы': 'Yoʻllar belgilangan',
   'Не заданы': 'Belgilanmagan',
   'CPU за сутки': 'CPU bir sutkada',
@@ -842,6 +854,10 @@ export const UZ: Record<string, string> = {
   Шаблоны: 'Shablonlar',
   'Экран игрока': 'Oʻyinchi ekrani',
   'Регистрация на ПК': 'Kompyuterda roʻyxatdan oʻtish',
+  'Браузер на ПК': 'Kompyuterdagi brauzer',
+  'Браузер всегда в режиме инкогнито': 'Brauzer doim inkognito rejimida',
+  'Chrome, Edge и Яндекс Браузер на ПК всегда открываются в режиме инкогнито, как бы их ни запустили: из каталога, из лаунчера игры, по ссылке. Вход в аккаунт браузера, синхронизация и сохранение паролей выключены — после игрока не остаются история, cookie и входы на сайты.':
+    'Kompyuterdagi Chrome, Edge va Yandex Brauzer qanday ishga tushirilmasin — katalogdan, oʻyin launcheridan yoki havola orqali — doim inkognito rejimida ochiladi. Brauzer akkauntiga kirish, sinxronlash va parollarni saqlash oʻchirilgan — oʻyinchidan keyin tarix, cookie va saytlardagi kirishlar qolmaydi.',
   'Игроки создают аккаунт сами': 'Oʻyinchilar akkauntni oʻzlari yaratadi',
   'На экране входа появится «Создать аккаунт»: имя, логин или телефон и пароль. Если заданы правила клуба, игрок соглашается с ними. Новый аккаунт — обычный клиент с нулевым балансом; с одного ПК — не больше 5 аккаунтов в час.':
     'Kirish ekranida «Akkaunt yaratish» paydo boʻladi: ism, login yoki telefon va parol. Klub qoidalari boʻlsa, oʻyinchi ularga rozilik bildiradi. Yangi akkaunt — balansi nol boʻlgan oddiy mijoz; bitta kompyuterdan soatiga 5 tadan ortiq akkaunt yaratilmaydi.',
@@ -1552,6 +1568,16 @@ export const UZ: Record<string, string> = {
   'Процессы игры — только имена файлов, например war3.exe': 'Oʻyin jarayonlari — faqat fayl nomlari, masalan war3.exe',
   'Нужны права администратора — откройте и включите запуск без них':
     'Administrator huquqi kerak — oching va ularsiz ishga tushirishni yoqing',
+  // A game that quits right after its start (D-117)
+  'На {pc} игра закрылась через {sec} с после запуска ({time}).':
+    '{pc} da oʻyin ishga tushgandan {sec} soniyadan keyin yopildi ({time}).',
+  'Код выхода {code}.': 'Chiqish kodi {code}.',
+  'Если игра показала ошибку — попросите у игрока фото и журнал агента этого ПК (C:\\ProgramData\\ClubShell\\logs\\agent-ГГГГММДД.json). Если игра на самом деле работала, а закрылся её лаунчер — впишите процессы игры ниже.':
+    'Agar oʻyin xato koʻrsatgan boʻlsa — oʻyinchidan suratini va shu kompyuterdagi agent jurnalini (C:\\ProgramData\\ClubShell\\logs\\agent-YYYYMMDD.json) soʻrang. Agar oʻyin aslida ishlagan-u, faqat uning launcheri yopilgan boʻlsa — quyida oʻyin jarayonlarini yozing.',
+  'Закрылась сразу после запуска — откройте, что делать':
+    'Ishga tushgan zahoti yopildi — nima qilishni koʻrish uchun oching',
+  'На ПК, где учётная запись игрока — не администратор, игра работает от имени системы (SYSTEM): её «Документы», AppData и вход в лаунчер — не игрока. Играм с лаунчером и аккаунтом (GTA V и Social Club, Steam, EA, Ubisoft, Battle.net) это не подходит.':
+    'Oʻyinchi hisobi administrator boʻlmagan kompyuterda oʻyin tizim (SYSTEM) nomidan ishlaydi: uning «Hujjatlar», AppData papkalari va launcherga kirishi oʻyinchiniki emas. Launcher va akkaunt bilan ishlaydigan oʻyinlarga (GTA V va Social Club, Steam, EA, Ubisoft, Battle.net) bu toʻgʻri kelmaydi.',
   // Power on and several PCs at once (D-82)
   'на {pc} отключено включение по сети (политика ПК: power.wolEnabled)':
     '{pc}da tarmoq orqali yoqish oʻchirilgan (kompyuter siyosati: power.wolEnabled)',
@@ -1823,6 +1849,72 @@ export const UZ: Record<string, string> = {
     'Mijozlar uni boshqa qoʻllay olmaydi. U boʻyicha berilgan bonuslar mijozlarda qoladi.',
   'Удаляем…': 'Oʻchirilmoqda…',
   'Скидочный промокод не применяется — нужен бонусный': 'Chegirmali promokod qoʻllanmaydi — bonusli kerak',
+  'Похоже на дубликаты': 'Dublikatlarga oʻxshaydi',
+  'Один компьютер зарегистрировался дважды: у записей общая сетевая карта. «Объединить» оставляет номер, имя и место исходного ПК и переносит на него агент; «Удалить» убирает лишнюю запись. История сеансов сохраняется.':
+    'Bitta kompyuter ikki marta roʻyxatdan oʻtgan: yozuvlarning tarmoq kartasi bir xil. «Birlashtirish» asl kompyuterning raqami, nomi va joyini saqlab, agentni unga oʻtkazadi; «Oʻchirish» ortiqcha yozuvni olib tashlaydi. Seanslar tarixi saqlanadi.',
+  '{dup} — похоже, тот же компьютер, что {kept}': '{dup} — {kept} bilan bir xil kompyuterga oʻxshaydi',
+  'Объединить {dup} с {kept}?': '{dup} {kept} bilan birlashtirilsinmi?',
+  Объединить: 'Birlashtirish',
+  'Объединить с {kept}': '{kept} bilan birlashtirish',
+  'Удалить {name}': '{name} ni oʻchirish',
+  '{dup} объединён с {kept}: агент перейдёт на {kept} при следующем подключении.':
+    '{dup} {kept} bilan birlashtirildi: agent keyingi ulanishda {kept} ga oʻtadi.',
+  '{name} удалён.': '{name} oʻchirildi.',
+  // D-116: the shift's full report.
+  '= выручка за время': '= vaqt uchun tushum',
+  '= ожидалось': '= kutilgan',
+  '{h} ч {m} мин': '{h} soat {m} daq',
+  '{n} на {sum} · бонусов {bonus}': '{n} ta, {sum} · bonus {bonus}',
+  'Аннулирование бара': 'Bar sotuvini bekor qilish',
+  'Без денег: в кассу и выручку не входят': 'Pulsiz: kassaga va tushumga kirmaydi',
+  'Внесения и изъятия': 'Kiritish va olish',
+  'Возврат за время': 'Vaqt uchun qaytarish',
+  'Возвратов не было': 'Qaytarishlar boʻlmadi',
+  'Возвраты и отмены': 'Qaytarishlar va bekor qilishlar',
+  'Время сеанса': 'Seans vaqti',
+  'Все операции': 'Barcha amallar',
+  Всего: 'Jami',
+  'Деньги за время': 'Vaqt uchun pul',
+  'Деньги по способам оплаты': 'Toʻlov usullari boʻyicha pul',
+  Длительность: 'Davomiyligi',
+  'Завершено с кассы': 'Kassadan yakunlangan',
+  Как: 'Qanday',
+  Откуда: 'Qayerdan',
+  'Отменённые пополнения ({n} на {sum}) уже вычтены из сумм':
+    'Bekor qilingan toʻldirishlar ({n} ta, {sum}) summalardan allaqachon ayirilgan',
+  Отметка: 'Belgi',
+  'Отчёт смены № {n}': 'Smena hisoboti № {n}',
+  'Отчёт смены': 'Smena hisoboti',
+  Отчёт: 'Hisobot',
+  Пакетов: 'Paketlar',
+  Пересадок: 'Koʻchirishlar',
+  'Пока шла смена, владелец сам провёл операций: {n} (пополнения {topUps}, бар {shop}, выдачи {payouts} сум). Они не входят в эту смену и её кассу.':
+    'Smena davomida egasi oʻzi {n} ta amal bajardi (toʻldirishlar {topUps}, bar {shop}, berilgan {payouts} soʻm). Ular bu smenaga va uning kassasiga kirmaydi.',
+  'Пополнений не было': 'Toʻldirishlar boʻlmadi',
+  Посадки: 'Oʻtqazishlar',
+  Посадок: 'Oʻtqazishlar',
+  'Продаж не было': 'Sotuvlar boʻlmadi',
+  'Проданные товары': 'Sotilgan tovarlar',
+  Продлений: 'Uzaytirishlar',
+  'Списания долгов': 'Qarzlarni hisobdan chiqarish',
+  'Списано за время': 'Vaqt uchun yechilgan',
+  Способ: 'Usul',
+  'без расхождения': 'farqsiz',
+  'бонус {sum}': 'bonus {sum}',
+  'бонус снят {sum}': 'bonus yechildi {sum}',
+  'за сеанс': 'seans uchun',
+  идёт: 'davom etmoqda',
+  'из них бонусами': 'shundan bonuslar bilan',
+  'из них гостей / клиентов': 'shundan mehmonlar / mijozlar',
+  излишек: 'ortiqcha',
+  исправление: 'tuzatish',
+  'на баланс': 'balansga',
+  недостача: 'kamomad',
+  'оплата долга': 'qarz toʻlovi',
+  'продаж {n} на {sum}': '{n} ta sotuv, {sum}',
+  'через API': 'API orqali',
+  '− возвращено за неиспользованное': '− foydalanilmagan uchun qaytarilgan',
+  '− изъятия, инкассация': '− olish, inkassatsiya',
 };
 export const EN: Record<string, string> = {
   Принято: 'Taken',
@@ -1903,9 +1995,21 @@ export const EN: Record<string, string> = {
   'этот сервер': 'this server',
   'Настройки игрока': 'Player settings',
   'Настройки игрока · {title}': 'Player settings · {title}',
-  'Файлы и папки, где игра хранит бинды, чувствительность и графику игрока. Пути запоминаются, но перенос настроек между ПК пока не работает: сервер их ещё не хранит. По одному пути в строке; можно {installPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%.':
-    "Files and folders where the game keeps the player's binds, sensitivity and graphics. The paths are kept, but carrying the settings between PCs does not work yet: the server does not store them. One path per line; {installPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE% are allowed.",
+  'Файлы и папки, где игра хранит бинды, чувствительность и графику игрока: они сохраняются в аккаунт игрока во время игры и после неё и подтягиваются перед запуском на любом ПК клуба. По одному пути в строке; можно {installPath}, {steamPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%, %DOCUMENTS%, %SAVEDGAMES% и одну папку «*». Файлы входа лаунчеров (Steam, Riot, Epic, Battle.net) не переносятся никогда.':
+    "Files and folders where the game keeps the player's binds, sensitivity and graphics: they are saved to the player's account during and after play and come back before the launch on any PC of the club. One path per line; {installPath}, {steamPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%, %DOCUMENTS%, %SAVEDGAMES% and one «*» folder are allowed. Launcher sign-in files (Steam, Riot, Epic, Battle.net) are never carried.",
   'Пути к настройкам игрока': 'Player settings paths',
+  Шаблон: 'Preset',
+  'Шаблоны путей': 'Path presets',
+  'Подставить шаблон': 'Fill in a preset',
+  'не проверен': 'not verified',
+  'Вернуть шаблон': 'Back to the preset',
+  'Игра хранит настройки в аккаунте лаунчера — переносить нечего.':
+    'The game keeps its settings on the launcher account — nothing to carry.',
+  'Сейчас действует шаблон для этой игры.': 'The preset for this game applies now.',
+  'Путь не проверен на клубном ПК — проверьте после первой игры.':
+    'The path is not verified on a club PC — check it after the first game.',
+  'Часть настроек игра хранит и в облаке аккаунта лаунчера.':
+    "The game also keeps part of its settings in the launcher account's cloud.",
   'Пути заданы': 'Paths set',
   'Не заданы': 'Not set',
   'CPU за сутки': 'CPU, 24 h',
@@ -2664,6 +2768,10 @@ export const EN: Record<string, string> = {
   Шаблоны: 'Templates',
   'Экран игрока': 'Player screen',
   'Регистрация на ПК': 'Sign-up on the PC',
+  'Браузер на ПК': 'Browser on the PCs',
+  'Браузер всегда в режиме инкогнито': 'Browser always in incognito mode',
+  'Chrome, Edge и Яндекс Браузер на ПК всегда открываются в режиме инкогнито, как бы их ни запустили: из каталога, из лаунчера игры, по ссылке. Вход в аккаунт браузера, синхронизация и сохранение паролей выключены — после игрока не остаются история, cookie и входы на сайты.':
+    'Chrome, Edge and Yandex Browser on the PCs always open in incognito mode, however they are started: from the catalogue, from a game launcher, from a link. Browser sign-in, sync and saved passwords are off — no history, cookies or site sign-ins are left after a player.',
   'Игроки создают аккаунт сами': 'Players create their own account',
   'На экране входа появится «Создать аккаунт»: имя, логин или телефон и пароль. Если заданы правила клуба, игрок соглашается с ними. Новый аккаунт — обычный клиент с нулевым балансом; с одного ПК — не больше 5 аккаунтов в час.':
     'The sign-in screen gets «Create an account»: a name, a username or phone and a password. If the club has rules, the player accepts them. A new account is a plain client with a zero balance; one PC makes at most 5 accounts an hour.',
@@ -3370,6 +3478,15 @@ export const EN: Record<string, string> = {
   'Процессы игры — только имена файлов, например war3.exe': 'Game processes are file names only, for example war3.exe',
   'Нужны права администратора — откройте и включите запуск без них':
     'Needs administrator rights: open it and turn on running without them',
+  // A game that quits right after its start (D-117)
+  'На {pc} игра закрылась через {sec} с после запуска ({time}).':
+    'On {pc} the game closed {sec} s after it started ({time}).',
+  'Код выхода {code}.': 'Exit code {code}.',
+  'Если игра показала ошибку — попросите у игрока фото и журнал агента этого ПК (C:\\ProgramData\\ClubShell\\logs\\agent-ГГГГММДД.json). Если игра на самом деле работала, а закрылся её лаунчер — впишите процессы игры ниже.':
+    'If the game showed an error, ask the player for a photo of it and get this PC’s agent log (C:\\ProgramData\\ClubShell\\logs\\agent-YYYYMMDD.json). If the game actually ran and only its launcher closed, list the game’s processes below.',
+  'Закрылась сразу после запуска — откройте, что делать': 'Closed right after it started: open it to see what to do',
+  'На ПК, где учётная запись игрока — не администратор, игра работает от имени системы (SYSTEM): её «Документы», AppData и вход в лаунчер — не игрока. Играм с лаунчером и аккаунтом (GTA V и Social Club, Steam, EA, Ubisoft, Battle.net) это не подходит.':
+    'On a PC whose player account is not an administrator the game runs as the system (SYSTEM): its Documents, AppData and launcher sign-in are not the player’s. That does not suit games with a launcher and an account (GTA V and Social Club, Steam, EA, Ubisoft, Battle.net).',
   // Power on and several PCs at once (D-82)
   'на {pc} отключено включение по сети (политика ПК: power.wolEnabled)':
     'wake on LAN is off on {pc} (PC policy: power.wolEnabled)',
@@ -3638,4 +3755,70 @@ export const EN: Record<string, string> = {
   'Удаляем…': 'Deleting…',
   'Скидочный промокод не применяется — нужен бонусный':
     'A discount promo code cannot be redeemed — a bonus code is needed',
+  'Похоже на дубликаты': 'Possible duplicates',
+  'Один компьютер зарегистрировался дважды: у записей общая сетевая карта. «Объединить» оставляет номер, имя и место исходного ПК и переносит на него агент; «Удалить» убирает лишнюю запись. История сеансов сохраняется.':
+    'One computer registered twice: the records share a network card. “Merge” keeps the original PC’s number, name and place and moves the agent onto it; “Delete” removes the extra record. Session history is kept.',
+  '{dup} — похоже, тот же компьютер, что {kept}': '{dup} looks like the same computer as {kept}',
+  'Объединить {dup} с {kept}?': 'Merge {dup} into {kept}?',
+  Объединить: 'Merge',
+  'Объединить с {kept}': 'Merge into {kept}',
+  'Удалить {name}': 'Delete {name}',
+  '{dup} объединён с {kept}: агент перейдёт на {kept} при следующем подключении.':
+    '{dup} merged into {kept}: the agent moves to {kept} when it next connects.',
+  '{name} удалён.': '{name} deleted.',
+  // D-116: the shift's full report.
+  '= выручка за время': '= time revenue',
+  '= ожидалось': '= expected',
+  '{h} ч {m} мин': '{h} h {m} min',
+  '{n} на {sum} · бонусов {bonus}': '{n} for {sum} · bonus {bonus}',
+  'Аннулирование бара': 'Bar void',
+  'Без денег: в кассу и выручку не входят': 'No money: not in the drawer or the revenue',
+  'Внесения и изъятия': 'Cash in and out',
+  'Возврат за время': 'Time refund',
+  'Возвратов не было': 'No refunds',
+  'Возвраты и отмены': 'Refunds and cancellations',
+  'Время сеанса': 'Session time',
+  'Все операции': 'All operations',
+  Всего: 'Total',
+  'Деньги за время': 'Time money',
+  'Деньги по способам оплаты': 'Money by payment method',
+  Длительность: 'Duration',
+  'Завершено с кассы': 'Ended at the desk',
+  Как: 'How',
+  Откуда: 'From',
+  'Отменённые пополнения ({n} на {sum}) уже вычтены из сумм':
+    'Cancelled top-ups ({n} for {sum}) are already taken out of the sums',
+  Отметка: 'Mark',
+  'Отчёт смены № {n}': 'Shift report No. {n}',
+  'Отчёт смены': 'Shift report',
+  Отчёт: 'Report',
+  Пакетов: 'Packages',
+  Пересадок: 'Moves',
+  'Пока шла смена, владелец сам провёл операций: {n} (пополнения {topUps}, бар {shop}, выдачи {payouts} сум). Они не входят в эту смену и её кассу.':
+    'While the shift ran, the owner made {n} operations of their own (top-ups {topUps}, bar {shop}, payouts {payouts} sum). They are not in this shift or its drawer.',
+  'Пополнений не было': 'No top-ups',
+  Посадки: 'Seats',
+  Посадок: 'Seats opened',
+  'Продаж не было': 'No sales',
+  'Проданные товары': 'Goods sold',
+  Продлений: 'Extensions',
+  'Списания долгов': 'Debt write-offs',
+  'Списано за время': 'Charged for time',
+  Способ: 'Method',
+  'без расхождения': 'no difference',
+  'бонус {sum}': 'bonus {sum}',
+  'бонус снят {sum}': 'bonus taken back {sum}',
+  'за сеанс': 'for a session',
+  идёт: 'running',
+  'из них бонусами': 'of it by bonus',
+  'из них гостей / клиентов': 'of them guests / members',
+  излишек: 'surplus',
+  исправление: 'correction',
+  'на баланс': 'to the balance',
+  недостача: 'shortage',
+  'оплата долга': 'debt payment',
+  'продаж {n} на {sum}': '{n} sales for {sum}',
+  'через API': 'via API',
+  '− возвращено за неиспользованное': '− refunded for unused time',
+  '− изъятия, инкассация': '− cash out, collection',
 };

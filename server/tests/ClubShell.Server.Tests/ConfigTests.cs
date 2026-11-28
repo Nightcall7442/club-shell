@@ -33,6 +33,8 @@ public sealed class ConfigTests(ServerFixture server) : IClassFixture<ServerFixt
         Assert.True(features.GetProperty("callAdmin").GetBoolean());
         Assert.False(config.GetProperty("games").GetProperty("accountPool").GetProperty("enabled").GetBoolean());
         Assert.False(config.GetProperty("games").GetProperty("cloudSave").GetProperty("enabled").GetBoolean());
+        // D-112: browsers always private unless the owner turns it off.
+        Assert.True(config.GetProperty("games").GetProperty("browser").GetProperty("incognito").GetBoolean());
         Assert.False(config.GetProperty("updates").GetProperty("enabled").GetBoolean());
         Assert.True(config.GetProperty("anticheat").GetProperty("reportViolations").GetBoolean());
         Assert.Equal(60, config.GetProperty("session").GetProperty("graceSec").GetInt32());
@@ -151,5 +153,40 @@ public sealed class CallAdminConfigTests(ServerFixture server) : IClassFixture<S
     {
         using var response = await agent.SendAsync(HttpMethod.Get, agent.Path("config"));
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("shell").GetProperty("features").GetProperty("callAdmin").GetBoolean();
+    }
+}
+
+/// <summary>
+/// D-112: «Браузер всегда в режиме инкогнито» (<c>limits.browserIncognito</c>): on by default in the console and in the
+/// served config, off once the owner saves it off — a new config version reaches the PCs.
+/// </summary>
+public sealed class BrowserIncognitoConfigTests(ServerFixture server) : IClassFixture<ServerFixture>
+{
+    [Fact]
+    public async Task Served_browser_incognito_follows_the_owner_switch()
+    {
+        var owner = await Staff.LoginAsync(server, Staff.OwnerPin);
+        var agent = await TestAgent.CreateAsync(server);
+        var club = await Staff.ExpectAsync(server, 200, HttpMethod.Get, "/club", owner);
+        Assert.True(club.GetProperty("limits").GetProperty("browserIncognito").GetBoolean());
+        Assert.True(await IncognitoAsync(agent));
+
+        var version = await Players.ScalarAsync<int>(server, "SELECT config_version FROM clubs");
+        var limits = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(club.GetProperty("limits").GetRawText())!;
+        object Limits(bool on) => new { limits = new Dictionary<string, object>(limits.Select(p => KeyValuePair.Create(p.Key, (object)p.Value))) { ["browserIncognito"] = on } };
+        await Staff.ExpectAsync(server, 200, HttpMethod.Patch, "/club", owner, Limits(false));
+        Assert.False(await IncognitoAsync(agent));
+        Assert.Equal(version + 1, await Players.ScalarAsync<int>(server, "SELECT config_version FROM clubs"));
+        Assert.False((await Staff.ExpectAsync(server, 200, HttpMethod.Get, "/club", owner)).GetProperty("limits").GetProperty("browserIncognito").GetBoolean());
+
+        await Staff.ExpectAsync(server, 400, HttpMethod.Patch, "/club", owner, new { limits = new { browserIncognito = "yes" } });
+        await Staff.ExpectAsync(server, 200, HttpMethod.Patch, "/club", owner, Limits(true));
+        Assert.True(await IncognitoAsync(agent));
+    }
+
+    private static async Task<bool> IncognitoAsync(TestAgent agent)
+    {
+        using var response = await agent.SendAsync(HttpMethod.Get, agent.Path("config"));
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("games").GetProperty("browser").GetProperty("incognito").GetBoolean();
     }
 }

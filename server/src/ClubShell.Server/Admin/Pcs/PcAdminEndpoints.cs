@@ -39,6 +39,7 @@ public static class PcAdminEndpoints
         api.MapPost("", AddAsync).WithMetadata(new AuthRequirement(AuthMode.Staff, OwnerOnly: true));
         api.MapPatch("/{pcId:guid}", UpdateAsync).WithMetadata(new AuthRequirement(AuthMode.Staff, OwnerOnly: true));
         api.MapDelete("/{pcId:guid}", DeleteAsync).WithMetadata(new AuthRequirement(AuthMode.Staff, OwnerOnly: true));
+        api.MapPost("/{pcId:guid}/merge", MergeAsync).WithMetadata(new AuthRequirement(AuthMode.Staff, OwnerOnly: true));
     }
 
     private static async Task<IResult> ListAsync(
@@ -65,7 +66,8 @@ public static class PcAdminEndpoints
                 wire.Id, wire.Name, wire.Zone, wire.Number, wire.Hwid, wire.IpAddress, wire.Status, wire.CurrentSessionId, wire.AgentVersion,
                 wire.ShellVersion, wire.LastHeartbeatAt, m.X, m.Y, m.DeviceKind,
                 m.Hardware is null ? null : JsonElement.Parse(m.Hardware), m.Metrics is null ? null : JsonElement.Parse(m.Metrics),
-                m.GamesVolume is null ? null : JsonElement.Parse(m.GamesVolume), pc.Stateless, KioskAlert(m.KioskUser), m.Rotation);
+                m.GamesVolume is null ? null : JsonElement.Parse(m.GamesVolume), pc.Stateless, KioskAlert(m.KioskUser), m.Rotation,
+                pc.Approved, pc.DuplicateOf, pc.MacAddress);
         }).ToList();
         return AdminJson.Ok(new AdminHallPcList(items, await CounterEndpoints.ZonesAsync(c, staff.ClubId), await HallLayout.PlanAsync(c, staff.ClubId)));
     }
@@ -196,7 +198,72 @@ public static class PcAdminEndpoints
         return AdminJson.Ok(AdminJson.OkBody);
     }
 
-    /// <summary>A seat number another approved PC holds is <c>400 number taken</c> (<c>pcs_number</c>).</summary>
+    /// <summary>
+    /// Beyond the contract (D-110): <c>POST /admin/pcs/{pcId}/merge {intoPcId}</c> — the PC <c>pcId</c> is a duplicate of
+    /// <c>intoPcId</c> (the same machine registered twice): the kept PC takes the duplicate's machine — HWID, machine id,
+    /// MACs, inventory, versions — keeps its own seat, name, zone, place on the map, approval and history, and its agent
+    /// gets new credentials at its next registration (the secret is cleared, as at an approval: the duplicate's agent never
+    /// held it). The duplicate is retired (soft-deleted, its history stays), every token of both is revoked and both
+    /// sockets close. A duplicate without a HWID (a seat the owner added) gives nothing but goes. <c>400 intoPcId
+    /// required|same</c>, <c>404 pc</c> for either, <c>409 pcBusy</c> while either has an open session. Journal <c>pcMerge</c>.
+    /// </summary>
+    private static async Task<IResult> MergeAsync(
+        HttpContext context, Guid pcId, [FromBody] JsonElement body, NpgsqlDataSource db, PcRepository pcs, AgentSocketHub hub, AgentOptions agents,
+        TimeProvider clock)
+    {
+        var staff = context.Features.GetRequiredFeature<StaffContext>();
+        var r = Api.Read<AdminPcMerge>(body, "intoPcId");
+        if (r.IntoPcId == pcId)
+        {
+            throw ApiException.Validation("intoPcId", "same");
+        }
+
+        var duplicate = await CounterEndpoints.LivePcAsync(pcs, staff, pcId);
+        var kept = await CounterEndpoints.LivePcAsync(pcs, staff, r.IntoPcId!.Value);
+        var now = clock.GetUtcNow();
+        await using (var c = await db.OpenConnectionAsync())
+        await using (var tx = await c.BeginTransactionAsync())
+        {
+            // As at a delete: FOR UPDATE orders the merge with a session being opened on either PC.
+            await c.ExecuteAsync("SELECT 1 FROM pcs WHERE id = ANY(@ids) ORDER BY id FOR UPDATE", new { ids = new[] { duplicate.Id, kept.Id } }, tx);
+            if (await c.ExecuteScalarAsync<bool>(
+                    "SELECT EXISTS (SELECT 1 FROM sessions WHERE pc_id = ANY(@ids) AND state <> 'ended')", new { ids = new[] { duplicate.Id, kept.Id } }, tx))
+            {
+                throw SessionService.Conflict("pcBusy");
+            }
+
+            await c.ExecuteAsync(
+                """
+                UPDATE pcs SET deleted_at = @now, hwid = NULL, duplicate_of = NULL, credentials_version = credentials_version + 1, updated_at = @now
+                WHERE id = @duplicate;
+                UPDATE pcs k SET hwid = d.hwid, machine_guid = coalesce(d.machine_guid, k.machine_guid), mac_address = coalesce(d.mac_address, k.mac_address),
+                                 mac_addresses = ARRAY(SELECT DISTINCT m FROM unnest(d.mac_addresses || k.mac_addresses) AS m LIMIT 16),
+                                 machine_name = d.machine_name, ip_address = d.ip_address, hardware = coalesce(d.hardware, k.hardware),
+                                 agent_version = d.agent_version, shell_version = d.shell_version,
+                                 signing_secret = NULL, credentials_version = k.credentials_version + 1, reenroll_until = NULL,
+                                 duplicate_of = NULL, updated_at = @now
+                FROM (SELECT @hwid::text AS hwid, machine_guid, mac_address, mac_addresses, machine_name, ip_address, hardware, agent_version, shell_version
+                      FROM pcs WHERE id = @duplicate) d
+                WHERE k.id = @kept AND d.hwid IS NOT NULL;
+                UPDATE pcs SET duplicate_of = @kept WHERE duplicate_of = @duplicate AND deleted_at IS NULL;
+                DELETE FROM agent_refresh_tokens WHERE pc_id = ANY(@ids);
+                """,
+                new { duplicate = duplicate.Id, kept = kept.Id, hwid = duplicate.Hwid, ids = new[] { duplicate.Id, kept.Id }, now },
+                tx);
+            await Audit.WriteAsync(c, tx, staff, now, "pcMerge", pcId: kept.Id, detail: $"{duplicate.Name} → {kept.Name}", meta: new { merged = duplicate.Id });
+            await tx.CommitAsync();
+        }
+
+        await hub.RevokeAsync(duplicate.Id);
+        await hub.RevokeAsync(kept.Id);
+        var updated = (await pcs.FindAsync(kept.Id))!;
+        return AdminJson.Ok(new AdminPcResponse(updated.ToPc(updated.Status(hub.IsConnected(kept.Id), clock.GetUtcNow(), TimeSpan.FromSeconds(agents.OfflineAfterSec)), withHwid: false)));
+    }
+
+    /// <summary>
+    /// A seat number another live PC holds (a pending one too, M0032) is <c>400 number taken</c> (<c>pcs_number</c>), a name
+    /// another live PC carries in any case <c>400 name taken</c> (<c>pcs_name</c>, D-110): the contract declares no 409 there.
+    /// </summary>
     private static async Task SeatAsync(NpgsqlConnection c, NpgsqlTransaction tx, Func<Task<int>> write)
     {
         await c.ExecuteAsync("SAVEPOINT seat", transaction: tx);
@@ -204,10 +271,10 @@ public static class PcAdminEndpoints
         {
             await write();
         }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation && ex.ConstraintName == "pcs_number")
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation && ex.ConstraintName is "pcs_number" or "pcs_name")
         {
             await c.ExecuteAsync("ROLLBACK TO SAVEPOINT seat", transaction: tx);
-            throw ApiException.Validation("number", "taken");
+            throw ApiException.Validation(ex.ConstraintName == "pcs_name" ? "name" : "number", "taken");
         }
     }
 

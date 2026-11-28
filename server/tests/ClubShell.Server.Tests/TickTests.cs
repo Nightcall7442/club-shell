@@ -173,7 +173,7 @@ public sealed class TickTests(LongClockServerFixture server) : LedgerCheckedTest
         var now = Server.Clock.GetUtcNow();
         await Players.ExecuteAsync(Server,
             """
-            INSERT INTO pcs (id, club_id, number, name, last_heartbeat_at) SELECT md5(@salt || 'pc' || i)::uuid, id, i, 'dark ' || i, @dark FROM clubs, generate_series(1, 100) i;
+            INSERT INTO pcs (id, club_id, number, name, last_heartbeat_at) SELECT md5(@salt || 'pc' || i)::uuid, id, 9000 + i, 'dark ' || left(@salt, 8) || ' ' || i, @dark FROM clubs, generate_series(1, 100) i;
             INSERT INTO users (id, network_id, username, display_name, created_at) SELECT md5(@salt || 'u' || i)::uuid, network_id, 'dark-' || left(@salt, 8) || '-' || i, 'dark', @now FROM clubs, generate_series(1, 100) i;
             INSERT INTO wallets (user_id, network_id, updated_at) SELECT md5(@salt || 'u' || i)::uuid, network_id, @now FROM clubs, generate_series(1, 100) i;
             INSERT INTO sessions (id, club_id, pc_id, user_id, tariff_id, state, is_prepaid, origin, started_at, purchased_sec, running_since, ends_at,

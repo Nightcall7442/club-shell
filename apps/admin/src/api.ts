@@ -995,6 +995,94 @@ export interface OperationsPage {
   today: Today;
 }
 
+/** A client of the shift report (D-116), with the login the desk searches by. */
+export interface ReportClient {
+  id: string;
+  displayName: string;
+  username: string;
+  role: string;
+}
+
+/** A desk top-up of the shift (D-116): `bonus` — credited to the bonus account with it (D-106). */
+export interface ReportTopUp {
+  id: string;
+  at: string;
+  transactionId: string | null;
+  client: ReportClient | null;
+  amount: number;
+  method: string;
+  bonus: number;
+  staffName: string;
+  /** `session` — paid with a seat; `correction` — the right amount of a corrected top-up (D-91); `api` — the club API key. */
+  purpose: 'topUp' | 'session' | 'debt' | 'correction' | 'api';
+  cancelled: boolean;
+  correctionOf: string | null;
+}
+
+/** Money given back in the shift (D-116); `id` is the row of `operations`. */
+export interface ReportRefund {
+  id: string;
+  at: string;
+  kind: 'session' | 'topUpCancel' | 'shopVoid' | 'payout';
+  client: ReportClient | null;
+  pc: string | null;
+  amount: number;
+  /** How: `balance` (back to the client's balance), or the payment method. */
+  method: string;
+  reasonCode: string | null;
+  note: string | null;
+  staffName: string;
+  bonus: number | null;
+  correctedTo: number | null;
+}
+
+/** The full report of a shift (beyond the contract, D-116: `GET /admin/shift/{id}/report`). */
+export interface ShiftFullReport {
+  shift: Shift;
+  open: boolean;
+  /** The Z saved at the close, or the live X of an open shift. */
+  totals: ShiftTotals;
+  expectedCash: number;
+  /** Counted − expected; null while open. */
+  difference: number | null;
+  at: string;
+  topUps: ReportTopUp[];
+  refunds: ReportRefund[];
+  sessions: {
+    opened: number;
+    extended: number;
+    ended: number;
+    moved: number;
+    postpaid: number;
+    packages: number;
+    guests: number;
+    members: number;
+    charged: number;
+    refunded: number;
+    net: number;
+    bonusSpent: number;
+  };
+  bar: {
+    sales: number;
+    voids: number;
+    sold: number;
+    voided: number;
+    items: { title: string; qty: number; total: number }[];
+  };
+  writeOffs: {
+    id: string;
+    at: string;
+    client: ReportClient | null;
+    amount: number;
+    reason: string | null;
+    staffName: string;
+  }[];
+  /** The owner's own operations while the shift ran (D-101; owner only, else null). */
+  ownerOps: { count: number; topUps: number; shop: number; payouts: number } | null;
+  /** The feed of the whole shift, oldest first. */
+  operations: Operation[];
+}
+
 export interface Zone {
   name: string;
   color: string;
@@ -1199,6 +1287,8 @@ export interface ClubSettings {
     minorCurfewEnabled?: boolean;
     /** D-108: the end of the forbidden hours, `HH:mm` (absent — 06:00). */
     minorCurfewEnd?: string;
+    /** D-112: the PCs' browsers (Chrome, Edge, Yandex) always private; absent — on. */
+    browserIncognito?: boolean;
   };
   /** D-107: the birthday gift («День рождения» of «Автоматизация»); absent from an older server. */
   birthdayGift?: BirthdayGift;
@@ -1509,6 +1599,15 @@ export interface HallPc {
   stateless?: boolean;
   /** As on {@link Seat}: the sign-in screen, or a profile that could not be deleted (SHELL_CHANGES 76–77). */
   kioskAlert?: KioskAlert | null;
+  /** D-110: false while the PC waits for the owner's approval (shown as maintenance); absent from an older server. */
+  approved?: boolean;
+  /**
+   * D-110: the PC this one probably duplicates — the same machine registered twice (it shares a network card with it but
+   * could not prove to be it): merge it into that PC or delete it. Null or absent — no hint.
+   */
+  duplicateOf?: string | null;
+  /** D-110: the MAC its Agent reported; null — none yet. */
+  macAddress?: string | null;
 }
 
 export interface AdminGame {
@@ -1546,6 +1645,28 @@ export interface AdminGame {
   gameProcessNames?: string[];
   /** The newest launch refused for want of administrator rights since the card was saved: on which PC and when. */
   elevationFailure?: { pc: string; at: string } | null;
+  /**
+   * D-117: the newest exit since the card was saved came within two minutes of the start (it "starts, then shows an
+   * error and quits"): on which PC, when, after how many seconds, the exit code (null — unknown).
+   */
+  earlyExit?: { pc: string; at: string; playedSec: number; exitCode: number | null } | null;
+  /** D-114: `settingsPaths` are the preset of the game (the owner never set their own); absent from an older server. */
+  settingsPathsPreset?: boolean;
+}
+
+/**
+ * A preset of `settingsPaths` (D-114, `GET /admin/games/settings-presets`): `verified` — the place is well known; otherwise
+ * to check on a club PC. `cloud` — the game also keeps settings on the player's launcher account. A preset with a
+ * launcher app id applies by itself to a game the owner never set paths for.
+ */
+export interface SettingsPreset {
+  key: string;
+  title: string;
+  launcher: string;
+  launcherAppId: string | null;
+  paths: string[];
+  verified: boolean;
+  cloud: boolean;
 }
 
 /** One registry value of a game: `key` under `HKCU\Software`, a `dword` (0..4294967295) or a `string`. */
@@ -1688,6 +1809,9 @@ export const clubApi = {
     const qs = params.toString();
     return call(`/admin/shift/operations${qs ? `?${qs}` : ''}`);
   },
+  /** The shift's full report (D-116): the feed's access rule (a cashier the open and the last closed shift). */
+  shiftReport: (shiftId: string): Promise<ShiftFullReport> =>
+    call(`/admin/shift/${encodeURIComponent(shiftId)}/report`),
 
   settings: (): Promise<ClubSettings> => call('/admin/club'),
   saveSettings: (partial: Partial<ClubSettings>): Promise<unknown> => patch('/admin/club', partial),
@@ -1772,6 +1896,9 @@ export const clubApi = {
     y?: number;
   }): Promise<unknown> => post('/admin/pcs', input),
   deletePc: (id: string): Promise<unknown> => del(`/admin/pcs/${id}`),
+  /** D-110: `duplicate` is the same machine as `into`: `into` keeps its seat and takes the duplicate's Agent; the duplicate goes. */
+  mergePc: (duplicate: string, into: string): Promise<unknown> =>
+    post(`/admin/pcs/${duplicate}/merge`, { intoPcId: into }),
 
   /** The PC policy the club's Agents enforce (beyond the contract, SHELL_CHANGES 27). */
   policy: (): Promise<ClubPolicy> => call('/admin/policy'),
@@ -1810,6 +1937,10 @@ export const clubApi = {
   games: (): Promise<{ items: AdminGame[]; order: string[] }> => call('/admin/games'),
   saveGameSettingsPaths: (id: string, settingsPaths: string[]): Promise<{ settingsPaths: string[] }> =>
     patch(`/admin/games/${id}`, { settingsPaths }),
+  /** Forgets the owner's paths: the game takes its preset again (none when no preset matches). */
+  resetGameSettingsPaths: (id: string): Promise<{ settingsPaths: string[]; settingsPathsPreset?: boolean }> =>
+    patch(`/admin/games/${id}`, { resetToPreset: true }),
+  gameSettingsPresets: (): Promise<{ items: SettingsPreset[] }> => call('/admin/games/settings-presets'),
   addGame: (input: GameInput): Promise<{ game: AdminGame }> => post('/admin/games', input),
   saveGame: (id: string, input: GameInput): Promise<{ game: AdminGame }> => put(`/admin/games/${id}`, input),
   deleteGame: (id: string): Promise<unknown> => del(`/admin/games/${id}`),

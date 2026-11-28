@@ -385,6 +385,30 @@ pub struct PinVerifyRequest {
     pub pin: String,
 }
 
+/// The player's pointer settings kept on their account (D-114), as the Shell's `pc_mouse_set` takes
+/// them: Windows pointer speed 1–20, "enhance pointer precision", double-click time 200–900 ms.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerMouse {
+    /// Pointer speed 1–20 (Windows' default is 10).
+    pub speed: i32,
+    /// Pointer acceleration ("enhance pointer precision").
+    pub enhance_precision: bool,
+    /// Double-click time, 200–900 ms.
+    pub double_click_ms: i32,
+}
+
+impl PlayerMouse {
+    /// Slowest pointer speed.
+    pub const MIN_SPEED: i32 = 1;
+    /// Fastest pointer speed.
+    pub const MAX_SPEED: i32 = 20;
+    /// Shortest double-click time.
+    pub const MIN_DOUBLE_CLICK_MS: i32 = 200;
+    /// Longest double-click time.
+    pub const MAX_DOUBLE_CLICK_MS: i32 = 900;
+}
+
 /// Body of `profile.update` and `PATCH /users/{userId}`; all fields optional.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -607,6 +631,10 @@ pub struct UserPrefs {
     /// Starred games and apps (`game:<id>`, `app:<id>`) in the order starred; `null` reads as none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub favorites: Option<Vec<String>>,
+    /// The pointer settings the player chose in Profile → Settings (D-114); the Shell applies them
+    /// at sign-in on any PC and the club's own come back at sign-out. `null` = not chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mouse: Option<PlayerMouse>,
 }
 
 impl UserPrefs {
@@ -929,6 +957,24 @@ mod tests {
             ..u
         }
         .is_member());
+    }
+
+    #[test]
+    fn user_from_a_newer_agent_keeps_the_birth_date_and_skips_unknown_fields() {
+        // D-111: a 1.0.32 Agent sends `birthDate` and `bonus`; a later one may add more — never a failed sign-in.
+        let json = SAMPLE_USER_JSON.replace(
+            r#""flags":[]"#,
+            r#""flags":[],"bonus":{"amount":100,"currency":"UZS"},"birthDate":"2001-05-17","age":25,"somethingNew":{"a":[1]}"#,
+        );
+        let u: User = serde_json::from_str(&json).unwrap();
+        assert_eq!(u.birth_date.as_deref(), Some("2001-05-17"));
+        assert_eq!(u.bonus.as_ref().map(|b| b.amount), Some(100));
+        let back = serde_json::to_value(&u).unwrap();
+        assert_eq!(back["birthDate"], "2001-05-17");
+        assert!(serde_json::to_value(sample_user())
+            .unwrap()
+            .get("birthDate")
+            .is_none());
     }
 
     #[test]

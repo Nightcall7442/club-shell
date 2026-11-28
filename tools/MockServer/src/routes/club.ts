@@ -27,6 +27,8 @@ import {
   errors,
   findGame,
   findPc,
+  ensureSeatFree,
+  macsOf,
   findSession,
   findTariff,
   findUser,
@@ -99,7 +101,7 @@ import {
 import { broadcast, pushToUser } from '../ws.js';
 import { flagsFor, inContract, record, summaries } from '../control.js';
 import { ageOn, birthDateOf, birthdayGift, birthdayStats, parseBirthdayGift } from '../minors.js';
-import { operationsPage } from '../operations.js';
+import { operationsPage, shiftReport } from '../operations.js';
 import { addClub, network, networkReport } from '../network.js';
 import { MAX_CELL, cellTaken, checkRotation, ensureFree, freeCell, hallPlan, readPlan } from '../hall.js';
 import { DEFAULT_HEALTH, diagnose, health, updateTicket, type TicketStatus } from '../health.js';
@@ -512,6 +514,12 @@ export function clubRoutes(app: FastifyInstance): void {
     },
   );
 
+  /** The shift's full report (beyond the contract, D-116): the feed's access rule. */
+  app.get<{ Params: { shiftId: string } }>('/admin/shift/:shiftId/report', async (req) => {
+    const me = requireStaff(req);
+    return shiftReport(me, req.params.shiftId);
+  });
+
   // ------------------------------------------------------------------------------------------------ settings doc
   /** D-93: the owner's pictures, as the server keeps them — PNG/JPEG/WebP/GIF by their bytes, at most 5 MB. */
   app.post<{ Querystring: { kind?: string } }>('/admin/media', async (req, reply) => {
@@ -562,6 +570,8 @@ export function clubRoutes(app: FastifyInstance): void {
         // D-108: the curfew is on, 22:00–06:00, unless the owner changed it.
         minorCurfewEnabled: c.limits.minorCurfewEnabled ?? true,
         minorCurfewEnd: c.limits.minorCurfewEnd ?? '06:00',
+        // D-112: the PCs' browsers always private unless the owner turned it off.
+        browserIncognito: c.limits.browserIncognito ?? true,
       },
       catalog: c.catalog,
       banners: c.banners,
@@ -610,7 +620,13 @@ export function clubRoutes(app: FastifyInstance): void {
         if (typeof v !== 'number' || !Number.isSafeInteger(v)) throw errors.validation(`limits.${name}`, 'format');
         if (v < 0) throw errors.validation(`limits.${name}`, 'min');
       }
-      for (const name of ['guestPostpaid', 'cashOutOwnerOnly', 'selfSignup', 'minorCurfewEnabled']) {
+      for (const name of [
+        'guestPostpaid',
+        'cashOutOwnerOnly',
+        'selfSignup',
+        'minorCurfewEnabled',
+        'browserIncognito',
+      ]) {
         const v = limits[name];
         if (v !== undefined && v !== null && typeof v !== 'boolean')
           throw errors.validation(`limits.${name}`, 'format');
@@ -636,6 +652,7 @@ export function clubRoutes(app: FastifyInstance): void {
     if ('screensaver' in b) c.screensaver = parseScreensaver(b['screensaver']);
     const selfSignupBefore = c.limits.selfSignup === true;
     const marksBefore = warningMinutesOf(c.limits.warningMinutes).join(',');
+    const incognitoBefore = c.limits.browserIncognito !== false;
     for (const k of keys) {
       if (k in b) (c as unknown as Record<string, unknown>)[k] = b[k];
     }
@@ -643,6 +660,8 @@ export function clubRoutes(app: FastifyInstance): void {
     if ((c.limits.selfSignup === true) !== selfSignupBefore) bumpCatalog();
     // ... and so do the low-time marks (session.warningMinutes, D-109).
     else if (warningMinutesOf(c.limits.warningMinutes).join(',') !== marksBefore) bumpCatalog();
+    // ... and so does the browser switch (games.browser.incognito, D-112).
+    else if ((c.limits.browserIncognito !== false) !== incognitoBefore) bumpCatalog();
     if ('control' in b) {
       // Thresholds must stay usable numbers whatever the client sent.
       const n = (v: unknown, fallback: number, min: number, max: number): number =>
@@ -1014,6 +1033,10 @@ export function clubRoutes(app: FastifyInstance): void {
         metrics: p.metrics.at(-1) ?? null,
         gamesVolume: gamesVolumeOf(p),
         stateless: p.stateless ?? false,
+        // D-110, beyond the contract: a pending PC, the PC it probably duplicates, the MAC its Agent reported.
+        approved: p.approved ?? true,
+        duplicateOf: p.duplicateOf ?? null,
+        macAddress: p.macAddress,
       })),
       zones: c.zones,
       plan: hallPlan(),
@@ -1084,6 +1107,11 @@ export function clubRoutes(app: FastifyInstance): void {
     const pc = findPc(req.params.pcId);
     if (!pc) throw errors.notFound('pc');
     const b = body(req);
+    ensureSeatFree(
+      typeof b['number'] === 'number' ? int(b, 'number', 1, 9999) : null,
+      typeof b['name'] === 'string' ? str(b, 'name', 32) : null,
+      pc.id,
+    );
     if (typeof b['zone'] === 'string') pc.zone = str(b, 'zone', 32);
     if (typeof b['name'] === 'string') pc.name = str(b, 'name', 32);
     if (typeof b['number'] === 'number') pc.number = int(b, 'number', 1, 9999);
@@ -1099,7 +1127,9 @@ export function clubRoutes(app: FastifyInstance): void {
     if (typeof b['device'] === 'string') club().devices[pc.id] = str(b, 'device', 16) as DeviceKind;
     if (typeof b['stateless'] === 'boolean') pc.stateless = b['stateless'];
     if (typeof b['maintenance'] === 'boolean') {
-      // Back from maintenance the status is derived again: a registered PC not heard from yet is offline.
+      // Back from maintenance the status is derived again: a registered PC not heard from yet is offline. maintenance:false
+      // is also the owner's approval of a pending PC (D-7).
+      if (!b['maintenance']) pc.approved = true;
       pc.status = b['maintenance'] ? 'maintenance' : 'free';
       if (!b['maintenance']) settleStatus(pc);
     }
@@ -1149,12 +1179,14 @@ export function clubRoutes(app: FastifyInstance): void {
     const ox = optInt(b, 'x', 0, 200);
     const oy = optInt(b, 'y', 0, 200);
     const cell = ox !== null && oy !== null ? { x: ox, y: oy } : freeCell();
+    const name =
+      optStr(b, 'name', 32) ?? `${device === 'pc' ? 'PC' : device.toUpperCase()}-${String(number).padStart(2, '0')}`;
+    ensureSeatFree(number, name);
     ensureFree(cell.x, cell.y);
     const rec: PcRecord = {
       ...(db.pcs[0] as PcRecord),
       id: uuid(),
-      name:
-        optStr(b, 'name', 32) ?? `${device === 'pc' ? 'PC' : device.toUpperCase()}-${String(number).padStart(2, '0')}`,
+      name,
       zone: str(b, 'zone', 32),
       number,
       x: cell.x,
@@ -1170,6 +1202,10 @@ export function clubRoutes(app: FastifyInstance): void {
       hardware: null,
       metrics: [],
       lastHeartbeatAt: now(),
+      approved: true,
+      machineGuid: null,
+      macAddresses: [],
+      duplicateOf: null,
     };
     db.pcs.push(rec);
     club().devices[rec.id] = device;
@@ -1183,8 +1219,46 @@ export function clubRoutes(app: FastifyInstance): void {
     if (!pc) throw errors.notFound('pc');
     if (pc.status === 'busy') throw errors.conflict('pcBusy');
     db.pcs = db.pcs.filter((p) => p.id !== pc.id);
+    for (const p of db.pcs) if (p.duplicateOf === pc.id) p.duplicateOf = null;
     markDirty();
     return { ok: true };
+  });
+
+  /**
+   * D-110, beyond the contract, as the server: the PC `pcId` duplicates `intoPcId` (one machine registered twice). The kept
+   * PC takes the duplicate's machine — HWID, machine identity, inventory, versions — and keeps its seat, name, zone, place
+   * and approval; its tokens are revoked, its secret cleared (the duplicate's Agent gets credentials at its next
+   * registration). The duplicate goes. `400 intoPcId required|same`, `404 pc`, `409 pcBusy` while either has a session.
+   */
+  app.post<{ Params: { pcId: string } }>('/admin/pcs/:pcId/merge', async (req) => {
+    requireStaff(req, 'owner');
+    const into = str(body(req), 'intoPcId', 64);
+    if (into === req.params.pcId) throw errors.validation('intoPcId', 'same');
+    const duplicate = findPc(req.params.pcId);
+    const kept = findPc(into);
+    if (!duplicate || !kept) throw errors.notFound('pc');
+    if (duplicate.currentSessionId || kept.currentSessionId) throw errors.conflict('pcBusy');
+    if (duplicate.hwid !== null) {
+      kept.hwid = duplicate.hwid;
+      kept.machineGuid = duplicate.machineGuid ?? kept.machineGuid ?? null;
+      kept.macAddress = duplicate.macAddress ?? kept.macAddress;
+      kept.macAddresses = [...new Set([...macsOf(duplicate), ...macsOf(kept)])].slice(0, 16);
+      kept.machineName = duplicate.machineName;
+      kept.ipAddress = duplicate.ipAddress;
+      kept.hardware = duplicate.hardware ?? kept.hardware;
+      kept.agentVersion = duplicate.agentVersion;
+      kept.shellVersion = duplicate.shellVersion;
+      kept.signingSecret = null;
+      kept.registered = true;
+    }
+    kept.duplicateOf = null;
+    for (const [token, rec] of Object.entries(db.refreshTokens)) {
+      if (rec.pcId === kept.id || rec.pcId === duplicate.id) delete db.refreshTokens[token];
+    }
+    db.pcs = db.pcs.filter((p) => p.id !== duplicate.id);
+    for (const p of db.pcs) if (p.duplicateOf === duplicate.id) p.duplicateOf = kept.id;
+    markDirty();
+    return { pc: publicPc(kept) };
   });
 
   // ------------------------------------------------------------------------------------------------ shop & stock
@@ -1305,6 +1379,12 @@ export function clubRoutes(app: FastifyInstance): void {
     };
   });
 
+  /** D-114: the server's presets of `settingsPaths` (SettingsPresets.cs); the mock offers none. */
+  app.get('/admin/games/settings-presets', async (req) => {
+    requireStaff(req);
+    return { items: [] };
+  });
+
   /** Zones the game is offered in (SHELL_CHANGES 43); empty = every zone. */
   app.put<{ Params: { id: string } }>('/admin/games/:id/zones', async (req) => {
     requireStaff(req, 'owner');
@@ -1327,6 +1407,12 @@ export function clubRoutes(app: FastifyInstance): void {
     requireStaff(req, 'owner');
     const game = findGame(req.params.id);
     if (!game) throw errors.notFound('game');
+    // D-114: back to "never set" (the real server then applies its preset; the mock keeps none).
+    if (body(req)['resetToPreset'] === true) {
+      game.settingsPaths = null;
+      bumpCatalog();
+      return { settingsPaths: [], settingsPathsPreset: false };
+    }
     const raw = body(req)['settingsPaths'];
     if (!Array.isArray(raw)) throw errors.validation('settingsPaths', 'array');
     const paths = raw

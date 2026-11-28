@@ -668,7 +668,7 @@ export function SheetClose({ onClose, className }: { onClose: () => void; classN
  * `onClose` is given; the backdrop does not, so a stray click never drops a typed amount. Focus goes to the first
  * `autoFocus` field inside, else to the panel, so Esc works at once.
  *
- * `size`: `md` 496 (default) or `wide` 640 (`wide` is the old boolean for the same). `caption` is a mono line over the
+ * `size`: `md` 496 (default), `wide` 640 (`wide` is the old boolean for the same) or `xl` 960 (a report to read). `caption` is a mono line over the
  * title; `hero` replaces the whole header (art, eyebrow, title — the × stays on top of it); `footer` is a row under a
  * hairline (shift status, «Esc отмена»).
  */
@@ -687,7 +687,7 @@ export function Sheet({
   onClose?: () => void;
   children: ReactNode;
   wide?: boolean;
-  size?: 'md' | 'wide';
+  size?: 'md' | 'wide' | 'xl';
   caption?: ReactNode;
   hero?: ReactNode;
   footer?: ReactNode;
@@ -712,7 +712,7 @@ export function Sheet({
       if (openSheets === 0) root.removeAttribute('inert');
     };
   }, []);
-  const isWide = size ? size === 'wide' : Boolean(wide);
+  const width = size ?? (wide ? 'wide' : 'md');
   return createPortal(
     <div className="thin-scrollbar fixed inset-0 z-50 overflow-y-auto">
       <div aria-hidden="true" className="scrim anim-fade" />
@@ -735,7 +735,7 @@ export function Sheet({
           className={clsx(
             'sheet anim-rise relative flex w-full flex-col overflow-hidden outline-none',
             'max-md:max-w-none max-md:rounded-b-none max-md:border-x-0 max-md:border-b-0 max-md:pb-[env(safe-area-inset-bottom)]',
-            isWide ? 'max-w-[640px]' : 'max-w-[496px]',
+            width === 'xl' ? 'max-w-[960px]' : width === 'wide' ? 'max-w-[640px]' : 'max-w-[496px]',
           )}
         >
           {hero ? (

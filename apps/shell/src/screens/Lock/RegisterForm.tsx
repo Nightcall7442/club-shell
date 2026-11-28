@@ -2,8 +2,8 @@
  * «Создать аккаунт» on the lock screen (D-92), only where the owner allows it (`shell.club.selfSignup`): the player's
  * name, the gender (D-104: required, two big toggles, none picked at first), the date of birth (D-107: required, day,
  * month and year pickers), a login or a phone number to sign in with
- * later, the password twice, and the club rules accepted when the club has any. On success the player is signed in, exactly as after a password login (the lock screen goes on to the
- * tariff picker). Every refusal of the server gets its own line on the field it is about.
+ * later, the password twice, and the club rules accepted when the club has any. On success the player is signed in, exactly as after a password login (the lock screen goes on to
+ * pay as you go, D-115). Every refusal of the server gets its own line on the field it is about.
  */
 import { useMemo, useState, type FormEvent } from 'react';
 import clsx from 'clsx';

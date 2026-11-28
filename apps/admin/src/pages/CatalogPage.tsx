@@ -15,6 +15,7 @@ import {
   type ClubSettings,
   type GameInput,
   type GameRegistryValue,
+  type SettingsPreset,
 } from '@/api';
 import { describe } from '@/errors';
 import { dateLocale, t } from '@/i18n';
@@ -34,6 +35,13 @@ const LAUNCHER: Record<string, string> = {
   ubisoft: 'Ubisoft',
   standalone: 'Отдельно',
 };
+
+/** An exit code as the agent's log writes it: small ones as is, an NTSTATUS in hex (`0xC0000135`); null for none or 0. */
+function exitCodeText(code: number | null | undefined): string | null {
+  if (code == null || code === 0 || code === -1) return null;
+  if (code > 0 && code < 0x10000) return String(code);
+  return `0x${(code >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+}
 
 /** Launchers the owner can pick for a game, in the order of the form. */
 const LAUNCHERS: { key: string; label: string }[] = [
@@ -682,6 +690,26 @@ function GameEditor({
               <Field label={t('Параметры запуска')} hint={t('Необязательно, например -console -novid')}>
                 <Input className="font-mono" value={form.args} onChange={(e) => set({ args: e.target.value })} />
               </Field>
+              {game?.earlyExit && (
+                <Note
+                  note={{
+                    text:
+                      t('На {pc} игра закрылась через {sec} с после запуска ({time}).', {
+                        pc: game.earlyExit.pc,
+                        sec: game.earlyExit.playedSec,
+                        time: new Date(game.earlyExit.at).toLocaleString(dateLocale()),
+                      }) +
+                      (exitCodeText(game.earlyExit.exitCode)
+                        ? ' ' + t('Код выхода {code}.', { code: exitCodeText(game.earlyExit.exitCode) ?? '' })
+                        : '') +
+                      ' ' +
+                      t(
+                        'Если игра показала ошибку — попросите у игрока фото и журнал агента этого ПК (C:\\ProgramData\\ClubShell\\logs\\agent-ГГГГММДД.json). Если игра на самом деле работала, а закрылся её лаунчер — впишите процессы игры ниже.',
+                      ),
+                    tone: 'warn',
+                  }}
+                />
+              )}
               {game?.elevationFailure && !form.runAsInvoker && !form.runAsAdmin && (
                 <Note
                   note={{
@@ -719,6 +747,13 @@ function GameEditor({
                     'Если без прав администратора игра открывается, но не работает (ICCup не ставит античит, не пишет в папку игры). Только эта игра и то, что она запускает, получают права; .exe не должен лежать в папке пользователя.',
                   )}
                 </p>
+                {form.runAsAdmin && (
+                  <p className="text-[12px] text-warning">
+                    {t(
+                      'На ПК, где учётная запись игрока — не администратор, игра работает от имени системы (SYSTEM): её «Документы», AppData и вход в лаунчер — не игрока. Играм с лаунчером и аккаунтом (GTA V и Social Club, Steam, EA, Ubisoft, Battle.net) это не подходит.',
+                    )}
+                  </p>
+                )}
               </div>
               <Field
                 label={t('Процессы игры')}
@@ -900,6 +935,15 @@ export default function CatalogPage(): JSX.Element {
   const [findBusy, setFindBusy] = useState(false);
   const s = useClubSettings();
 
+  /** D-114: where popular games keep a player's settings; an older server has none. */
+  const [presets, setPresets] = useState<SettingsPreset[]>([]);
+  useEffect(() => {
+    clubApi.gameSettingsPresets().then(
+      (r) => setPresets(r.items),
+      () => setPresets([]),
+    );
+  }, []);
+
   const savePaths = async (): Promise<void> => {
     if (!editing) return;
     setSavingPaths(true);
@@ -909,7 +953,31 @@ export default function CatalogPage(): JSX.Element {
         .map((l) => l.trim())
         .filter(Boolean);
       const r = await clubApi.saveGameSettingsPaths(editing.id, paths);
-      setGames((list) => list.map((g) => (g.id === editing.id ? { ...g, settingsPaths: r.settingsPaths } : g)));
+      setGames((list) =>
+        list.map((g) =>
+          g.id === editing.id ? { ...g, settingsPaths: r.settingsPaths, settingsPathsPreset: false } : g,
+        ),
+      );
+      setEditing(null);
+    } catch (e) {
+      setError(describe(e));
+    } finally {
+      setSavingPaths(false);
+    }
+  };
+
+  const resetPaths = async (): Promise<void> => {
+    if (!editing) return;
+    setSavingPaths(true);
+    try {
+      const r = await clubApi.resetGameSettingsPaths(editing.id);
+      setGames((list) =>
+        list.map((g) =>
+          g.id === editing.id
+            ? { ...g, settingsPaths: r.settingsPaths, settingsPathsPreset: r.settingsPathsPreset === true }
+            : g,
+        ),
+      );
       setEditing(null);
     } catch (e) {
       setError(describe(e));
@@ -956,6 +1024,16 @@ export default function CatalogPage(): JSX.Element {
   const catalog: ClubSettings['catalog'] = s.draft?.catalog ?? { order: [], hidden: [], featured: [] };
   const order = useMemo(() => fullOrder(catalog.order, games), [catalog.order, games]);
   const byId = useMemo(() => new Map(games.map((g) => [g.id, g])), [games]);
+  const editingGame = editing ? byId.get(editing.id) : undefined;
+  // The preset of the game in the editor: its launcher and app id, as the server matches them (SettingsPresets).
+  const editingPreset = editingGame?.launcherAppId
+    ? presets.find(
+        (p) =>
+          p.launcherAppId !== null &&
+          p.launcher.toLowerCase() === editingGame.launcher.toLowerCase() &&
+          p.launcherAppId.toLowerCase() === (editingGame.launcherAppId ?? '').trim().toLowerCase(),
+      )
+    : undefined;
   const q = query.trim().toLowerCase();
   const rows = order
     .map((id) => byId.get(id))
@@ -1055,9 +1133,48 @@ export default function CatalogPage(): JSX.Element {
         >
           <p className="max-w-[880px] text-[13px] leading-5 text-dim">
             {t(
-              'Файлы и папки, где игра хранит бинды, чувствительность и графику игрока. Пути запоминаются, но перенос настроек между ПК пока не работает: сервер их ещё не хранит. По одному пути в строке; можно {installPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%.',
+              'Файлы и папки, где игра хранит бинды, чувствительность и графику игрока: они сохраняются в аккаунт игрока во время игры и после неё и подтягиваются перед запуском на любом ПК клуба. По одному пути в строке; можно {installPath}, {steamPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%, %DOCUMENTS%, %SAVEDGAMES% и одну папку «*». Файлы входа лаунчеров (Steam, Riot, Epic, Battle.net) не переносятся никогда.',
             )}
           </p>
+          {presets.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label={t('Шаблоны путей')}
+                className={clsx(inputCls, 'w-auto min-w-64')}
+                value=""
+                onChange={(e) => {
+                  const preset = presets.find((p) => p.key === e.target.value);
+                  if (preset) setEditing({ ...editing, text: preset.paths.join('\n') });
+                }}
+              >
+                <option value="">{t('Подставить шаблон')}</option>
+                {presets.map((p) => (
+                  <option key={p.key} value={p.key}>
+                    {p.title}
+                    {p.verified ? '' : ` · ${t('не проверен')}`}
+                  </option>
+                ))}
+              </select>
+              {editingPreset && (
+                <Button variant="ghost" onClick={() => void resetPaths()} disabled={savingPaths}>
+                  {t('Вернуть шаблон')}
+                </Button>
+              )}
+            </div>
+          )}
+          {editingPreset && (
+            <Note tone={editingPreset.verified ? 'ok' : 'warn'}>
+              {editingPreset.paths.length === 0
+                ? t('Игра хранит настройки в аккаунте лаунчера — переносить нечего.')
+                : [
+                    editingGame?.settingsPathsPreset ? t('Сейчас действует шаблон для этой игры.') : '',
+                    editingPreset.verified ? '' : t('Путь не проверен на клубном ПК — проверьте после первой игры.'),
+                    editingPreset.cloud ? t('Часть настроек игра хранит и в облаке аккаунта лаунчера.') : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+            </Note>
+          )}
           <textarea
             aria-label={t('Пути к настройкам игрока')}
             className={clsx(inputCls, 'h-auto min-h-32 resize-y py-2.5 font-mono leading-relaxed')}
@@ -1106,6 +1223,11 @@ export default function CatalogPage(): JSX.Element {
                   {g.elevationFailure && (
                     <span className="mt-0.5 block text-[11.5px] font-normal text-warning">
                       {t('Нужны права администратора — откройте и включите запуск без них')}
+                    </span>
+                  )}
+                  {g.earlyExit && !g.elevationFailure && (
+                    <span className="mt-0.5 block text-[11.5px] font-normal text-warning">
+                      {t('Закрылась сразу после запуска — откройте, что делать')}
                     </span>
                   )}
                 </button>
@@ -1167,7 +1289,7 @@ export default function CatalogPage(): JSX.Element {
                   {g.settingsPaths.length > 0 ? (
                     <>
                       <CheckIcon size={15} strokeWidth={2} className="text-accent" />
-                      <span className="text-accent">{t('Пути заданы')}</span>
+                      <span className="text-accent">{g.settingsPathsPreset ? t('Шаблон') : t('Пути заданы')}</span>
                     </>
                   ) : (
                     <span className="text-muted">{t('Не заданы')}</span>

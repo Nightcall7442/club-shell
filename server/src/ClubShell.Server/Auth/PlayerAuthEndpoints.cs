@@ -415,7 +415,7 @@ public static class PlayerAuthEndpoints
             }
 
             // D-108: a minor whose date of birth is known stays off the PC in the forbidden hours. A member without one may
-            // sign in (to give it, D-107); nothing starts for them then (birthDateRequired).
+            // sign in; nothing starts for them in those hours (birthDateRequired: the desk gives the date, D-107).
             if (club.Pricing.CurfewHolds(buyer.Role, buyer.BirthDate, now) == "minor" && club.Pricing.InCurfewHours(now))
             {
                 throw new ApiException(StatusCodes.Status403Forbidden, ErrorCode.Forbidden, club.Pricing.CurfewText,

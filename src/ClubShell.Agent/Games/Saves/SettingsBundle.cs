@@ -39,81 +39,194 @@ public static class SettingsBundle
         return Convert.ToHexString(hash)[..10].ToLowerInvariant();
     }
 
-    /// <summary>Expands one template; <see langword="null"/> when it cannot be resolved to an absolute path.</summary>
-    public static SettingsTarget? Expand(string template, Game game, IKioskProfilePaths profile)
+    /// <summary>
+    /// Expands one template to every place it names on this PC; empty when it cannot be resolved. Tokens:
+    /// <c>%LOCALAPPDATA%</c>, <c>%APPDATA%</c>, <c>%USERPROFILE%</c>, <c>%DOCUMENTS%</c> and <c>%SAVEDGAMES%</c> (the kiosk
+    /// profile), <c>{installPath}</c> (the game's folder) and <c>{steamPath}</c> (the Steam client's folder; never the one
+    /// the player's own registry names). One path segment may be <c>*</c> — any existing directory there (a Steam account
+    /// under <c>userdata</c>): each match is its own target, keyed <c>&lt;key&gt;.&lt;hash of the match&gt;</c>. A template
+    /// that is only an anchor, or that reaches a launcher's sign-in (<see cref="GameSettingsPaths.HoldsCredentials"/>), is
+    /// never expanded (D-114).
+    /// </summary>
+    public static IReadOnlyList<SettingsTarget> ExpandAll(string template, Game game, IKioskProfilePaths profile, string? steamPath = null)
     {
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(game);
         ArgumentNullException.ThrowIfNull(profile);
         string t = template.Trim();
-        if (t.Length == 0 || t.Contains('\0', StringComparison.Ordinal))
+        if (t.Length == 0 || t.Contains('\0', StringComparison.Ordinal) || GameSettingsPaths.IsBareAnchor(t) || GameSettingsPaths.HoldsCredentials(t))
         {
-            return null;
+            return [];
         }
 
-        (string Token, string? Value)[] anchors =
+        string? documents = string.IsNullOrWhiteSpace(profile.UserProfile) ? null : System.IO.Path.Combine(profile.UserProfile, "Documents");
+        string? savedGames = string.IsNullOrWhiteSpace(profile.UserProfile) ? null : System.IO.Path.Combine(profile.UserProfile, "Saved Games");
+        (string Token, string? Value, string? Anchor)[] anchors =
         [
-            ("%LOCALAPPDATA%", profile.LocalAppData),
-            ("%APPDATA%", profile.RoamingAppData),
-            ("%USERPROFILE%", profile.UserProfile),
-            ("{installPath}", game.InstallPath),
+            ("%LOCALAPPDATA%", profile.LocalAppData, profile.LocalAppData),
+            ("%APPDATA%", profile.RoamingAppData, profile.RoamingAppData),
+            ("%USERPROFILE%", profile.UserProfile, profile.UserProfile),
+            ("%DOCUMENTS%", documents, profile.UserProfile),
+            ("%SAVEDGAMES%", savedGames, profile.UserProfile),
+            ("{installPath}", game.InstallPath, game.InstallPath),
+            ("{steamPath}", steamPath, steamPath),
         ];
         string? anchor = null;
-        foreach ((string token, string? value) in anchors)
+        foreach ((string token, string? value, string? root) in anchors)
         {
             if (t.StartsWith(token, StringComparison.OrdinalIgnoreCase))
             {
-                if (string.IsNullOrWhiteSpace(value))
+                if (string.IsNullOrWhiteSpace(value) || string.IsNullOrWhiteSpace(root))
                 {
-                    return null;
+                    return [];
                 }
 
-                anchor = value;
+                anchor = root;
                 t = value + t[token.Length..];
                 break;
             }
         }
 
-        t = t.Replace('\\', Path.DirectorySeparatorChar);
-        if (!Path.IsPathRooted(t) || t.Contains('%', StringComparison.Ordinal) || t.Contains('{', StringComparison.Ordinal))
+        t = t.Replace('\\', System.IO.Path.DirectorySeparatorChar);
+        if (!System.IO.Path.IsPathRooted(t) || t.Contains('%', StringComparison.Ordinal) || t.Contains('{', StringComparison.Ordinal))
         {
-            return null;
+            return [];
         }
 
+        string key = KeyOf(template);
         try
         {
-            string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(t));
             string root = anchor is null
-                ? Path.GetPathRoot(full) ?? full
-                : Path.TrimEndingDirectorySeparator(Path.GetFullPath(anchor.Replace('\\', Path.DirectorySeparatorChar)));
-            // ".." must not climb out of the folder the template is anchored to.
-            if (!IsUnder(full, root))
+                ? System.IO.Path.GetPathRoot(System.IO.Path.GetFullPath(t)) ?? t
+                : System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(anchor.Replace('\\', System.IO.Path.DirectorySeparatorChar)));
+            string[] segments = t.Split(System.IO.Path.DirectorySeparatorChar);
+            int star = Array.IndexOf(segments, "*");
+            if (star < 0)
             {
-                return null;
+                return Resolved(t, root, key) is { } single ? [single] : [];
             }
 
-            return new SettingsTarget(KeyOf(template), full, root);
+            if (Array.IndexOf(segments, "*", star + 1) >= 0 || segments.Any(s => s != "*" && s.Contains('*', StringComparison.Ordinal)))
+            {
+                return [];
+            }
+
+            string parent = string.Join(System.IO.Path.DirectorySeparatorChar, segments[..star]);
+            string rest = string.Join(System.IO.Path.DirectorySeparatorChar, segments[(star + 1)..]);
+            parent = parent.Length == 0 ? System.IO.Path.DirectorySeparatorChar.ToString() : parent;
+            if (!Directory.Exists(parent) || !IsSafe(parent, root))
+            {
+                return [];
+            }
+
+            var list = new List<SettingsTarget>();
+            foreach (string match in Directory.EnumerateDirectories(parent, "*", new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint }).Order(StringComparer.Ordinal))
+            {
+                string name = System.IO.Path.GetFileName(match);
+                if (Resolved(System.IO.Path.Combine(match, rest), root, $"{key}.{KeyOf(name)}") is { } target)
+                {
+                    list.Add(target);
+                }
+            }
+
+            return list;
         }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
         {
-            return null;
+            return [];
         }
     }
 
-    /// <summary>The resolved targets of <paramref name="game"/>'s settings paths (unresolvable ones are left out, duplicates collapsed).</summary>
-    public static IReadOnlyList<SettingsTarget> Targets(Game game, IKioskProfilePaths profile)
+    /// <summary>Expands one template; <see langword="null"/> when it cannot be resolved to one absolute path (none or several).</summary>
+    public static SettingsTarget? Expand(string template, Game game, IKioskProfilePaths profile, string? steamPath = null) =>
+        ExpandAll(template, game, profile, steamPath) is [var only] ? only : null;
+
+    private static SettingsTarget? Resolved(string path, string root, string key)
+    {
+        string full = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(path));
+
+        // ".." must not climb out of the folder the template is anchored to, and the result is checked again for a
+        // launcher's sign-in (a "*" or ".." may have led there).
+        return IsUnder(full, root) && !GameSettingsPaths.HoldsCredentials(full) && !full.Equals(System.IO.Path.TrimEndingDirectorySeparator(root), StringComparison.OrdinalIgnoreCase)
+            ? new SettingsTarget(key, full, root)
+            : null;
+    }
+
+    /// <summary>
+    /// Every resolved place of <paramref name="game"/>'s settings paths, one key each (unresolvable ones left out,
+    /// duplicates collapsed): what the club's baseline snapshot keeps and what is cleared before it is put back.
+    /// </summary>
+    public static IReadOnlyList<SettingsTarget> Targets(Game game, IKioskProfilePaths profile, string? steamPath = null)
     {
         ArgumentNullException.ThrowIfNull(game);
         var list = new List<SettingsTarget>();
         foreach (string template in game.SettingsPaths ?? Array.Empty<string>())
         {
-            if (Expand(template, game, profile) is { } target && list.TrueForAll(x => x.Key != target.Key))
+            foreach (SettingsTarget target in ExpandAll(template, game, profile, steamPath))
             {
-                list.Add(target);
+                if (list.TrueForAll(x => x.Key != target.Key && !x.Path.Equals(target.Path, StringComparison.OrdinalIgnoreCase)))
+                {
+                    list.Add(target);
+                }
             }
         }
 
         return list;
+    }
+
+    /// <summary>
+    /// The player's side of the settings, keyed by template so a bundle made on one PC lands on any other: for a
+    /// <c>*</c> template, the match written last (the Steam account that played) when packing, every match when
+    /// <paramref name="forRestore"/> (whichever account the next launch uses finds the settings).
+    /// </summary>
+    public static IReadOnlyList<SettingsTarget> PlayerTargets(Game game, IKioskProfilePaths profile, string? steamPath = null, bool forRestore = false)
+    {
+        ArgumentNullException.ThrowIfNull(game);
+        var list = new List<SettingsTarget>();
+        foreach (string template in game.SettingsPaths ?? Array.Empty<string>())
+        {
+            string key = KeyOf(template);
+            if (list.Exists(x => x.Key == key))
+            {
+                continue;
+            }
+
+            IReadOnlyList<SettingsTarget> found = ExpandAll(template, game, profile, steamPath);
+            bool wildcard = found.Count > 0 && found[0].Key != key;
+            if (!wildcard)
+            {
+                list.AddRange(found);
+            }
+            else if (forRestore)
+            {
+                list.AddRange(found.Select(t => t with { Key = key }));
+            }
+            else if (found.Where(t => File.Exists(t.Path) || Directory.Exists(t.Path)).OrderByDescending(t => LastWrite(t.Path)).FirstOrDefault() is { Path: not null } newest)
+            {
+                list.Add(newest with { Key = key });
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>The newest write under <paramref name="path"/> (the file, or any file in the directory).</summary>
+    private static DateTime LastWrite(string path)
+    {
+        if (File.Exists(path))
+        {
+            return File.GetLastWriteTimeUtc(path);
+        }
+
+        // The files tell who played last; an empty folder only by its own time.
+        DateTime? newest = null;
+        foreach (string file in Directory.EnumerateFiles(path, "*", SafeEnumeration))
+        {
+            DateTime at = File.GetLastWriteTimeUtc(file);
+            newest = newest is { } n && n >= at ? n : at;
+        }
+
+        return newest ?? Directory.GetLastWriteTimeUtc(path);
     }
 
     /// <summary>
@@ -136,6 +249,11 @@ public static class SettingsBundle
 
             if (File.Exists(target.Path))
             {
+                if (GameSettingsPaths.HoldsCredentials(target.Path))
+                {
+                    continue;
+                }
+
                 total += new FileInfo(target.Path).Length;
                 files.Add(($"{target.Key}/f/{Path.GetFileName(target.Path)}", target.Path));
             }
@@ -144,6 +262,12 @@ public static class SettingsBundle
                 foreach (string file in Directory.EnumerateFiles(target.Path, "*", SafeEnumeration))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (GameSettingsPaths.HoldsCredentials(file))
+                    {
+                        // A launcher's sign-in never travels to the next player's PC (D-114).
+                        continue;
+                    }
+
                     total += new FileInfo(file).Length;
                     if (total > maxBytes)
                     {
@@ -176,7 +300,18 @@ public static class SettingsBundle
         foreach ((string entry, string source) in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            zip.CreateEntryFromFile(source, entry, CompressionLevel.Optimal);
+
+            // Shared read: a running game keeps its config open for writing, and the save during play must still read it.
+            using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            ZipArchiveEntry created = zip.CreateEntry(entry, CompressionLevel.Optimal);
+            DateTime written = File.GetLastWriteTime(source);
+            if (written.Year is >= 1980 and <= 2107)
+            {
+                created.LastWriteTime = written;
+            }
+
+            using Stream output = created.Open();
+            input.CopyTo(output);
         }
 
         return files.Count;
@@ -184,13 +319,14 @@ public static class SettingsBundle
 
     /// <summary>
     /// Restores a zip written by <see cref="Pack"/>. File entries land only on a file target of the same name, directory
-    /// entries under their directory target. Entries of an unknown key, of the wrong kind, escaping their target, or
-    /// crossing a reparse point are skipped. Returns the number of files written.
+    /// entries under their directory target; several targets may share a key (every Steam account of a <c>*</c> template,
+    /// <see cref="PlayerTargets"/>) and each gets the entry. Entries of an unknown key, of the wrong kind, escaping their
+    /// target, crossing a reparse point or reaching a launcher's sign-in are skipped. Returns the number of files written.
     /// </summary>
     public static int Unpack(string zipPath, IReadOnlyList<SettingsTarget> targets)
     {
         ArgumentNullException.ThrowIfNull(targets);
-        var byKey = targets.ToDictionary(t => t.Key);
+        ILookup<string, SettingsTarget> byKey = targets.ToLookup(t => t.Key);
         int written = 0;
         using ZipArchive zip = ZipFile.OpenRead(zipPath);
         foreach (ZipArchiveEntry entry in zip.Entries)
@@ -201,45 +337,43 @@ public static class SettingsBundle
             }
 
             string[] parts = entry.FullName.Split('/', 3);
-            if (parts.Length != 3 || !byKey.TryGetValue(parts[0], out SettingsTarget target))
+            if (parts.Length != 3 || !byKey.Contains(parts[0]))
             {
                 continue;
             }
 
-            string destination;
-            if (parts[1] == "f")
+            foreach (SettingsTarget target in byKey[parts[0]])
             {
-                if (!string.Equals(parts[2], Path.GetFileName(target.Path), StringComparison.OrdinalIgnoreCase))
+                if (Destination(target, parts[1], parts[2]) is not { } destination
+                    || !IsSafe(destination, target.Anchor) || GameSettingsPaths.HoldsCredentials(destination))
                 {
                     continue;
                 }
 
-                destination = target.Path;
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                entry.ExtractToFile(destination, overwrite: true);
+                written++;
             }
-            else if (parts[1] == "d")
-            {
-                destination = Path.GetFullPath(Path.Combine(target.Path, parts[2].Replace('/', Path.DirectorySeparatorChar)));
-                if (!IsUnder(destination, target.Path) || destination.Length == target.Path.Length)
-                {
-                    continue;
-                }
-            }
-            else
-            {
-                continue;
-            }
-
-            if (!IsSafe(destination, target.Anchor))
-            {
-                continue;
-            }
-
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            entry.ExtractToFile(destination, overwrite: true);
-            written++;
         }
 
         return written;
+    }
+
+    /// <summary>Where entry <paramref name="kind"/>/<paramref name="name"/> goes under <paramref name="target"/>, or null when it does not belong there.</summary>
+    private static string? Destination(SettingsTarget target, string kind, string name)
+    {
+        if (kind == "f")
+        {
+            return string.Equals(name, Path.GetFileName(target.Path), StringComparison.OrdinalIgnoreCase) ? target.Path : null;
+        }
+
+        if (kind != "d")
+        {
+            return null;
+        }
+
+        string destination = Path.GetFullPath(Path.Combine(target.Path, name.Replace('/', Path.DirectorySeparatorChar)));
+        return IsUnder(destination, target.Path) && destination.Length != target.Path.Length ? destination : null;
     }
 
     /// <summary>

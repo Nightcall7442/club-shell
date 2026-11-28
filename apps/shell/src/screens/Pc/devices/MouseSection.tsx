@@ -1,7 +1,8 @@
 /**
  * "Мышь" in the PC block on Home: pointer speed, "Enhance pointer precision" and double-click speed of this PC
  * (`pc_mouse_*`). Changes apply at once in the player's Windows session and go back to the club's values when the
- * session ends. A test pad judges clicks with the same double-click time Windows now uses.
+ * session ends. A member's choice is also saved to their account and applied at their next sign-in on any PC (D-114).
+ * A test pad judges clicks with the same double-click time Windows now uses.
  */
 import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
 import clsx from 'clsx';
@@ -9,7 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { SettingsSection, Toggle } from '@/components/settings/SettingsSection';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { api, type PcMouseSettings } from '@/lib/tauri';
-import { useNotificationsStore } from '@/store';
+import { selectAccountPrefs, useNotificationsStore, useSettingsStore } from '@/store';
 import { FolderIcon } from './icons';
 import { DOUBLE_CLICK_POSITIONS, doubleClickMsAt, doubleClickPosition, judgeClick } from './pcFormat';
 import { StepSlider } from './StepSlider';
@@ -91,6 +92,10 @@ function DoubleClickPad({ thresholdMs }: { thresholdMs: number }): JSX.Element {
 export function MouseSection({ className }: { className?: string }): JSX.Element {
   const { t } = useTranslation();
   const pushError = useNotificationsStore((s) => s.pushError);
+  const saveMouse = useSettingsStore((s) => s.saveMouse);
+  const accountPrefs = useSettingsStore(selectAccountPrefs);
+  // The member's saved pointer settings applied at sign-in (D-114): the section reads the PC again when they land.
+  const appliedMouse = useSettingsStore((s) => s.appliedMouse);
   const [mouse, setMouse] = useState<PcMouseSettings | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -103,12 +108,15 @@ export function MouseSection({ className }: { className?: string }): JSX.Element
     return () => {
       active = false;
     };
-  }, []);
+  }, [appliedMouse]);
 
   const apply = async (patch: Partial<PcMouseSettings>): Promise<void> => {
     setMouse((m) => (m ? { ...m, ...patch } : m));
     try {
-      setMouse(await api.pc.setMouse(patch));
+      const applied = await api.pc.setMouse(patch);
+      setMouse(applied);
+      // A member's choice follows their account to the next PC.
+      await saveMouse(applied);
     } catch (e) {
       pushError(e, t('pcSettings.mouse'));
       api.pc.mouse().then(setMouse, () => undefined);
@@ -116,7 +124,11 @@ export function MouseSection({ className }: { className?: string }): JSX.Element
   };
 
   return (
-    <SettingsSection title={t('pcSettings.mouse')} description={t('pcSettings.restoredHint')} className={className}>
+    <SettingsSection
+      title={t('pcSettings.mouse')}
+      description={accountPrefs ? t('pcSettings.mouseAccountHint') : t('pcSettings.restoredHint')}
+      className={className}
+    >
       {mouse ? (
         <div className="flex flex-col gap-6">
           <StepSlider

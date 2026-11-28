@@ -102,9 +102,10 @@ public sealed class UserTests(ServerFixture server) : LedgerCheckedTest(server),
     }
 
     [Fact]
-    public async Task Game_settings_list_is_empty_delete_is_204_and_the_rest_501()
+    public async Task Game_settings_start_empty_and_a_reset_of_none_is_404()
     {
-        // Not in the vendored contract (DESIGN §12.2 item 2), so these go around the contract-validating client.
+        // Not in the vendored contract (DESIGN §12.2 item 2), so these go around the contract-validating client. The rest
+        // of the game settings (D-114, no longer 501): PlayerSettingsTests.
         var (agent, player) = await Players.SignedInAsync(Server);
         using var http = Server.CreateClient();
         using (var list = await http.SendAsync(agent.Request(HttpMethod.Get, $"/api/v1/users/{player.Id}/game-settings")))
@@ -113,13 +114,8 @@ public sealed class UserTests(ServerFixture server) : LedgerCheckedTest(server),
         }
 
         var game = Guid.NewGuid();
-        using (var delete = await http.SendAsync(agent.Request(HttpMethod.Delete, $"/api/v1/users/{player.Id}/game-settings/{game}")))
-        {
-            Assert.Equal(204, (int)delete.StatusCode);
-        }
-
-        using var get = await http.SendAsync(agent.Request(HttpMethod.Get, $"/api/v1/users/{player.Id}/game-settings/{game}"));
-        Contract.AssertError(await Players.ReadAsync(get, 501), "notImplemented", "notImplemented");
+        using var delete = await http.SendAsync(agent.Request(HttpMethod.Delete, $"/api/v1/users/{player.Id}/game-settings/{game}"));
+        Contract.AssertError(await Players.ReadAsync(delete, 404), "notFound");
     }
 
     [Fact]

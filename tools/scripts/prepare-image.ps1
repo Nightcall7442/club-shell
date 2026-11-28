@@ -3,8 +3,15 @@
     Prepares a reference PC with ClubShell installed for capturing an image (docs/server/PILOT.md).
 .DESCRIPTION
     The agent starts right after the install and registers this PC. Its registration lives in files that a clone would
-    inherit: agent-identity.json, secure\agent.tokens and secure\hwid.fallback (the agent reuses stored tokens while
-    they are valid, so every clone would be the same PC for the server). This script stops the agent and deletes them.
+    inherit: agent-identity.json, secure\agent.tokens, secure\hwid.fallback and secure\hwid.json (the agent reuses stored
+    tokens while they are valid and keeps its hardware id once computed, so every clone would be the same PC for the
+    server). This script stops the agent and deletes them.
+
+    A clone that missed this script still registers as a PC of its own from agent 1.0.33 (D-110): secure\hwid.json keeps
+    markers of the machine it was computed on (SMBIOS UUID, board and disk serial, MACs of the network cards), and a
+    clone, which shares none of them, computes its own id and drops the tokens and PC id it inherited. The server matches
+    a PC whose id changed by the Windows MachineGuid and a MAC together; a clone without sysprep shares the MachineGuid but
+    never the MACs, so it does not take the reference PC's record either. Sysprep (a new MachineGuid) is not needed.
 
     It also deletes what this PC accumulated while it was tested and what no clone may inherit: the offline store
     (cache\offline.db: cached players with their offline password hashes, the session outbox and a pending offline
@@ -14,6 +21,11 @@
     the other server caches (cache\*.json), the profile-reset markers and the anti-cheat folders kept across the last
     reset (cache\profile-keep). USB storage is switched back on (USBSTOR Start=3, the policy's HID block removed) so
     the image carries Windows' own state; the agent applies the club's policy again at the first boot of each clone.
+
+    The browser policies the agent wrote (D-112: Chrome incognito and Edge InPrivate forced, no browser sign-in, sync
+    or saved passwords; HKLM\SOFTWARE\Policies) stay in the image on purpose, with their ledger
+    (HKLM\SOFTWARE\ClubShell\BrowserPolicy): a clone's browsers are private from its first boot, and its agent keeps or
+    removes them as the club's switch says. uninstall.ps1 gives back exactly those values.
 
     The agent keeps the club key DPAPI-wrapped in secure\club.key (machine scope) and blanks it in agent.json. A clone
     whose machine keys differ (sysprep) could not open that file, so the script puts the key back into agent.json and
@@ -108,7 +120,7 @@ if ($persistentDir -and [IO.Path]::IsPathRooted($persistentDir) -and (Test-Path 
     $roots += $persistentDir
 }
 $files = @(
-    'agent-identity.json', 'secure\agent.tokens', 'secure\hwid.fallback', 'secure\shell.token', 'secure\kiosk.cred', 'secure\club.key',
+    'agent-identity.json', 'secure\agent.tokens', 'secure\hwid.fallback', 'secure\hwid.json', 'secure\shell.token', 'secure\kiosk.cred', 'secure\club.key',
     'cache\offline.db', 'cache\offline.db-wal', 'cache\offline.db-shm', 'crash-history.json',
     # This PC's reboots for a profile debt and for a lost auto-logon (SHELL_CHANGES 76-77): a seat booted from the image
     # would take the master's as its own, skip its one reboot for a debt and wait out the master's 15 minutes.
