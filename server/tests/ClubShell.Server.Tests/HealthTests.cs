@@ -161,6 +161,35 @@ public sealed class HealthTests(LongClockServerFixture server) : IClassFixture<L
         }
     }
 
+    [Fact]
+    public async Task The_report_counts_the_link_drops_of_each_pc_over_the_day_with_the_last_cause()
+    {
+        var cashier = await LoginAsync(server, CashierPin);
+        var pc = await TestAgent.CreateAsync(server);
+        var quiet = await TestAgent.CreateAsync(server);
+        var pcs = server.Services.GetRequiredService<Agents.PcRepository>();
+        var club = await Players.ScalarAsync<Guid>(server, "SELECT club_id FROM pcs WHERE id = @PcId", new { pc.PcId });
+        var now = server.Clock.GetUtcNow();
+
+        await pcs.RecordLinkDropAsync(club, pc.PcId, now.AddHours(-30), new { by = "network", reason = "connectionLost", status = (int?)null, upSec = 10 });
+        await pcs.RecordLinkDropAsync(club, pc.PcId, now.AddHours(-2), new { by = "server", reason = "pongTimeout", status = 1008, upSec = 100 });
+        await pcs.AttachLinkReportAsync(pc.PcId, now.AddHours(-2).AddSeconds(30), "down=30000;attempts=3;reason=receiveTimeout");
+        await pcs.RecordLinkDropAsync(club, pc.PcId, now.AddMinutes(-5), new { by = "agent", reason = "receiveTimeout", status = (int?)null, upSec = 600 });
+        await Players.ExecuteAsync(server,
+            "INSERT INTO telemetry_events (club_id, pc_id, kind, at, received_at) SELECT club_id, id, 'pcOffline', @at, @at FROM pcs WHERE id = @PcId",
+            new { pc.PcId, at = now.AddHours(-1) });
+
+        var report = await ExpectAsync(server, 200, HttpMethod.Get, "/health", cashier);
+        var link = Pc(report, pc.PcId).GetProperty("link");
+        Assert.Equal((2, 1, "agent", "receiveTimeout"), (link.GetProperty("drops").GetInt32(), link.GetProperty("offline").GetInt32(),
+            link.GetProperty("lastBy").GetString(), link.GetProperty("lastReason").GetString()));
+        Assert.Equal(JsonValueKind.Null, link.GetProperty("lastAgent").ValueKind);
+        Assert.Equal("down=30000;attempts=3;reason=receiveTimeout", await Players.ScalarAsync<string>(server,
+            "SELECT data ->> 'agent' FROM telemetry_events WHERE pc_id = @PcId AND data ->> 'reason' = 'pongTimeout'", new { pc.PcId }));
+        var none = Pc(report, quiet.PcId).GetProperty("link");
+        Assert.Equal((0, 0, JsonValueKind.Null), (none.GetProperty("drops").GetInt32(), none.GetProperty("offline").GetInt32(), none.GetProperty("lastAt").ValueKind));
+    }
+
     private static JsonElement Pc(JsonElement report, Guid pcId) => report.GetProperty("pcs").EnumerateArray().Single(p => p.GetProperty("id").GetGuid() == pcId);
 
     /// <summary>Hourly samples: <paramref name="week"/> from 160 h to 25 h ago, <paramref name="day"/> from 23 h to 1 h ago.</summary>

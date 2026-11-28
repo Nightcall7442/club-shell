@@ -7,6 +7,7 @@
 import type { PcReadiness, Session } from '@clubshell/contracts';
 import i18n, { initI18n } from '@/i18n';
 import { gameExitView } from '@/lib/gameExit';
+import { LinkGrace } from '@/lib/linkGrace';
 import { shouldAdoptSignIn } from '@/lib/idlePolicy';
 import { log } from '@/lib/logger';
 import { syncToast } from '@/lib/playerSync';
@@ -196,6 +197,18 @@ function wireListeners(): void {
   const notify = useNotificationsStore.getState;
   const settings = useSettingsStore.getState;
   const theme = useThemeStore.getState;
+
+  // D-118: «Служба клуба отключена» only after the pipe stayed down for AGENT_LINK_GRACE_MS, «подключена» once it is back.
+  const agentLink = new LinkGrace((up) => {
+    notify().setAgentConnectivity(up, up ? 0 : notify().agentAttempts);
+    notify().push({
+      id: 'agent-link',
+      title: up ? t('notifications.agentOnline') : t('notifications.agentOffline'),
+      level: up ? 'success' : 'error',
+      ttlSec: up ? 4 : null,
+      source: 'system',
+    });
+  });
 
   unsubscribes = [
     // ----- cross-store reactions ---------------------------------------------------------------------------------------
@@ -496,27 +509,23 @@ function wireListeners(): void {
 
     // ----- kiosk (local Rust layer) ------------------------------------------------------------------------------------
     events.onKiosk('connectivity', (c) => {
-      const before = notify().agentConnected;
-      notify().setAgentConnectivity(c.connected, c.attempts);
-      if (before !== c.connected) {
-        notify().push({
-          id: 'agent-link',
-          title: c.connected ? t('notifications.agentOnline') : t('notifications.agentOffline'),
-          level: c.connected ? 'success' : 'error',
-          ttlSec: c.connected ? 4 : null,
-          source: 'system',
-        });
-        if (c.connected) {
-          // A Shell that restarted (or an Agent that did) while a game runs learns it here: the in-game screens, the
-          // HUD and the idle prompt follow the Agent's own list, not the empty one this Shell started with (D-99).
-          void games().refreshRunning();
-          void auth().refresh();
-          // The Shell starts at logon, usually before the Agent link is up: the settings read at boot failed and the
-          // defaults stayed (the on-screen keyboard on the lock screen although the club policy forbids it).
-          void settings().load();
-        }
+      // D-118: a drop of the pipe is shown only once it lasted the grace (agentLink); a reconnect within it is silent,
+      // but what an Agent restart lost is reloaded on every real reconnect.
+      const { reconnected } = agentLink.update(c.connected);
+      if (!agentLink.isShownUp) {
+        notify().setAgentConnectivity(false, c.attempts);
+      }
+      if (reconnected) {
+        // A Shell that restarted (or an Agent that did) while a game runs learns it here: the in-game screens, the
+        // HUD and the idle prompt follow the Agent's own list, not the empty one this Shell started with (D-99).
+        void games().refreshRunning();
+        void auth().refresh();
+        // The Shell starts at logon, usually before the Agent link is up: the settings read at boot failed and the
+        // defaults stayed (the on-screen keyboard on the lock screen although the club policy forbids it).
+        void settings().load();
       }
     }),
+    () => agentLink.dispose(),
     events.onKiosk('themeChanged', (p) => {
       if (p.theme) {
         theme().apply(p.theme);

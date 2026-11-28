@@ -115,7 +115,8 @@ builder.Services.AddSingleton<MaintenanceWorker>();
 var workers = builder.Configuration.GetValue("Workers:Enabled", true);
 if (workers)
 {
-    builder.Services.AddSingleton<HubLock>();
+    builder.Services.AddSingleton(sp => new HubLock(sp.GetRequiredService<Npgsql.NpgsqlDataSource>(), sp.GetRequiredService<ILogger<HubLock>>(),
+        TimeSpan.FromSeconds(builder.Configuration.GetValue("Realtime:HubLockWaitSec", 90))));
     builder.Services.AddHostedService(sp => sp.GetRequiredService<SessionTickWorker>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<PcStatusWorker>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<HealthWorker>());

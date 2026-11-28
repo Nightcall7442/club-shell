@@ -32,8 +32,23 @@ public sealed class RealtimeClient
     /// <summary>Outbound frames buffered per connection.</summary>
     public const int OutboundCapacity = 1024;
 
-    /// <summary>Connection is considered dead when no frame arrives for this long (server pings every 20 s).</summary>
-    public static TimeSpan ReceiveTimeout { get; } = TimeSpan.FromSeconds(75);
+    /// <summary>
+    /// Connection is considered dead when no frame arrives for this long: the server pings every 20 s (D-118: two pings
+    /// missed, not almost four — a link a NAT or the proxy dropped silently is noticed within a minute).
+    /// </summary>
+    public static TimeSpan ReceiveTimeout { get; } = TimeSpan.FromSeconds(50);
+
+    /// <summary>
+    /// D-118: the longest the handshake may take. Without it a connect to a proxy whose backend is down or restarting (a
+    /// redeploy) could hang for minutes while the server was back already.
+    /// </summary>
+    public static TimeSpan ConnectTimeout { get; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// D-118: request header of the handshake that tells the server how the previous link ended on the agent's side
+    /// (<see cref="LinkReport"/>): the server keeps it with the drop it saw, for «Состояние ПК».
+    /// </summary>
+    public const string LinkReportHeader = "X-ClubShell-Link";
 
     /// <summary>WebSocket-level keepalive interval (SERVER_API.md §6: 30 s).</summary>
     public static TimeSpan KeepAliveInterval { get; } = TimeSpan.FromSeconds(30);
@@ -49,6 +64,8 @@ public sealed class RealtimeClient
     private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _inflight = new();
     private Channel<WsFrame>? _outbound;
     private int _connected;
+    private string? _nextCloseReason;
+    private volatile bool _stopping;
 
     /// <summary>Creates the client.</summary>
     public RealtimeClient(ITokenStore tokens, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<RealtimeClient> logger)
@@ -91,6 +108,34 @@ public sealed class RealtimeClient
     public int InflightCommands => _inflight.Count;
 
     /// <summary>
+    /// D-118: how the last connection (or connection attempt) ended, as the agent saw it: a server close with its status, a
+    /// receive timeout, a transport error. <see langword="null"/> before the first one ended.
+    /// </summary>
+    public LinkDrop? LastDrop { get; private set; }
+
+    /// <summary>
+    /// D-118: sent as <see cref="LinkReportHeader"/> on the next handshake (the caller sets it while the link is down,
+    /// <see langword="null"/> sends nothing). Printable ASCII only, at most 200 characters.
+    /// </summary>
+    public string? LinkReport { get; set; }
+
+    /// <summary>When the open connection was established (kept after <see cref="ConnectedSince"/> is cleared, for its duration).</summary>
+    private DateTimeOffset? ConnectedSinceAt { get; set; }
+
+    /// <summary>
+    /// D-118: the close description of the next close the agent sends while it is not stopping
+    /// (<see cref="AgentStopReason.Refresh"/> before a token refresh reconnect); consumed by that close. Otherwise
+    /// <see cref="AgentStopReason.Reconnect"/>, or <see cref="AgentStopReason.ReceiveTimeout"/> after a silent server.
+    /// </summary>
+    public void SetNextCloseReason(string reason) => Volatile.Write(ref _nextCloseReason, reason);
+
+    /// <summary>
+    /// D-118: the agent is stopping: its close from now on says why (<see cref="AgentStopReason.Current"/>), so the server
+    /// records a goodbye. Before it every close is a reconnect, which the server records no goodbye for.
+    /// </summary>
+    public void MarkStopping() => _stopping = true;
+
+    /// <summary>
     /// Connects, pumps until the connection drops or <paramref name="cancellationToken"/> is cancelled, then closes
     /// gracefully. Throws <see cref="ServerApiException"/> (<see cref="ErrorCode.Unauthorized"/>) when the handshake
     /// or close status says the token is invalid so the caller can refresh before reconnecting;
@@ -106,21 +151,37 @@ public sealed class RealtimeClient
         using var socket = new ClientWebSocket();
         socket.Options.AddSubProtocol(WsFrame.Subprotocol);
         socket.Options.SetRequestHeader("Authorization", "Bearer " + tokens.AccessToken);
+        if (SafeHeader(LinkReport) is { } report)
+        {
+            socket.Options.SetRequestHeader(LinkReportHeader, report);
+        }
+
         socket.Options.KeepAliveInterval = KeepAliveInterval;
         socket.Options.CollectHttpResponseDetails = true;
 
-        try
+        using (var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
-            await socket.ConnectAsync(uri, cancellationToken).ConfigureAwait(false);
-        }
-        catch (WebSocketException ex)
-        {
-            if (socket.HttpStatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            connectTimeout.CancelAfter(ConnectTimeout);
+            try
             {
-                throw new ServerApiException(ErrorCode.Unauthorized, socket.HttpStatusCode, null, null, "WebSocket handshake rejected: token invalid or expired", ex);
+                await socket.ConnectAsync(uri, connectTimeout.Token).ConfigureAwait(false);
             }
+            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException && connectTimeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                LastDrop = new LinkDrop(_clock.UtcNow, null, "connectTimeout", null);
+                throw new TimeoutException($"WebSocket handshake with {uri.Host} took longer than {ConnectTimeout}", ex);
+            }
+            catch (WebSocketException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                var httpStatus = socket.HttpStatusCode;
+                LastDrop = new LinkDrop(_clock.UtcNow, null, httpStatus == 0 ? "connect: " + Describe(ex) : $"connect: HTTP {(int)httpStatus}", null);
+                if (httpStatus is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                {
+                    throw new ServerApiException(ErrorCode.Unauthorized, httpStatus, null, null, "WebSocket handshake rejected: token invalid or expired", ex);
+                }
 
-            throw;
+                throw;
+            }
         }
 
         _logger.LogInformation("WebSocket connected to {Host} (subprotocol {Subprotocol})", uri.Host, socket.SubProtocol ?? "none");
@@ -132,6 +193,7 @@ public sealed class RealtimeClient
         });
         Volatile.Write(ref _outbound, outbound);
         ConnectedSince = _clock.UtcNow;
+        ConnectedSinceAt = ConnectedSince;
         LastReceivedAt = ConnectedSince;
         SetConnected(true);
         onConnected?.Invoke();
@@ -178,7 +240,9 @@ public sealed class RealtimeClient
             readError = ex;
         }
 
-        await CloseAsync(socket).ConfigureAwait(false);
+        var connectedFor = _clock.UtcNow - (ConnectedSinceAt ?? _clock.UtcNow);
+        await CloseAsync(socket, CloseDescription(readError)).ConfigureAwait(false);
+        LastDrop = new LinkDrop(_clock.UtcNow, connectedFor, DropReason(socket, readError, cancellationToken), socket.CloseStatus is { } closed ? (int)closed : null);
         if (readError is not null)
         {
             if (readError is WebSocketException or TimeoutException or ServerApiException or InvalidDataException)
@@ -240,7 +304,57 @@ public sealed class RealtimeClient
         }
     }
 
-    private static async Task CloseAsync(ClientWebSocket socket)
+    /// <summary>The header value without anything a header cannot carry; <see langword="null"/> when nothing is left.</summary>
+    private static string? SafeHeader(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var chars = value.Where(c => c is >= ' ' and <= '~').Take(200).ToArray();
+        return chars.Length == 0 ? null : new string(chars).Trim();
+    }
+
+    private static string Describe(Exception ex) =>
+        ex is WebSocketException ws && ws.WebSocketErrorCode != WebSocketError.Faulted
+            ? $"{ws.WebSocketErrorCode}: {(ex.InnerException ?? ex).Message}"
+            : (ex.InnerException ?? ex).Message;
+
+    private string CloseDescription(Exception? readError)
+    {
+        if (_stopping)
+        {
+            return AgentStopReason.Current ?? AgentStopReason.Default;
+        }
+
+        var next = Interlocked.Exchange(ref _nextCloseReason, null);
+        return readError is TimeoutException ? AgentStopReason.ReceiveTimeout : next ?? AgentStopReason.Reconnect;
+    }
+
+    private string DropReason(ClientWebSocket socket, Exception? readError, CancellationToken cancellationToken)
+    {
+        if (readError is TimeoutException)
+        {
+            return AgentStopReason.ReceiveTimeout;
+        }
+
+        if (readError is not null)
+        {
+            return Describe(readError);
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return _stopping ? "stopping" : "closed by the agent";
+        }
+
+        return socket.CloseStatus is { } status
+            ? $"closed by the server: {(int)status} {socket.CloseStatusDescription}".TrimEnd()
+            : "closed by the server";
+    }
+
+    private static async Task CloseAsync(ClientWebSocket socket, string description)
     {
         if (socket.State is not (WebSocketState.Open or WebSocketState.CloseReceived))
         {
@@ -250,7 +364,7 @@ public sealed class RealtimeClient
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
         {
-            await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, AgentStopReason.Current ?? AgentStopReason.Default, timeout.Token).ConfigureAwait(false);
+            await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, description, timeout.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException)
         {
@@ -507,3 +621,13 @@ public sealed class RealtimeClient
         }
     }
 }
+
+/// <summary>
+/// D-118: how a WebSocket connection ended on the agent's side. <paramref name="ConnectedFor"/> is <see langword="null"/>
+/// for an attempt that never connected; <paramref name="CloseStatus"/> is the server's close status when it sent one.
+/// </summary>
+/// <param name="At">When it ended.</param>
+/// <param name="ConnectedFor">How long it was up; <see langword="null"/> — it never connected.</param>
+/// <param name="Reason">What ended it, in plain words (for logs and the server's «Состояние ПК»).</param>
+/// <param name="CloseStatus">The close status the server sent, if any.</param>
+public sealed record LinkDrop(DateTimeOffset At, TimeSpan? ConnectedFor, string Reason, int? CloseStatus);

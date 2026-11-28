@@ -166,7 +166,8 @@ public sealed class HeartbeatService : BackgroundService
             var interval = TimeSpan.FromSeconds(Math.Max(5, _settings.CurrentValue.Session.HeartbeatSec));
             try
             {
-                await Task.Delay(interval, stoppingToken).ConfigureAwait(false);
+                // D-118: ±10 % jitter, so the PCs of a club switched on (or reconnected) together do not beat in lockstep.
+                await Task.Delay(interval * (0.9 + (System.Security.Cryptography.RandomNumberGenerator.GetInt32(0, 2001) / 10_000.0)), stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

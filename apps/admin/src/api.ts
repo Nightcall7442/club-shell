@@ -1434,6 +1434,22 @@ export interface PcHealth {
   ticket: HealthTicket | null;
   /** The games disk of the PC's last heartbeat (D-73); null — never reported; absent from an older server. */
   gamesVolume?: HeartbeatGamesVolume | null;
+  /** The PC's link to the server over the last 24 h (D-118); absent from an older server. */
+  link?: PcLink;
+}
+
+/**
+ * D-118: unplanned drops of the PC's WebSocket in the last 24 h (a server restart, a stop or reboot of the PC and the
+ * hourly socket swap for a fresh token are not counted), times it went offline, and the last drop: when, who ended it
+ * (`server`, `agent`, `network`), why, and the agent's own account (`down=ms;attempts=n;reason=…`).
+ */
+export interface PcLink {
+  drops: number;
+  offline: number;
+  lastAt: string | null;
+  lastBy: string | null;
+  lastReason: string | null;
+  lastAgent: string | null;
 }
 
 export interface HealthReport {

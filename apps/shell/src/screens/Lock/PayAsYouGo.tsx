@@ -37,6 +37,14 @@ import { useWalletStore } from '@/store/wallet';
 const OFFLINE_RETRY_MS = 20_000;
 
 /**
+ * D-118: an offline refusal while the link says it is up is first tried again quietly, this many times this far apart,
+ * before the player reads «Нет связи с сервером клуба»: a request that failed on a blip (the server busy for a moment,
+ * a proxy dropping a connection) mostly goes through on the next try.
+ */
+const QUIET_RETRIES = 2;
+const QUIET_RETRY_MS = 3_000;
+
+/**
  * The refusal as the player reads it, plus the server's own words underneath (`code · reason: message`), so a start that
  * failed is never a mystery. Self-contained: the shared error mapping is someone else's.
  */
@@ -202,6 +210,12 @@ export function PayAsYouGoGate({ onLogout }: PayAsYouGoGateProps): JSX.Element {
   }, [failure, serverOnline]);
 
   const inFlight = useRef(false);
+  const quietRetries = useRef(0);
+  const [quietTick, setQuietTick] = useState(0);
+  const serverOnlineNow = useRef(serverOnline);
+  useEffect(() => {
+    serverOnlineNow.current = serverOnline;
+  }, [serverOnline]);
   useEffect(() => {
     if (view !== 'start' || !tariff || inFlight.current) {
       return;
@@ -214,6 +228,7 @@ export function PayAsYouGoGate({ onLogout }: PayAsYouGoGateProps): JSX.Element {
         // The lock screen goes home as the session opens.
         disarm();
         setFailure(null);
+        quietRetries.current = 0;
       })
       .catch((e: unknown) => {
         const err = toShellApiError(e);
@@ -224,6 +239,13 @@ export function PayAsYouGoGate({ onLogout }: PayAsYouGoGateProps): JSX.Element {
           void reload();
           return;
         }
+        if (kind === 'offline' && serverOnlineNow.current && quietRetries.current < QUIET_RETRIES) {
+          // Still «starting» for the player; the next try in a moment (quietTick re-runs this effect).
+          quietRetries.current += 1;
+          setTimeout(() => setQuietTick((n) => n + 1), QUIET_RETRY_MS);
+          return;
+        }
+        quietRetries.current = 0;
         setFailure({ kind, funds });
         if (kind === 'error') {
           disarm();
@@ -234,7 +256,7 @@ export function PayAsYouGoGate({ onLogout }: PayAsYouGoGateProps): JSX.Element {
         inFlight.current = false;
         setStarting(false);
       });
-  }, [view, tariff, start, disarm, reload, funds]);
+  }, [view, tariff, start, disarm, reload, funds, quietTick]);
 
   const retry = (): void => {
     setFailure(null);

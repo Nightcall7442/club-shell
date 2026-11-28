@@ -17,6 +17,21 @@ public static class AgentStopReason
     /// <summary>The Agent started a shutdown.</summary>
     public const string Shutdown = "shutdown";
 
+    /// <summary>
+    /// D-118: the Agent is not going anywhere, it drops this socket to open a new one at once with a refreshed token. The
+    /// server neither records a goodbye for it nor counts it as a drop of the link.
+    /// </summary>
+    public const string Refresh = "refresh";
+
+    /// <summary>D-118: the Agent drops this socket to open a new one (a reconnect it was asked for, a config change).</summary>
+    public const string Reconnect = "reconnect";
+
+    /// <summary>D-118: the Agent gave up on a socket the server stayed silent on (<c>RealtimeClient.ReceiveTimeout</c>).</summary>
+    public const string ReceiveTimeout = "receiveTimeout";
+
+    /// <summary>Close descriptions of a socket the Agent replaces at once (it is not stopping): no goodbye for them.</summary>
+    public static bool IsReconnect(string? description) => description is Refresh or Reconnect or ReceiveTimeout;
+
     private static string? _current;
 
     /// <summary>The reason set last, or <see langword="null"/>.</summary>
