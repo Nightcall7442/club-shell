@@ -857,7 +857,8 @@ public static class CoreServiceCollectionExtensions
         services.TryAddSingleton(provider => new Hwid(
             provider.GetRequiredService<IHardwareIdSource>(),
             Path.Combine(provider.GetRequiredService<SettingsLoader>().Current.SecureDir, ClubShellPaths.HwidFallbackFileName),
-            provider.GetRequiredService<ILogger<Hwid>>()));
+            provider.GetRequiredService<ILogger<Hwid>>(),
+            Path.Combine(provider.GetRequiredService<SettingsLoader>().Current.SecureDir, ClubShellPaths.HwidIdentityFileName)));
 
         services.ConfigureServerHttpClient(configuration);
         services.TryAddSingleton<ServerClient>();

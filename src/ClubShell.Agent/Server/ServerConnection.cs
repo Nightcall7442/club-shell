@@ -235,6 +235,7 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
         try
         {
             await _tokens.LoadAsync(cancellationToken).ConfigureAwait(false);
+            await DropForeignIdentityAsync(cancellationToken).ConfigureAwait(false);
             await EnsureRegisteredAsync(cancellationToken).ConfigureAwait(false);
             await _reconnector.RunAsync(ConnectAndRunAsync, cancellationToken).ConfigureAwait(false);
         }
@@ -245,6 +246,32 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
         catch (Exception ex)
         {
             _logger.LogError(ex, "Server connection loop stopped unexpectedly");
+        }
+    }
+
+    /// <summary>
+    /// A disk cloned from another PC without <c>prepare-image</c> carries that PC's tokens and id: once the hardware id says
+    /// the kept identity is another machine's (<see cref="Hwid.ForeignIdentityDiscarded"/>, D-110), they are dropped and this
+    /// PC registers as itself, instead of working as — and fighting over the record of — the PC it was cloned from.
+    /// </summary>
+    private async Task DropForeignIdentityAsync(CancellationToken cancellationToken)
+    {
+        await _hwid.GetAsync(cancellationToken).ConfigureAwait(false);
+        if (!_hwid.ForeignIdentityDiscarded)
+        {
+            return;
+        }
+
+        _logger.LogWarning("This disk was cloned from PC {PcId}; its tokens and PC id are dropped and this PC registers as itself", PcId);
+        await _tokens.ClearAsync(cancellationToken).ConfigureAwait(false);
+        _pcId = null;
+        try
+        {
+            File.Delete(IdentityPath());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not delete the agent identity file at {Path}", IdentityPath());
         }
     }
 
@@ -274,6 +301,8 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
         var hardware = await _hardware.GetAsync(cancellationToken).ConfigureAwait(false);
         var hwid = await _hwid.GetAsync(cancellationToken).ConfigureAwait(false);
         var net = _network.GetInfo();
+        // D-110: the machine identity the server recognises this PC by if its HWID ever changes; a clone shares the
+        // MachineGuid but not the MACs.
         var request = new AgentRegisterRequest(
             hwid,
             Environment.MachineName,
@@ -281,7 +310,9 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
             hardware,
             net.Ip,
             net.Mac,
-            _pcId);
+            _pcId,
+            _hardware.MachineGuid,
+            _hardware.PhysicalMacs());
 
         var response = await _server.RegisterAsync(request, cancellationToken).ConfigureAwait(false);
         _pcId = response.PcId;
@@ -421,9 +452,11 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
             await _server.RefreshAsync(cancellationToken).ConfigureAwait(false);
             _logger.LogInformation("Access token refreshed");
         }
-        catch (ServerApiException ex) when (ex.IsAuthFailure)
+        catch (ServerApiException ex) when (AgentCredentials.IsDefinitiveRejection(ex))
         {
-            _logger.LogWarning(ex, "Token refresh rejected; re-registering");
+            // Only a rejection for good (expired, reused, revoked) re-registers; a 403, a clock problem or a 5xx is thrown to the
+            // reconnect backoff (D-110).
+            _logger.LogWarning(ex, "Token refresh rejected ({Reason}); re-registering", ex.Reason ?? ex.Code.ToString());
             await RegisterOnceAsync(cancellationToken).ConfigureAwait(false);
         }
     }

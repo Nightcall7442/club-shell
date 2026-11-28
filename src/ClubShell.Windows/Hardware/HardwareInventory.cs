@@ -18,7 +18,7 @@ namespace ClubShell.Windows.Hardware;
 /// serial, CPU id, system disk serial and primary MAC (ARCHITECTURE.md §6.1).
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class HardwareInventory : IHardwareIdSource, IDisposable
+public sealed class HardwareInventory : IHardwareIdSource, IMachineIdentitySource, IDisposable
 {
     private static readonly string[] PlaceholderUuids =
     {
@@ -180,6 +180,30 @@ public sealed class HardwareInventory : IHardwareIdSource, IDisposable
 
         return changed;
     }
+
+    /// <summary>
+    /// The Windows <c>MachineGuid</c> (<c>HKLM\SOFTWARE\Microsoft\Cryptography</c>, 64-bit view: a 32-bit view has none),
+    /// lower case; <see langword="null"/> when it cannot be read (D-110).
+    /// </summary>
+    public string? MachineGuid
+    {
+        get
+        {
+            try
+            {
+                return Registry.RegistryHelper.Get<string>(Microsoft.Win32.RegistryHive.LocalMachine, @"SOFTWARE\Microsoft\Cryptography", "MachineGuid") is { } value
+                    && Guid.TryParse(value, out Guid guid) ? guid.ToString("D") : null;
+            }
+            catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException)
+            {
+                _logger.LogWarning(ex, "Could not read the Windows MachineGuid");
+                return null;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> PhysicalMacs() => MachineIdentity.LocalPhysicalMacs();
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<string>> GetComponentsAsync(CancellationToken cancellationToken)

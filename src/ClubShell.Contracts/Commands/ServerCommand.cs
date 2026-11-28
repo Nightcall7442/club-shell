@@ -735,6 +735,15 @@ public sealed record WsFrame(
 /// <param name="IpAddress">IPv4 address.</param>
 /// <param name="MacAddress">Primary MAC.</param>
 /// <param name="PreviousPcId">Hint for re-registration after reinstall.</param>
+/// <param name="MachineGuid">
+/// Beyond the contract (D-110): the Windows <c>MachineGuid</c> (HKLM\SOFTWARE\Microsoft\Cryptography), lower case. With a
+/// MAC in common it names the same machine when its HWID drifted; a clone made without sysprep shares it, so it is never
+/// enough on its own. Null from agents before 1.0.33.
+/// </param>
+/// <param name="MacAddresses">
+/// Beyond the contract (D-110): the MACs of the PC's physical network adapters (universally administered, no virtual or
+/// VPN adapters), <see cref="MacAddress"/> included; at most 8. Null from agents before 1.0.33.
+/// </param>
 public sealed record AgentRegisterRequest(
     string Hwid,
     string MachineName,
@@ -742,7 +751,9 @@ public sealed record AgentRegisterRequest(
     HardwareInfo Hardware,
     string IpAddress,
     string MacAddress,
-    Guid? PreviousPcId = null);
+    Guid? PreviousPcId = null,
+    string? MachineGuid = null,
+    IReadOnlyList<string>? MacAddresses = null);
 
 /// <summary>Response of <c>POST /agents/register</c>. Secrets are stored DPAPI-protected in <c>secure\agent.tokens</c>.</summary>
 /// <param name="PcId">Assigned PC id.</param>

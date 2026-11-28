@@ -1823,6 +1823,17 @@ export const UZ: Record<string, string> = {
     'Mijozlar uni boshqa qoʻllay olmaydi. U boʻyicha berilgan bonuslar mijozlarda qoladi.',
   'Удаляем…': 'Oʻchirilmoqda…',
   'Скидочный промокод не применяется — нужен бонусный': 'Chegirmali promokod qoʻllanmaydi — bonusli kerak',
+  'Похоже на дубликаты': 'Dublikatlarga oʻxshaydi',
+  'Один компьютер зарегистрировался дважды: у записей общая сетевая карта. «Объединить» оставляет номер, имя и место исходного ПК и переносит на него агент; «Удалить» убирает лишнюю запись. История сеансов сохраняется.':
+    'Bitta kompyuter ikki marta roʻyxatdan oʻtgan: yozuvlarning tarmoq kartasi bir xil. «Birlashtirish» asl kompyuterning raqami, nomi va joyini saqlab, agentni unga oʻtkazadi; «Oʻchirish» ortiqcha yozuvni olib tashlaydi. Seanslar tarixi saqlanadi.',
+  '{dup} — похоже, тот же компьютер, что {kept}': '{dup} — {kept} bilan bir xil kompyuterga oʻxshaydi',
+  'Объединить {dup} с {kept}?': '{dup} {kept} bilan birlashtirilsinmi?',
+  Объединить: 'Birlashtirish',
+  'Объединить с {kept}': '{kept} bilan birlashtirish',
+  'Удалить {name}': '{name} ni oʻchirish',
+  '{dup} объединён с {kept}: агент перейдёт на {kept} при следующем подключении.':
+    '{dup} {kept} bilan birlashtirildi: agent keyingi ulanishda {kept} ga oʻtadi.',
+  '{name} удалён.': '{name} oʻchirildi.',
 };
 export const EN: Record<string, string> = {
   Принято: 'Taken',
@@ -3638,4 +3649,15 @@ export const EN: Record<string, string> = {
   'Удаляем…': 'Deleting…',
   'Скидочный промокод не применяется — нужен бонусный':
     'A discount promo code cannot be redeemed — a bonus code is needed',
+  'Похоже на дубликаты': 'Possible duplicates',
+  'Один компьютер зарегистрировался дважды: у записей общая сетевая карта. «Объединить» оставляет номер, имя и место исходного ПК и переносит на него агент; «Удалить» убирает лишнюю запись. История сеансов сохраняется.':
+    'One computer registered twice: the records share a network card. “Merge” keeps the original PC’s number, name and place and moves the agent onto it; “Delete” removes the extra record. Session history is kept.',
+  '{dup} — похоже, тот же компьютер, что {kept}': '{dup} looks like the same computer as {kept}',
+  'Объединить {dup} с {kept}?': 'Merge {dup} into {kept}?',
+  Объединить: 'Merge',
+  'Объединить с {kept}': 'Merge into {kept}',
+  'Удалить {name}': 'Delete {name}',
+  '{dup} объединён с {kept}: агент перейдёт на {kept} при следующем подключении.':
+    '{dup} merged into {kept}: the agent moves to {kept} when it next connects.',
+  '{name} удалён.': '{name} deleted.',
 };

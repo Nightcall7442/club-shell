@@ -27,6 +27,8 @@ import {
   errors,
   findGame,
   findPc,
+  ensureSeatFree,
+  macsOf,
   findSession,
   findTariff,
   findUser,
@@ -1014,6 +1016,10 @@ export function clubRoutes(app: FastifyInstance): void {
         metrics: p.metrics.at(-1) ?? null,
         gamesVolume: gamesVolumeOf(p),
         stateless: p.stateless ?? false,
+        // D-110, beyond the contract: a pending PC, the PC it probably duplicates, the MAC its Agent reported.
+        approved: p.approved ?? true,
+        duplicateOf: p.duplicateOf ?? null,
+        macAddress: p.macAddress,
       })),
       zones: c.zones,
       plan: hallPlan(),
@@ -1084,6 +1090,11 @@ export function clubRoutes(app: FastifyInstance): void {
     const pc = findPc(req.params.pcId);
     if (!pc) throw errors.notFound('pc');
     const b = body(req);
+    ensureSeatFree(
+      typeof b['number'] === 'number' ? int(b, 'number', 1, 9999) : null,
+      typeof b['name'] === 'string' ? str(b, 'name', 32) : null,
+      pc.id,
+    );
     if (typeof b['zone'] === 'string') pc.zone = str(b, 'zone', 32);
     if (typeof b['name'] === 'string') pc.name = str(b, 'name', 32);
     if (typeof b['number'] === 'number') pc.number = int(b, 'number', 1, 9999);
@@ -1099,7 +1110,9 @@ export function clubRoutes(app: FastifyInstance): void {
     if (typeof b['device'] === 'string') club().devices[pc.id] = str(b, 'device', 16) as DeviceKind;
     if (typeof b['stateless'] === 'boolean') pc.stateless = b['stateless'];
     if (typeof b['maintenance'] === 'boolean') {
-      // Back from maintenance the status is derived again: a registered PC not heard from yet is offline.
+      // Back from maintenance the status is derived again: a registered PC not heard from yet is offline. maintenance:false
+      // is also the owner's approval of a pending PC (D-7).
+      if (!b['maintenance']) pc.approved = true;
       pc.status = b['maintenance'] ? 'maintenance' : 'free';
       if (!b['maintenance']) settleStatus(pc);
     }
@@ -1149,12 +1162,14 @@ export function clubRoutes(app: FastifyInstance): void {
     const ox = optInt(b, 'x', 0, 200);
     const oy = optInt(b, 'y', 0, 200);
     const cell = ox !== null && oy !== null ? { x: ox, y: oy } : freeCell();
+    const name =
+      optStr(b, 'name', 32) ?? `${device === 'pc' ? 'PC' : device.toUpperCase()}-${String(number).padStart(2, '0')}`;
+    ensureSeatFree(number, name);
     ensureFree(cell.x, cell.y);
     const rec: PcRecord = {
       ...(db.pcs[0] as PcRecord),
       id: uuid(),
-      name:
-        optStr(b, 'name', 32) ?? `${device === 'pc' ? 'PC' : device.toUpperCase()}-${String(number).padStart(2, '0')}`,
+      name,
       zone: str(b, 'zone', 32),
       number,
       x: cell.x,
@@ -1170,6 +1185,10 @@ export function clubRoutes(app: FastifyInstance): void {
       hardware: null,
       metrics: [],
       lastHeartbeatAt: now(),
+      approved: true,
+      machineGuid: null,
+      macAddresses: [],
+      duplicateOf: null,
     };
     db.pcs.push(rec);
     club().devices[rec.id] = device;
@@ -1183,8 +1202,46 @@ export function clubRoutes(app: FastifyInstance): void {
     if (!pc) throw errors.notFound('pc');
     if (pc.status === 'busy') throw errors.conflict('pcBusy');
     db.pcs = db.pcs.filter((p) => p.id !== pc.id);
+    for (const p of db.pcs) if (p.duplicateOf === pc.id) p.duplicateOf = null;
     markDirty();
     return { ok: true };
+  });
+
+  /**
+   * D-110, beyond the contract, as the server: the PC `pcId` duplicates `intoPcId` (one machine registered twice). The kept
+   * PC takes the duplicate's machine — HWID, machine identity, inventory, versions — and keeps its seat, name, zone, place
+   * and approval; its tokens are revoked, its secret cleared (the duplicate's Agent gets credentials at its next
+   * registration). The duplicate goes. `400 intoPcId required|same`, `404 pc`, `409 pcBusy` while either has a session.
+   */
+  app.post<{ Params: { pcId: string } }>('/admin/pcs/:pcId/merge', async (req) => {
+    requireStaff(req, 'owner');
+    const into = str(body(req), 'intoPcId', 64);
+    if (into === req.params.pcId) throw errors.validation('intoPcId', 'same');
+    const duplicate = findPc(req.params.pcId);
+    const kept = findPc(into);
+    if (!duplicate || !kept) throw errors.notFound('pc');
+    if (duplicate.currentSessionId || kept.currentSessionId) throw errors.conflict('pcBusy');
+    if (duplicate.hwid !== null) {
+      kept.hwid = duplicate.hwid;
+      kept.machineGuid = duplicate.machineGuid ?? kept.machineGuid ?? null;
+      kept.macAddress = duplicate.macAddress ?? kept.macAddress;
+      kept.macAddresses = [...new Set([...macsOf(duplicate), ...macsOf(kept)])].slice(0, 16);
+      kept.machineName = duplicate.machineName;
+      kept.ipAddress = duplicate.ipAddress;
+      kept.hardware = duplicate.hardware ?? kept.hardware;
+      kept.agentVersion = duplicate.agentVersion;
+      kept.shellVersion = duplicate.shellVersion;
+      kept.signingSecret = null;
+      kept.registered = true;
+    }
+    kept.duplicateOf = null;
+    for (const [token, rec] of Object.entries(db.refreshTokens)) {
+      if (rec.pcId === kept.id || rec.pcId === duplicate.id) delete db.refreshTokens[token];
+    }
+    db.pcs = db.pcs.filter((p) => p.id !== duplicate.id);
+    for (const p of db.pcs) if (p.duplicateOf === duplicate.id) p.duplicateOf = kept.id;
+    markDirty();
+    return { pc: publicPc(kept) };
   });
 
   // ------------------------------------------------------------------------------------------------ shop & stock

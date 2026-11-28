@@ -21,7 +21,7 @@
     Windows account of the kiosk. Default: the one this PC already has (HKLM\SOFTWARE\ClubShell\KioskUser, then
     agent.json), else player.
 .PARAMETER ForImage
-    Reference PC for an image: install, then stop the agent and delete agent-identity.json, agent.tokens, hwid.fallback.
+    Reference PC for an image: install, then stop the agent and delete agent-identity.json, agent.tokens, hwid.fallback, hwid.json.
 .PARAMETER WaitMinutes
     How long to watch for the registration. Default: 5.
 .EXAMPLE
@@ -140,7 +140,7 @@ if ($ForImage) {
     }
     $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
     if ($svc -and $svc.Status -ne 'Stopped') { Stop-Service -Name $ServiceName -Force; $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }
-    foreach ($rel in 'agent-identity.json', 'secure\agent.tokens', 'secure\hwid.fallback') {
+    foreach ($rel in 'agent-identity.json', 'secure\agent.tokens', 'secure\hwid.fallback', 'secure\hwid.json') {
         Remove-Item -LiteralPath (Join-Path $DataDir $rel) -Force -ErrorAction SilentlyContinue
     }
     Say 'Эталонный ПК готов: агент остановлен, следы регистрации удалены.' Green

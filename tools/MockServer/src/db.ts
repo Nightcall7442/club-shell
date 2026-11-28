@@ -139,6 +139,13 @@ export interface PcRecord extends Pc {
   gamesVolume?: HeartbeatGamesVolume | null;
   /** Marked by the owner as a PC without persistent storage, which re-registers at every boot (SHELL_CHANGES 25). */
   stateless?: boolean;
+  /** D-110: false while the PC waits for the owner's approval (it shows as `maintenance`); absent — approved. */
+  approved?: boolean;
+  /** D-110: the Windows MachineGuid and the physical adapters' MACs the Agent reported (its machine identity). */
+  machineGuid?: string | null;
+  macAddresses?: string[];
+  /** D-110: the PC this one probably duplicates (shares a MAC with it, could not prove to be it): merge or delete. */
+  duplicateOf?: string | null;
   /** Vanguard's and FACEIT's state in its last heartbeat: `GET /games` leaves out what this PC cannot start (D-74, SHELL_CHANGES 43). */
   antiCheat?: Pick<HeartbeatAntiCheat, 'vanguardInstalled' | 'vanguardLoaded' | 'faceitInstalled'> | null;
 }
@@ -781,6 +788,44 @@ export function publicUser(u: UserRecord): User {
 }
 
 /** Public `Pc` view; `hwid` only for the caller's own PC. */
+/** D-110: a MAC as the server keeps it (lower case, colons); null when it is not six bytes. */
+export function normalMac(mac: string | null | undefined): string | null {
+  const hex = (mac ?? '').replace(/[^0-9a-f]/gi, '').toLowerCase();
+  if (hex.length !== 12 || /^0+$/.test(hex) || /^f+$/.test(hex)) return null;
+  return (hex.match(/../g) ?? []).join(':');
+}
+
+/** D-110: the MACs that name a PC: its primary one and its reported list. */
+export function macsOf(p: Pick<PcRecord, 'macAddress' | 'macAddresses'>): string[] {
+  return [...new Set([p.macAddress, ...(p.macAddresses ?? [])].map(normalMac).filter((m): m is string => m !== null))];
+}
+
+/** D-110: as the server's generated name of a seat (`PC-07`). */
+export function generatedName(number: number): string {
+  return `PC-${String(number).padStart(2, '0')}`;
+}
+
+/**
+ * D-110 (M0032): no two PCs with one number or one name (any case), a pending one included — `400 number|name taken`, as
+ * the server's PATCH/POST answer (the contract declares no 409 there).
+ */
+export function ensureSeatFree(number: number | null, name: string | null, exceptId?: string): void {
+  if (number !== null && db.pcs.some((p) => p.id !== exceptId && p.number === number))
+    throw errors.validation('number', 'taken');
+  if (name !== null && db.pcs.some((p) => p.id !== exceptId && p.name.toLowerCase() === name.toLowerCase()))
+    throw errors.validation('name', 'taken');
+}
+
+/** D-110: a number no PC holds whose generated name no PC carries: `wanted` when free, else the next above the highest. */
+export function freeNumber(wanted: number | null): number {
+  const free = (n: number): boolean =>
+    !db.pcs.some((p) => p.number === n || p.name.toLowerCase() === generatedName(n).toLowerCase());
+  if (wanted !== null && free(wanted)) return wanted;
+  let n = Math.max(0, ...db.pcs.map((p) => p.number)) + 1;
+  while (!free(n)) n++;
+  return n;
+}
+
 export function publicPc(p: PcRecord, own = false): Pc {
   return {
     id: p.id,
