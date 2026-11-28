@@ -232,20 +232,36 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
-        try
+        // D-110: an unexpected error no longer ends the link for the life of the process (the PC would stay offline until a
+        // restart); the loop starts over after a pause. Stored tokens are reused, so this never registers on its own.
+        var failures = 0;
+        while (!cancellationToken.IsCancellationRequested)
         {
-            await _tokens.LoadAsync(cancellationToken).ConfigureAwait(false);
-            await DropForeignIdentityAsync(cancellationToken).ConfigureAwait(false);
-            await EnsureRegisteredAsync(cancellationToken).ConfigureAwait(false);
-            await _reconnector.RunAsync(ConnectAndRunAsync, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // Normal shutdown.
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Server connection loop stopped unexpectedly");
+            try
+            {
+                await _tokens.LoadAsync(cancellationToken).ConfigureAwait(false);
+                await DropForeignIdentityAsync(cancellationToken).ConfigureAwait(false);
+                await EnsureRegisteredAsync(cancellationToken).ConfigureAwait(false);
+                await _reconnector.RunAsync(ConnectAndRunAsync, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return; // Normal shutdown.
+            }
+            catch (Exception ex)
+            {
+                var delay = SupervisedHostedService.DelayFor(++failures);
+                _logger.LogError(ex, "Server connection loop stopped unexpectedly; starting it again in {Delay}", delay);
+                try
+                {
+                    await _clock.Delay(delay, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
         }
     }
 
@@ -566,7 +582,10 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
                 ["pcId"] = pcId.ToString("D"),
                 ["updatedAt"] = _clock.UtcNow.ToString("O"),
             };
-            await File.WriteAllTextAsync(path, node.ToJsonString(), cancellationToken).ConfigureAwait(false);
+            // Atomic (temp + move, D-110): a crash or power cut mid-write must not leave a torn file that reads as no PC id.
+            var temp = path + ".tmp";
+            await File.WriteAllTextAsync(temp, node.ToJsonString(), cancellationToken).ConfigureAwait(false);
+            File.Move(temp, path, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

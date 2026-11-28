@@ -3541,6 +3541,10 @@ test('one machine registered twice is a pending duplicate with its own number, w
   expect(merged.ok(), await merged.text()).toBeTruthy();
   const back = (await merged.json()) as { pcId: string; pc: { number: number } };
   expect([back.pcId, back.pc.number]).toEqual([kept, keptPc.number]);
+
+  // Out of the way of the hall tests below, which count on the PCs the other tests registered.
+  const gone = await request.delete(`${API}/admin/pcs/${kept}`, { headers: owner });
+  expect(gone.ok(), await gone.text()).toBeTruthy();
 });
 
 test('the owner marks a PC as without persistent storage, a cashier cannot (SHELL_CHANGES 25)', async ({ request }) => {
