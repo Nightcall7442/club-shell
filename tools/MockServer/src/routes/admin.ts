@@ -570,7 +570,7 @@ export function adminRoutes(app: FastifyInstance): void {
           pcId: mine.pcId,
         });
       if (profileOf(userId).blacklisted) throw errors.policyDenied('blacklisted');
-      checkCurfew(user, false);
+      checkCurfew(user);
       if (!prepaid && user.role === 'guest' && !guestPostpaidOn()) throw errors.policyDenied('postpaidNotAllowed');
       // D-90: «по сумме» the server sells the minutes the amount buys, whatever `minutes` says.
       const byAmount = amount === null ? null : minutesFor(tariff, amount, userId, pc.zone);
@@ -662,7 +662,7 @@ export function adminRoutes(app: FastifyInstance): void {
         amount === null ? null : minutesFor(tariff, amount, user.id, pc?.zone ?? '', Math.floor(rec.purchasedSec / 60));
       const mins = byAmount?.minutes ?? (tariff.isPackage ? (tariff.packageMinutes ?? minutes) : minutes);
       // D-108: the minor's time already bought plays out first.
-      checkCurfew(user, false);
+      checkCurfew(user);
       checkCurfewEnd(user, Math.max(0, viewSession(rec).secondsLeft), mins);
       const priced = byAmount?.priced ?? quote(tariff, mins, user.id, pc?.zone ?? '');
       const cost = priced.total;

@@ -92,8 +92,9 @@ export interface AuthState {
   /** The last `logout` failed: shown with a retry instead of pretending the player left. */
   logoutFailure: LogoutFailure | null;
   /**
-   * A fresh sign-in without a session: the tariff picker may start the owner's pay-as-you-go session once, right
-   * now. Never set by `auth.status`, by a sign-in that brought its session back, or after a session ended.
+   * D-115: pay as you go starts by itself — after a fresh sign-in without a session, or once the player waiting without
+   * money (or after their time ran out with none left) gets some. Never set by `auth.status` or by a sign-in that
+   * brought its session back; cleared by a session's end and once a start was tried.
    */
   autoStartArmed: boolean;
 }
@@ -144,8 +145,10 @@ export interface AuthActions {
   setLockedByStaff(locked: boolean): void;
   onExpired(reason: AuthExpiredReason): void;
   onReadiness(readiness: PcReadiness): void;
-  /** The picker used (or passed on) the one auto-start a fresh sign-in allows. */
+  /** Pay as you go was started (or refused for good): nothing more starts by itself. */
   disarmAutoStart(): void;
+  /** Pay as you go starts by itself as soon as it can (money arrives, «Играть дальше»). */
+  armAutoStart(): void;
   clearRelogin(): void;
   clearError(): void;
   dismissReceipt(): void;
@@ -397,6 +400,10 @@ export const useAuthStore = create<AuthStore>()(
 
       disarmAutoStart() {
         set({ autoStartArmed: false });
+      },
+
+      armAutoStart() {
+        set({ autoStartArmed: true });
       },
 
       clearRelogin() {

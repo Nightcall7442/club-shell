@@ -1,7 +1,8 @@
 /**
  * A sign-out the Agent refused (`auth.logout` failed): the player is still signed in and the session still runs, so the
  * screen says it and offers to try again instead of showing the lock screen as if they had left. One dialog for every
- * way out (the leave button, the idle prompt, the profile, the tariff picker); rendered at the router root.
+ * way out (the leave button, the idle prompt, the profile, the lock screen's pay-as-you-go card); rendered at the router
+ * root.
  */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';

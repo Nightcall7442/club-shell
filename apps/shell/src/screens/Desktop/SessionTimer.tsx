@@ -142,7 +142,8 @@ export function SessionTimer({ compact = false, className }: SessionTimerProps):
     <Badge tone="accent" size="sm" dot>
       {t('session.state.paused')}
     </Badge>
-  ) : s.isOpenEnded ? (
+  ) : s.isOpenEnded && s.isPayAtDesk ? (
+    // The player's own pay as you go says so in the meter beside it (D-115).
     <Badge tone="muted" size="sm">
       {t('session.openEnded')}
     </Badge>

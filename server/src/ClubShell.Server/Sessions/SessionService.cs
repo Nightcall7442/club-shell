@@ -389,7 +389,7 @@ public sealed class SessionService(
         }
 
         await EnsureNothingOpenAsync(c, tx, pc.Id, buyer.Id);
-        CheckRules(pc.Zone, buyer, tariff, club, start, offlineReplay: replay, kiosk: staff is null && !replay);
+        CheckRules(pc.Zone, buyer, tariff, club, start, offlineReplay: replay);
 
         // Postpaid buys no minutes (its price is frozen per hour, §5.3): the kiosk sends none, any sent are ignored.
         int minutes;
@@ -517,7 +517,7 @@ public sealed class SessionService(
             throw PolicyDenied("pcMaintenance");
         }
 
-        CheckRules(pc.Zone, buyer, tariff, club, now, offlineReplay: false, kiosk: true);
+        CheckRules(pc.Zone, buyer, tariff, club, now, offlineReplay: false);
         int priced;
         if (tariff.IsPackage)
         {
@@ -753,7 +753,7 @@ public sealed class SessionService(
             throw PolicyDenied("pcMaintenance");
         }
 
-        CheckRules(zone, buyer, tariff, club, now, offlineReplay: false, kiosk: staff is null && !notifyAgent);
+        CheckRules(zone, buyer, tariff, club, now, offlineReplay: false);
         if (tariff.IsPackage)
         {
             minutes = tariff.PackageMinutes!.Value;
@@ -1171,10 +1171,10 @@ public sealed class SessionService(
     /// <summary>
     /// Rules 4–7 of §5.2 for a purchase at <paramref name="at"/> on a PC of <paramref name="zone"/>; the offline replay only
     /// rule 4. Rule 5 (D-108): a minor in the forbidden hours is <c>403 policyDenied minorCurfew</c>, a member without a date
-    /// of birth then <c>birthDateRequired</c> (never taken for an adult); the player's own purchase on the PC
-    /// (<paramref name="kiosk"/>) needs the date at any hour (D-107: the shell asks for it first).
+    /// of birth then <c>birthDateRequired</c> (never taken for an adult). D-107 (owner, 1.0.32): outside those hours a
+    /// missing date no longer refuses the player's own purchase on the PC — nothing is asked there any more.
     /// </summary>
-    private static void CheckRules(string zone, Buyer buyer, TariffRow tariff, ClubInfo club, DateTimeOffset at, bool offlineReplay, bool kiosk)
+    private static void CheckRules(string zone, Buyer buyer, TariffRow tariff, ClubInfo club, DateTimeOffset at, bool offlineReplay)
     {
         if (buyer.Banned || buyer.Blacklisted)
         {
@@ -1184,11 +1184,6 @@ public sealed class SessionService(
         if (offlineReplay)
         {
             return;
-        }
-
-        if (kiosk && buyer.Role is "member" or "vip" && buyer.BirthDate is null)
-        {
-            throw BirthDateRequired();
         }
 
         if (club.Pricing.InCurfew(buyer.Role, buyer.BirthDate, at))

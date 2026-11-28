@@ -264,7 +264,8 @@ function wireListeners(): void {
     }),
     events.on('session.ended', (e) => {
       session().onEnded(e);
-      // The owner's auto-start follows a fresh sign-in only: never a session that ran out or was ended.
+      // Pay as you go never starts by itself after a session ran out or was ended — unless there is no money left
+      // to play on, and then only once some arrives (the lock screen's gate, D-115).
       auth().disarmAutoStart();
       notify().clearSessionWarning();
       games().reset();

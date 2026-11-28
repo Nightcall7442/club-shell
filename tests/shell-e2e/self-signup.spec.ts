@@ -1,7 +1,7 @@
 /**
  * «Создать аккаунт» on the lock screen (D-92), in mock mode: offered only where the owner allows it (`?signup=on`,
  * `?signup=rules` with the club rules to accept), checks the two passwords and the rules, says why the server refused,
- * and signs the new player in like a password login — the tariff picker, then home once the time starts.
+ * and signs the new player in like a password login — «Пополните баланс на кассе», then home once the time starts.
  */
 import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -102,10 +102,10 @@ test.describe('self-signup on the lock screen', () => {
     await field(page, ru('lock.register.passwordAgain')).fill('4321');
     await submit.click();
 
-    // Signed in like after a password login: a new account has no time yet, so the tariff picker asks.
+    // Signed in like after a password login: a new account has no money yet, so it is sent to the desk (D-115).
     await expect(page.getByText(ru('lock.register.welcome', { login: 'samir' }))).toBeVisible();
     await expect(form).toHaveCount(0);
-    await expect(page.getByRole('dialog', { name: ru('wallet.chooseTariff') })).toBeVisible();
+    await expect(page.getByRole('heading', { name: ru('session.payg.noFundsTitle') })).toBeVisible();
 
     // The desk opens their time: home.
     await simulate(page, 'deskStart', 60);

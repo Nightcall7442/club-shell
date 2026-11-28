@@ -177,7 +177,7 @@
       "blacklisted": "Sign-in is closed for this account: please talk to the staff.",
       "minorCurfewHours": "Minors may not play from {{from}} to {{to}}.",
       "minorCurfewUntil": "Minors may not play from {{from}} to {{to}}: you can buy at most {{minutes}} min now.",
-      "birthDateRequired": "Enter your date of birth: no time can be bought without it."
+      "birthDateRequired": "At night you can only play with a date of birth — have it added at the desk."
     },
     "pcNotReady": "The PC is still preparing: the games disks are attaching. Please wait a moment.",
     "reason": {
@@ -268,7 +268,6 @@
     "cpu": "CPU",
     "gpu": "GPU",
     "ram": "RAM",
-    "startPlaying": "Start playing",
     "logoutInstead": "Log out",
     "preparing": {
       "title": "Preparing the PC…",
@@ -805,7 +804,6 @@
     "packageMinutes": "{{minutes}} min for {{price}}",
     "minMinutes": "From {{minutes}} min",
     "maxMinutes": "Up to {{minutes}} min",
-    "chooseTariff": "Choose a tariff",
     "chooseMinutes": "How long?",
     "prepaid": "Prepaid",
     "postpaid": "Pay as you go",
@@ -1377,7 +1375,6 @@
     "unlock": "Unlock",
     "unlocking": "Unlocking…",
     "start": "Start session",
-    "starting": "Starting…",
     "started": "Session started",
     "state": {
       "idle": "No session",
@@ -1394,8 +1391,6 @@
     "startedAt": "Started {{time}}",
     "endsAt": "Ends {{time}}",
     "noSession": "No active session",
-    "noSessionHint": "Choose a tariff to start playing",
-    "chooseTariff": "Choose a tariff",
     "timeAlmostUp": "Time almost up",
     "addTime": "Add time",
     "secondsLeft": "{{seconds}} s",
@@ -1424,10 +1419,6 @@
       "hint": "A guest cannot start time on their own: ask the administrator to open time on this PC. Play starts here as soon as it is open."
     },
     "prepaidHint": "Time is paid in advance from your balance.",
-    "autoStarted": {
-      "title": "Playing, pay as you go",
-      "body": "{{tariff}}: charged per minute from your balance ({{price}} per hour). The session stops when the balance runs out."
-    },
     "leaveGuest": "You played {{duration}} for {{amount}}: pay at the desk. You will be signed out.",
     "extendPostpaidGuest": "No need to add time: you pay at the desk when you finish.",
     "extendPackage": "A package has a fixed length: buy more time on the Wallet screen.",
@@ -1443,7 +1434,29 @@
     "payAtDeskCallButton": "Call the administrator",
     "payAtDeskCall": "The player wants to finish and pay the postpaid session: {{duration}}, {{amount}}",
     "idleBodyPostpaid": "Nobody has touched the PC for 10 minutes. In {{seconds}} s the administrator is called: postpaid is closed at the desk.",
-    "idlePostpaidCall": "PC idle for 10 minutes, postpaid not closed"
+    "idlePostpaidCall": "PC idle for 10 minutes, postpaid not closed",
+    "payg": {
+      "rateLabel": "Pay as you go",
+      "rate": "{{price}}/h",
+      "coversLabel": "Covers",
+      "covers": "≈ {{duration}}",
+      "status": "Pay as you go · {{price}}/h · the money covers {{duration}}",
+      "starting": "Starting your game…",
+      "startingHint": "Pay as you go: by the minute from your balance, only for the time you play.",
+      "rateHint": "«{{tariff}}» rate: {{price}} an hour",
+      "noFundsTitle": "Top up your balance at the desk",
+      "noFundsHint": "The game starts by itself as soon as the money is on your account. Time is charged by the minute — only for what you play.",
+      "offlineTitle": "No connection to the club server",
+      "offlineHint": "Pay as you go runs through the club server. The game starts by itself once the connection is back; if it takes long, call the administrator.",
+      "noTariffTitle": "No rate for this PC right now",
+      "noTariffHint": "Please ask the administrator.",
+      "curfewTitle": "At night you can only play with a date of birth — have it added at the desk",
+      "curfewHint": "The administrator adds the date of birth. In the daytime you can play without it.",
+      "errorTitle": "The game could not start",
+      "retry": "Try again",
+      "playOn": "Play on",
+      "playOnHint": "Pay as you go: «{{tariff}}» rate, {{price}} an hour, by the minute from your balance."
+    }
   },
   "settings": {
     "title": "Settings",
@@ -1782,19 +1795,12 @@
     "day": "Day",
     "month": "Month",
     "year": "Year",
-    "askTitle": "Enter your date of birth",
-    "askBody": "The club asks every player for their date of birth: a gift waits for you on your birthday.",
-    "onceHint": "You can enter it once — after that only the staff can change it.",
-    "save": "Save",
-    "locked": "Your date of birth is already set: only the staff can change it.",
     "problem": {
       "required": "Choose the day, month and year of birth.",
       "format": "There is no such date: check the day and the month.",
       "future": "The date of birth cannot be in the future.",
       "tooYoung": "Players must be at least 5 years old.",
       "tooOld": "Check the year of birth."
-    },
-    "walletHint": "Enter your date of birth to buy time.",
-    "walletAction": "Enter date of birth"
+    }
   }
 }
