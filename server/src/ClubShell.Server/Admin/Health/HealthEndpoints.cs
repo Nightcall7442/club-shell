@@ -54,14 +54,36 @@ public static class HealthEndpoints
                 """,
                 new { staff.ClubId }))
             .ToDictionary(v => v.Id, v => JsonElement.Parse(v.GamesVolume));
+        var links = await LinksAsync(c, staff.ClubId, now);
         var items = hall.Select(h =>
         {
             var d = diagnoses[h.Pc.Id];
             return new PcHealth(
                 h.Pc.Id, h.Pc.Name, h.Pc.Zone, h.Status, d.Score, d.Live, d.Baseline, d.Hourly, d.Issues, open.GetValueOrDefault(h.Pc.Id),
-                volumes.TryGetValue(h.Pc.Id, out var volume) ? volume : null);
+                volumes.TryGetValue(h.Pc.Id, out var volume) ? volume : null,
+                links.GetValueOrDefault(h.Pc.Id) ?? new PcLink(0, 0, null, null, null, null));
         }).ToList();
         return AdminJson.Ok(new HealthReport(settings, items, tickets));
+    }
+
+    /// <summary>D-118: <see cref="PcLink"/> of every PC of the club that dropped its link or went offline in the last 24 h.</summary>
+    private static async Task<Dictionary<Guid, PcLink>> LinksAsync(NpgsqlConnection c, Guid clubId, DateTimeOffset now)
+    {
+        var rows = await c.QueryAsync<(Guid PcId, int Drops, int Offline, DateTimeOffset? LastAt, string? LastBy, string? LastReason, string? LastAgent)>(
+            """
+            SELECT pc_id,
+                   count(*) FILTER (WHERE kind = 'linkDrop')::int,
+                   count(*) FILTER (WHERE kind = 'pcOffline')::int,
+                   (array_agg(at ORDER BY at DESC, id DESC) FILTER (WHERE kind = 'linkDrop'))[1],
+                   (array_agg(data ->> 'by' ORDER BY at DESC, id DESC) FILTER (WHERE kind = 'linkDrop'))[1],
+                   (array_agg(data ->> 'reason' ORDER BY at DESC, id DESC) FILTER (WHERE kind = 'linkDrop'))[1],
+                   (array_agg(data ->> 'agent' ORDER BY at DESC, id DESC) FILTER (WHERE kind = 'linkDrop'))[1]
+            FROM telemetry_events
+            WHERE club_id = @clubId AND kind IN ('linkDrop', 'pcOffline') AND received_at >= @from
+            GROUP BY pc_id
+            """,
+            new { clubId, from = now - TimeSpan.FromHours(24) });
+        return rows.ToDictionary(r => r.PcId, r => new PcLink(r.Drops, r.Offline, r.LastAt, r.LastBy, r.LastReason, r.LastAgent));
     }
 
     private static async Task<IResult> UpdateTicketAsync(HttpContext context, string id, [FromBody] JsonElement body, NpgsqlDataSource db, TimeProvider clock)

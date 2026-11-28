@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Text.Json;
+using System.Threading.Channels;
 using ClubShell.Contracts.Commands;
 using ClubShell.Contracts.Serialization;
 using ClubShell.Server.Agents;
@@ -16,7 +17,11 @@ public sealed class RealtimeOptions
 {
     public int PingSec { get; set; } = 20;
 
-    public int PongTimeoutSec { get; set; } = 10;
+    /// <summary>
+    /// D-118: 20 s (was 10). Any frame from the agent counts as its answer too: a pong queued behind a large frame on a
+    /// slow club uplink is no dead connection.
+    /// </summary>
+    public int PongTimeoutSec { get; set; } = 20;
 
     public int MaxFrameBytes { get; set; } = WsFrame.MaxFrameBytes;
 }
@@ -45,6 +50,18 @@ public sealed class AgentSocketHub(
 
     /// <summary>N1: a command the live socket carried within this window is not counted in <c>pendingCommands</c>.</summary>
     private static readonly TimeSpan LiveDeliveryWindow = TimeSpan.FromMinutes(5);
+
+    /// <summary>D-118: handshake header with the agent's account of how its previous link ended (<c>RealtimeClient.LinkReport</c>).</summary>
+    public const string LinkReportHeader = "X-ClubShell-Link";
+
+    /// <summary>
+    /// Close descriptions of an agent that replaces its socket at once (a fresh token, a reconnect it was asked for, a server
+    /// it gave up on): it is not stopping, so no goodbye is recorded (SHELL_CHANGES 44).
+    /// </summary>
+    private static readonly string[] ReconnectDescriptions = ["refresh", "reconnect", "receiveTimeout"];
+
+    /// <summary>The agent's own close descriptions that are planned (a stop, a reboot, a socket replaced for a fresh token).</summary>
+    private static readonly string[] PlannedAgentCloses = ["closing", "reboot", "shutdown", "refresh", "reconnect"];
 
     private readonly ConcurrentDictionary<Guid, Connection> _connections = new();
 
@@ -117,7 +134,7 @@ public sealed class AgentSocketHub(
 
     /// <summary>Credentials revoked (<c>cv</c> bumped, PC deleted): the socket closes with 4401 at once (§6.7).</summary>
     public Task RevokeAsync(Guid pcId) =>
-        _connections.TryGetValue(pcId, out var connection) ? connection.CloseAsync(Unauthorized, "credentials revoked") : Task.CompletedTask;
+        _connections.TryGetValue(pcId, out var connection) ? connection.CloseAsync(Unauthorized, "credentials revoked", "revoked") : Task.CompletedTask;
 
     public async Task HandleAsync(HttpContext context)
     {
@@ -150,7 +167,7 @@ public sealed class AgentSocketHub(
         }
 
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-        var connection = new Connection(socket, lifetime);
+        var connection = new Connection(socket, lifetime, clock.GetUtcNow());
         Connection? previous = null;
         _connections.AddOrUpdate(agent.Pc.Id, connection, (_, old) =>
         {
@@ -159,11 +176,12 @@ public sealed class AgentSocketHub(
         });
         if (previous is not null)
         {
-            await previous.CloseAsync(WebSocketCloseStatus.NormalClosure, "replaced by a new connection");
+            await previous.CloseAsync(WebSocketCloseStatus.NormalClosure, "replaced by a new connection", "replaced");
         }
 
         logger.LogInformation("Agent {PcId} connected over WebSocket", agent.Pc.Id);
-        using var stopping = host.ApplicationStopping.Register(() => _ = connection.CloseAsync(WebSocketCloseStatus.EndpointUnavailable, "server stopping"));
+        await NoteLinkReportAsync(agent, context.Request.Headers[LinkReportHeader].ToString());
+        using var stopping = host.ApplicationStopping.Register(() => _ = connection.CloseAsync(WebSocketCloseStatus.EndpointUnavailable, "server stopping", "serverStopping"));
         Task[] background = [];
         try
         {
@@ -171,7 +189,7 @@ public sealed class AgentSocketHub(
             // (RevokeAsync runs after the commit): cv is read again now that RevokeAsync would see this one (§6.7).
             if (await pcs.FindAsync(agent.Pc.Id) is not { DeletedAt: null } pc || pc.CredentialsVersion != agent.Principal.CredentialsVersion)
             {
-                await connection.CloseAsync(Unauthorized, "credentials revoked");
+                await connection.CloseAsync(Unauthorized, "credentials revoked", "revoked");
             }
             else
             {
@@ -184,8 +202,9 @@ public sealed class AgentSocketHub(
                 await pcs.SetGoodbyeAsync(agent.Pc.Id, null);
 
                 // Keepalive and expiry only send our close frame; the receive loop reads the peer's answer and ends
-                // the connection (CloseAsync drops it after a grace period when the peer stays silent).
-                background = [KeepAliveLoopAsync(connection, lifetime.Token), ExpiryAsync(agent, connection, lifetime.Token)];
+                // the connection (CloseAsync drops it after a grace period when the peer stays silent). Acks and events
+                // are stored by their own loop (D-118), so a slow database never holds up the pongs behind them.
+                background = [KeepAliveLoopAsync(connection, lifetime.Token), ExpiryAsync(agent, connection, lifetime.Token), StoreLoopAsync(agent, connection)];
             }
 
             await Swallow(ReceiveLoopAsync(agent, connection, lifetime.Token));
@@ -201,10 +220,110 @@ public sealed class AgentSocketHub(
         }
         finally
         {
+            connection.Work.Writer.TryComplete();
             await lifetime.CancelAsync();
             await Task.WhenAll(background.Select(Swallow));
             _connections.TryRemove(new KeyValuePair<Guid, Connection>(agent.Pc.Id, connection));
-            logger.LogInformation("Agent {PcId} disconnected ({Status})", agent.Pc.Id, socket.CloseStatus);
+            await NoteDropAsync(agent, connection);
+        }
+    }
+
+    /// <summary>
+    /// D-118: every connection that ends is logged with who ended it, why, its close status and how long it was up; one that
+    /// ended unplanned — not a server restart, not an agent that stopped, rebooted or replaced its socket for a fresh token
+    /// — is also kept as <c>telemetry_events kind=linkDrop</c>, which «Состояние ПК» counts per PC over 24 h.
+    /// </summary>
+    private async Task NoteDropAsync(AgentContext agent, Connection connection)
+    {
+        var now = clock.GetUtcNow();
+        var up = now - connection.ConnectedAt;
+        var socket = connection.Socket;
+        string by;
+        string reason;
+        bool planned;
+        if (connection.CloseReason is { } ours)
+        {
+            by = "server";
+            reason = ours;
+            planned = ours is "serverStopping" or "revoked" or "subprotocol";
+        }
+        else if (connection.AgentClose is { } theirs)
+        {
+            by = "agent";
+            reason = theirs.Length == 0 ? "closing" : theirs;
+            planned = PlannedAgentCloses.Contains(reason, StringComparer.Ordinal);
+        }
+        else
+        {
+            by = "network";
+            reason = "connectionLost";
+            planned = false;
+        }
+
+        var status = socket.CloseStatus is { } s ? (int?)s : null;
+        if (planned)
+        {
+            logger.LogInformation("Agent {PcId} disconnected after {Up}: {By} {Reason} ({Status})", agent.Pc.Id, up, by, reason, status);
+            return;
+        }
+
+        logger.LogWarning("Agent {PcId} disconnected after {Up}: {By} {Reason} ({Status})", agent.Pc.Id, up, by, reason, status);
+        try
+        {
+            await pcs.RecordLinkDropAsync(agent.Pc.ClubId, agent.Pc.Id, now, new { by, reason, status, upSec = (long)up.TotalSeconds });
+        }
+        catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException or ObjectDisposedException)
+        {
+            // A diagnostic only; the server may be shutting down.
+            logger.LogDebug(ex, "linkDrop of {PcId} not stored", agent.Pc.Id);
+        }
+    }
+
+    /// <summary>
+    /// D-118: the agent's account of its previous link (<see cref="LinkReportHeader"/>: <c>down=ms;attempts=n;reason=…</c>)
+    /// is logged and kept with the drop the server saw last (within the hour), so the console shows both sides.
+    /// </summary>
+    private async Task NoteLinkReportAsync(AgentContext agent, string header)
+    {
+        if (header.Length == 0)
+        {
+            return;
+        }
+
+        var report = header.Length > 200 ? header[..200] : header;
+        logger.LogInformation("Agent {PcId} reconnected; its link report: {Report}", agent.Pc.Id, report);
+        try
+        {
+            await pcs.AttachLinkReportAsync(agent.Pc.Id, clock.GetUtcNow(), report);
+        }
+        catch (NpgsqlException ex)
+        {
+            logger.LogDebug(ex, "Link report of {PcId} not stored", agent.Pc.Id);
+        }
+    }
+
+    /// <summary>Stores the acks and events the receive loop queued, in order, off the receive loop (D-118).</summary>
+    /// <remarks>
+    /// It drains what was queued once the connection ends (the queue is completed then), so an ack that came in just before
+    /// a drop is still stored. A frame that fails is logged and skipped: a dead store loop would fill the queue and stall
+    /// the reads of a socket that looks alive.
+    /// </remarks>
+    private async Task StoreLoopAsync(AgentContext agent, Connection connection)
+    {
+        await foreach (var frame in connection.Work.Reader.ReadAllAsync(CancellationToken.None))
+        {
+            try
+            {
+                await HandleFrameAsync(agent, connection, frame, CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException)
+            {
+                // A pong for a socket that is gone.
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                logger.LogWarning(ex, "Frame {Type} {Name} of {PcId} not stored", frame.Type, frame.Name, agent.Pc.Id);
+            }
         }
     }
 
@@ -248,19 +367,26 @@ public sealed class AgentSocketHub(
                 buffer.Advance(result.Count);
                 if (buffer.WrittenCount > options.MaxFrameBytes)
                 {
-                    await connection.CloseAsync(WebSocketCloseStatus.MessageTooBig, "frame larger than 1 MiB");
+                    await connection.CloseAsync(WebSocketCloseStatus.MessageTooBig, "frame larger than 1 MiB", "tooBig");
                     return;
                 }
             }
             while (!result.EndOfMessage);
 
+            connection.MarkReceived(clock.GetUtcNow());
             if (result.MessageType == WebSocketMessageType.Close)
             {
                 // The agent closed first (our close frame not sent: CloseReceived, not Closed): it is stopping, which a
                 // PC that then goes offline is not an incident for (SHELL_CHANGES 44). Its answer to our close is not.
+                // Nor is a socket it replaces at once (D-118: a fresh token, a server it gave up on).
                 if (connection.Socket.State == WebSocketState.CloseReceived)
                 {
-                    await RecordGoodbyeAsync(agent.Pc.Id, connection.Socket.CloseStatusDescription);
+                    var description = connection.Socket.CloseStatusDescription ?? "";
+                    connection.AgentClose ??= description;
+                    if (!ReconnectDescriptions.Contains(description, StringComparer.Ordinal))
+                    {
+                        await RecordGoodbyeAsync(agent.Pc.Id, description);
+                    }
                 }
 
                 await connection.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye");
@@ -284,7 +410,18 @@ public sealed class AgentSocketHub(
             }
 
             // After a 4401 the token no longer speaks for the PC: frames arriving within the close grace are dropped.
-            if (frame is not null && !connection.Revoked)
+            if (frame is null || connection.Revoked)
+            {
+                continue;
+            }
+
+            if (frame.Type is WsFrameType.Ack or WsFrameType.Event or WsFrameType.Ping)
+            {
+                // Stored by StoreLoopAsync, in order; a full queue (the database stalled) holds the reads, as before. The
+                // agent's own ping goes the same way: its pong still means every frame before it was handled.
+                await connection.Work.Writer.WriteAsync(frame, cancellationToken);
+            }
+            else
             {
                 await HandleFrameAsync(agent, connection, frame, cancellationToken);
             }
@@ -345,13 +482,18 @@ public sealed class AgentSocketHub(
             var ping = WsFrame.Ping(clock.GetUtcNow());
             var pong = connection.ExpectPong(ping.Id);
             await connection.SendAsync(ping, cancellationToken);
+            var sentAt = clock.GetUtcNow();
             try
             {
                 await pong.WaitAsync(TimeSpan.FromSeconds(options.PongTimeoutSec), clock, cancellationToken);
             }
+            catch (TimeoutException) when (connection.LastReceivedAt > sentAt)
+            {
+                // D-118: no pong, but the agent is talking: its pong is behind other frames, the connection is alive.
+            }
             catch (TimeoutException)
             {
-                await connection.CloseAsync(WebSocketCloseStatus.PolicyViolation, "pong timeout");
+                await connection.CloseAsync(WebSocketCloseStatus.PolicyViolation, "pong timeout", "pongTimeout");
                 return;
             }
         }
@@ -366,7 +508,7 @@ public sealed class AgentSocketHub(
             await Task.Delay(left, clock, cancellationToken);
         }
 
-        await connection.CloseAsync(Unauthorized, "token expired");
+        await connection.CloseAsync(Unauthorized, "token expired", "tokenExpired");
     }
 
     private static async Task Swallow(Task task)
@@ -405,7 +547,7 @@ public sealed class AgentSocketHub(
         }
     }
 
-    private sealed class Connection(WebSocket socket, CancellationTokenSource lifetime)
+    private sealed class Connection(WebSocket socket, CancellationTokenSource lifetime, DateTimeOffset connectedAt)
     {
         /// <summary>After our close frame the peer has this long to answer before the connection is dropped.</summary>
         private static readonly TimeSpan CloseGrace = TimeSpan.FromSeconds(5);
@@ -413,8 +555,26 @@ public sealed class AgentSocketHub(
         private readonly SemaphoreSlim _send = new(1, 1);
         private readonly Lock _pongLock = new();
         private (Guid Id, TaskCompletionSource Pong) _ping;
+        private long _lastReceivedTicks = connectedAt.UtcTicks;
+        private string? _closeReason;
 
         public WebSocket Socket { get; } = socket;
+
+        public DateTimeOffset ConnectedAt { get; } = connectedAt;
+
+        /// <summary>Acks and events waiting to be stored (D-118), handled by <c>StoreLoopAsync</c> in order.</summary>
+        public Channel<WsFrame> Work { get; } = Channel.CreateBounded<WsFrame>(new BoundedChannelOptions(256) { SingleReader = true, SingleWriter = true });
+
+        /// <summary>When the last frame (any type) came from the agent.</summary>
+        public DateTimeOffset LastReceivedAt => new(Interlocked.Read(ref _lastReceivedTicks), TimeSpan.Zero);
+
+        /// <summary>Why the server closed this connection (the first reason wins); <see langword="null"/> — it did not.</summary>
+        public string? CloseReason => Volatile.Read(ref _closeReason);
+
+        /// <summary>The agent's close description when it closed first; <see langword="null"/> — it did not.</summary>
+        public string? AgentClose { get; set; }
+
+        public void MarkReceived(DateTimeOffset at) => Interlocked.Exchange(ref _lastReceivedTicks, at.UtcTicks);
 
         public CancellationTokenSource Lifetime { get; } = lifetime;
 
@@ -463,9 +623,17 @@ public sealed class AgentSocketHub(
             }
         }
 
-        /// <summary>Sends our close frame (once the socket still allows it) and drops the connection if the peer stays silent.</summary>
-        public async Task CloseAsync(WebSocketCloseStatus status, string description)
+        /// <summary>
+        /// Sends our close frame (once the socket still allows it) and drops the connection if the peer stays silent;
+        /// <paramref name="reason"/> is what the drop is logged and counted as (D-118).
+        /// </summary>
+        public async Task CloseAsync(WebSocketCloseStatus status, string description, string? reason = null)
         {
+            if (AgentClose is null)
+            {
+                Interlocked.CompareExchange(ref _closeReason, reason ?? description, null);
+            }
+
             if (status == Unauthorized)
             {
                 Volatile.Write(ref _revoked, true);

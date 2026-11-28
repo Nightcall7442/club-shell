@@ -179,7 +179,16 @@ public sealed class Reconnector : IDisposable
                     }
                     catch (Exception ex)
                     {
-                        _logger.LogWarning(ex, "Connection attempt {Attempt} failed: {Message}", Attempt + 1, ex.Message);
+                        // D-118: an outage of an hour is hundreds of attempts; the stack trace once, then every 20th, else one line.
+                        var failed = Attempt + 1;
+                        if (failed == 1 || failed % 20 == 0)
+                        {
+                            _logger.LogWarning(ex, "Connection attempt {Attempt} failed: {Message}", failed, ex.Message);
+                        }
+                        else
+                        {
+                            _logger.LogInformation("Connection attempt {Attempt} failed: {Message}", failed, ex.Message);
+                        }
                     }
                     finally
                     {
