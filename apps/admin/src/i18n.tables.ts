@@ -1556,6 +1556,16 @@ export const UZ: Record<string, string> = {
   'Процессы игры — только имена файлов, например war3.exe': 'Oʻyin jarayonlari — faqat fayl nomlari, masalan war3.exe',
   'Нужны права администратора — откройте и включите запуск без них':
     'Administrator huquqi kerak — oching va ularsiz ishga tushirishni yoqing',
+  // A game that quits right after its start (D-117)
+  'На {pc} игра закрылась через {sec} с после запуска ({time}).':
+    '{pc} da oʻyin ishga tushgandan {sec} soniyadan keyin yopildi ({time}).',
+  'Код выхода {code}.': 'Chiqish kodi {code}.',
+  'Если игра показала ошибку — попросите у игрока фото и журнал агента этого ПК (C:\\ProgramData\\ClubShell\\logs\\agent-ГГГГММДД.json). Если игра на самом деле работала, а закрылся её лаунчер — впишите процессы игры ниже.':
+    'Agar oʻyin xato koʻrsatgan boʻlsa — oʻyinchidan suratini va shu kompyuterdagi agent jurnalini (C:\\ProgramData\\ClubShell\\logs\\agent-YYYYMMDD.json) soʻrang. Agar oʻyin aslida ishlagan-u, faqat uning launcheri yopilgan boʻlsa — quyida oʻyin jarayonlarini yozing.',
+  'Закрылась сразу после запуска — откройте, что делать':
+    'Ishga tushgan zahoti yopildi — nima qilishni koʻrish uchun oching',
+  'На ПК, где учётная запись игрока — не администратор, игра работает от имени системы (SYSTEM): её «Документы», AppData и вход в лаунчер — не игрока. Играм с лаунчером и аккаунтом (GTA V и Social Club, Steam, EA, Ubisoft, Battle.net) это не подходит.':
+    'Oʻyinchi hisobi administrator boʻlmagan kompyuterda oʻyin tizim (SYSTEM) nomidan ishlaydi: uning «Hujjatlar», AppData papkalari va launcherga kirishi oʻyinchiniki emas. Launcher va akkaunt bilan ishlaydigan oʻyinlarga (GTA V va Social Club, Steam, EA, Ubisoft, Battle.net) bu toʻgʻri kelmaydi.',
   // Power on and several PCs at once (D-82)
   'на {pc} отключено включение по сети (политика ПК: power.wolEnabled)':
     '{pc}da tarmoq orqali yoqish oʻchirilgan (kompyuter siyosati: power.wolEnabled)',
@@ -3389,6 +3399,15 @@ export const EN: Record<string, string> = {
   'Процессы игры — только имена файлов, например war3.exe': 'Game processes are file names only, for example war3.exe',
   'Нужны права администратора — откройте и включите запуск без них':
     'Needs administrator rights: open it and turn on running without them',
+  // A game that quits right after its start (D-117)
+  'На {pc} игра закрылась через {sec} с после запуска ({time}).':
+    'On {pc} the game closed {sec} s after it started ({time}).',
+  'Код выхода {code}.': 'Exit code {code}.',
+  'Если игра показала ошибку — попросите у игрока фото и журнал агента этого ПК (C:\\ProgramData\\ClubShell\\logs\\agent-ГГГГММДД.json). Если игра на самом деле работала, а закрылся её лаунчер — впишите процессы игры ниже.':
+    'If the game showed an error, ask the player for a photo of it and get this PC’s agent log (C:\\ProgramData\\ClubShell\\logs\\agent-YYYYMMDD.json). If the game actually ran and only its launcher closed, list the game’s processes below.',
+  'Закрылась сразу после запуска — откройте, что делать': 'Closed right after it started: open it to see what to do',
+  'На ПК, где учётная запись игрока — не администратор, игра работает от имени системы (SYSTEM): её «Документы», AppData и вход в лаунчер — не игрока. Играм с лаунчером и аккаунтом (GTA V и Social Club, Steam, EA, Ubisoft, Battle.net) это не подходит.':
+    'On a PC whose player account is not an administrator the game runs as the system (SYSTEM): its Documents, AppData and launcher sign-in are not the player’s. That does not suit games with a launcher and an account (GTA V and Social Club, Steam, EA, Ubisoft, Battle.net).',
   // Power on and several PCs at once (D-82)
   'на {pc} отключено включение по сети (политика ПК: power.wolEnabled)':
     'wake on LAN is off on {pc} (PC policy: power.wolEnabled)',

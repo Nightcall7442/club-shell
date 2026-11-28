@@ -168,6 +168,53 @@ public sealed class CatalogOwnerGamesTests(ExampleCatalogFixture server) : IClas
     }
 
     /// <summary>
+    /// D-117: a game whose newest exit came right after its start ("it starts, then an error comes up and it quits") is
+    /// flagged on its card with the PC, how long it ran and the exit code; a later normal game clears it, and so does a
+    /// save of the card.
+    /// </summary>
+    [Fact]
+    public async Task A_game_that_quits_right_after_its_start_is_flagged_on_its_card()
+    {
+        var owner = await LoginAsync(server, OwnerPin);
+        var (status, body) = await SendRawAsync(HttpMethod.Post, "/games", owner, new { title = "GTA V", launcher = "exe", exePath = @"G:\GTA V\PlayGTAV.exe" });
+        Assert.Equal(200, status);
+        var id = body.GetProperty("game").GetProperty("id").GetGuid();
+        Assert.Equal(JsonValueKind.Null, (await CardAsync(owner, id)).GetProperty("earlyExit").ValueKind);
+
+        server.Clock.Advance(TimeSpan.FromSeconds(5));
+        var agent = await TestAgent.CreateAsync(server);
+        object Exit(int playedSec, int exitCode, DateTimeOffset startedAt) => new
+        {
+            sessionId = Guid.NewGuid(), userId = Guid.NewGuid(),
+            result = new { ok = true, pid = 4242, startedAt },
+            durationMs = 300, launcher = "exe", antiCheat = new { kind = "none", ok = true }, phase = "exit", exitCode, playedSec,
+        };
+
+        // 14 s, STATUS_DLL_NOT_FOUND (0xC0000135).
+        await Players.ReadAsync(await agent.PostAsync($"/api/v1/games/{id}/launch-report", Exit(14, unchecked((int)0xC0000135), DateTimeOffset.UtcNow.AddMinutes(-1))), 204);
+        var pcName = await Players.ScalarAsync<string>(server, "SELECT name FROM pcs WHERE id = @PcId", new { agent.PcId });
+        var early = (await CardAsync(owner, id)).GetProperty("earlyExit");
+        Assert.Equal(pcName, early.GetProperty("pc").GetString());
+        Assert.Equal(14, early.GetProperty("playedSec").GetInt32());
+        Assert.Equal(unchecked((int)0xC0000135), early.GetProperty("exitCode").GetInt32());
+
+        // The next player played for an hour: the flag goes.
+        server.Clock.Advance(TimeSpan.FromSeconds(5));
+        await Players.ReadAsync(await agent.PostAsync($"/api/v1/games/{id}/launch-report", Exit(3600, 0, DateTimeOffset.UtcNow.AddMinutes(-61))), 204);
+        Assert.Equal(JsonValueKind.Null, (await CardAsync(owner, id)).GetProperty("earlyExit").ValueKind);
+
+        // Early again, exit code unknown (-1): flagged without a code; a save of the card clears it.
+        server.Clock.Advance(TimeSpan.FromSeconds(5));
+        await Players.ReadAsync(await agent.PostAsync($"/api/v1/games/{id}/launch-report", Exit(3, -1, DateTimeOffset.UtcNow.AddMinutes(-2))), 204);
+        early = (await CardAsync(owner, id)).GetProperty("earlyExit");
+        Assert.Equal(3, early.GetProperty("playedSec").GetInt32());
+        Assert.Equal(JsonValueKind.Null, early.GetProperty("exitCode").ValueKind);
+        server.Clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(200, (await SendRawAsync(HttpMethod.Put, $"/games/{id}", owner, new { title = "GTA V", launcher = "exe", exePath = @"G:\GTA V\PlayGTAV.exe" })).Status);
+        Assert.Equal(JsonValueKind.Null, (await CardAsync(owner, id)).GetProperty("earlyExit").ValueKind);
+    }
+
+    /// <summary>
     /// «Запускать с правами администратора» and the game's own image names (ICCup → war3.exe) ride the card to the PCs;
     /// the two elevation flags exclude each other; a save without the fields keeps them; a launcher game never runs as
     /// administrator.

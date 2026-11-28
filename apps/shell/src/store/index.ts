@@ -6,6 +6,7 @@
  */
 import type { PcReadiness, Session } from '@clubshell/contracts';
 import i18n, { initI18n } from '@/i18n';
+import { gameExitView } from '@/lib/gameExit';
 import { shouldAdoptSignIn } from '@/lib/idlePolicy';
 import { log } from '@/lib/logger';
 import { clearQuoteCache } from '@/lib/quotes';
@@ -364,12 +365,25 @@ function wireListeners(): void {
 
     // ----- games -------------------------------------------------------------------------------------------------------
     events.on('game.stateChanged', (e) => {
+      const startedAt = games().running.find((r) => r.gameId === e.gameId)?.startedAt;
       games().onStateChanged(e);
       if (e.state === 'failed' && !isLaunchCancelled(e.error)) {
         notify().push({
           title: t('notifications.gameFailed', { title: e.title }),
           body: e.error ? t(`errors.${e.error.code}`) : '',
           level: 'error',
+          source: 'system',
+        });
+      } else if (e.state === 'exited' && gameExitView(startedAt, e.at, e.exitCode).early) {
+        // D-117: it quit right after its start — most likely with an error of its own; the desk needs that error.
+        const exit = gameExitView(startedAt, e.at, e.exitCode);
+        notify().push({
+          title: t('notifications.gameExitedEarly', { title: e.title, seconds: exit.ranSec ?? 0 }),
+          body: exit.code
+            ? t('notifications.gameExitedEarlyCode', { code: exit.code })
+            : t('notifications.gameExitedEarlyBody'),
+          level: 'warning',
+          ttlSec: 20,
           source: 'system',
         });
       } else if (e.state === 'exited') {
