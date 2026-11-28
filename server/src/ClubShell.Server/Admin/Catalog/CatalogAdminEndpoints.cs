@@ -677,7 +677,7 @@ public static partial class CatalogAdminEndpoints
                 data.TryGetProperty("gameProcessNames", out var names) && names.ValueKind == JsonValueKind.Array
                     ? [.. names.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!)]
                     : [],
-                effective.FromPreset);
+                SettingsPathsPreset: effective.FromPreset);
         }
 
         private static bool Flag(JsonElement data, string name) => data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;

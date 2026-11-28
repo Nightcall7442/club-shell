@@ -62,7 +62,8 @@ public sealed class BirthDateTests(ServerFixture server) : LedgerCheckedTest(ser
     public async Task Without_a_date_the_player_plays_on_the_PC_outside_the_curfew_only()
     {
         // D-107 (owner, 1.0.32): nothing is asked on the PC; a missing date refuses nothing by day — the quote, pay as you go
-        // and prepaid time all go.
+        // and prepaid time all go. The forbidden hours are put hours away, whatever the wall clock says now.
+        await Players.CurfewAsync(Server, fromMinutes: 600, toMinutes: 660);
         var (agent, player) = await Players.SignedInAsync(Server);
         await Players.BirthDateAsync(Server, player, null);
         var (quoted, quote) = await agent.RawPostAsync("/api/v1/sessions/quote", new { pcId = agent.PcId, userId = player.Id, tariffId = Players.Standard, minutes = 60 });
@@ -110,15 +111,6 @@ public sealed class BirthDateTests(ServerFixture server) : LedgerCheckedTest(ser
         {
             Assert.Equal("2004-06-07", (await Players.ReadAsync(me, 200)).GetProperty("birthDate").GetString());
         }
-    }
-
-    [Fact]
-    public async Task By_day_a_player_without_a_date_starts_on_the_PC_without_questions()
-    {
-        // Owner's decision: sign in and play, no questions on the PC; the desk fills the date in.
-        var (agent, player) = await Players.SignedInAsync(Server);
-        await Players.BirthDateAsync(Server, player, null);
-        Assert.Equal(201, (await Players.StartAsync(agent, player)).Status);
     }
 
     [Fact]
