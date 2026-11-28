@@ -422,29 +422,22 @@ test.describe('lock screen', () => {
 });
 
 test.describe('player accounts', () => {
-  test('a member buys prepaid time only, and time-up never starts pay as you go', async ({ page }) => {
+  test('prepaid time that ran out never turns into pay as you go by itself: «Play on» does (D-115)', async ({
+    page,
+  }) => {
     await openPlaying(page);
-    // The prepaid time runs out.
+    // The prepaid time (sold at the desk) runs out.
     await simulate(page, 'sessionSeconds', 2);
-    const picker = page.getByRole('dialog', { name: en('wallet.chooseTariff') });
-    await expect(picker).toBeVisible({ timeout: 10_000 });
-    // No auto-start after time-up (the member still has money): the picker stays.
+    const gate = page.getByTestId('payg-gate');
+    await expect(gate.getByRole('heading', { name: en('session.endedTitle') })).toBeVisible({ timeout: 10_000 });
+    // No tariff picker any more, and nothing starts by itself while the member still has money.
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await page.waitForTimeout(1_500);
-    await expect(picker).toBeVisible();
     await expect(page).toHaveURL(/#\/lock$/);
 
-    // No pay-as-you-go choice for a player: minutes are bought in advance.
-    await expect(picker.getByRole('radio', { name: en('wallet.postpaid') })).toHaveCount(0);
-    await expect(picker.getByRole('radio', { name: en('wallet.prepaid') })).toHaveCount(0);
-    await expect(picker.getByText(en('session.prepaidHint'))).toBeVisible();
-    await expect(picker.getByRole('radiogroup', { name: en('session.minutes') })).toBeVisible();
-    // Priced by the server's quote: Standard, one hour.
-    await expect(picker.getByText(/12[,.\s  ]?000/).first()).toBeVisible();
-
-    await picker.getByRole('button', { name: en('lock.startPlaying') }).click();
+    await gate.getByRole('button', { name: en('session.payg.playOn') }).click();
     await playing(page);
-    // A prepaid session counts down (pay as you go would show the time used and the bill).
-    await expect(page.getByText(en('session.openEnded'), { exact: true })).toHaveCount(0);
+    await expect(page.getByTestId('payg-meter')).toBeVisible();
   });
 
   test('a session open on another PC: end it there and sign in here', async ({ page }) => {

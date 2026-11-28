@@ -213,7 +213,7 @@ export function sessionRoutes(app: FastifyInstance): void {
       // D-107/D-108: the player's own purchase needs the date of birth; a minor plays only outside the forbidden hours.
       // The offline replay (`startedAt`) records what the agent already let happen, as the server.
       const replay = optStr(b, 'startedAt') !== null;
-      if (!replay) checkCurfew(user, true);
+      if (!replay) checkCurfew(user);
       let mins: number;
       if (tariff.isPackage) {
         mins = tariff.packageMinutes ?? minutes ?? 0;
@@ -367,7 +367,7 @@ export function sessionRoutes(app: FastifyInstance): void {
       if (!s.isPrepaid) throw errors.conflict('postpaidSession');
       if (tariff.maxMinutes != null && s.purchasedSec / 60 + minutes > tariff.maxMinutes)
         throw errors.validation('minutes', 'max');
-      checkCurfew(user, true);
+      checkCurfew(user);
       checkCurfewEnd(user, Math.max(0, viewSession(s).secondsLeft), minutes);
       const cost = tariffPriceFor(tariff, minutes);
       if (timeFunds(user) < cost.amount) throw errors.insufficientFunds(cost, uzs(timeFunds(user)));

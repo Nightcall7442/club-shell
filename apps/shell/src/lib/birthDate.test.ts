@@ -1,14 +1,7 @@
 /** `pnpm --filter @clubshell/shell test` (Node's own runner, which strips the types itself). */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import {
-  ageOn,
-  birthDateProblem,
-  birthDateProblemOf,
-  birthYears,
-  composeBirthDate,
-  needsBirthDate,
-} from './birthDate.ts';
+import { ageOn, birthDateProblem, birthDateProblemOf, birthYears, composeBirthDate } from './birthDate.ts';
 
 describe('the date of birth (D-107)', () => {
   it('composes the three picks into a real date only', () => {
@@ -35,12 +28,8 @@ describe('the date of birth (D-107)', () => {
     assert.equal(birthDateProblemOf('weird'), 'format');
   });
 
-  it('offers the years of 5 to 100 years ago and asks members only', () => {
+  it('offers the years of 5 to 100 years ago', () => {
     const years = birthYears(new Date(2026, 10, 28));
     assert.deepEqual([years[0], years.at(-1), years.length], [2021, 1926, 96]);
-    assert.equal(needsBirthDate({ role: 'member', birthDate: null }), true);
-    assert.equal(needsBirthDate({ role: 'member', birthDate: '2001-01-01' }), false);
-    assert.equal(needsBirthDate({ role: 'guest' }), false);
-    assert.equal(needsBirthDate(null), false);
   });
 });

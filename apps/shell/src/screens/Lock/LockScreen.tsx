@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import clsx from 'clsx';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
-import type { Locale, Money, PcReadiness, Session, Tariff } from '@clubshell/contracts';
+import type { Locale, PcReadiness, Session } from '@clubshell/contracts';
 import { Background } from '@/components/layout/Background';
 import { NotificationCenter } from '@/components/layout/NotificationCenter';
 import { Avatar } from '@/components/ui/Avatar';
@@ -11,43 +11,32 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
-import { formatPrice, PriceNote } from '@/components/ui/PriceNote';
-import { Skeleton } from '@/components/ui/Skeleton';
 import { Spinner } from '@/components/ui/Spinner';
 import { Tabs, type TabItem } from '@/components/ui/Tabs';
 import { focusElement, useGamepad } from '@/hooks/useGamepad';
 import { useIdle } from '@/hooks/useIdle';
 import { useLocale } from '@/hooks/useLocale';
-import { usePrice } from '@/hooks/usePrice';
 import { useSession } from '@/hooks/useSession';
 import { trackScreen } from '@/lib/analytics';
-import { pickAutoStartTariff } from '@/lib/autoStart';
-import { payForTime, timeFunds } from '@/lib/bonus';
 import { onCardRead } from '@/lib/cardReader';
 import { errorDetails, errorReason } from '@/lib/errorText';
 import { formatDurationSec, formatMoney } from '@/lib/format';
-import { listPrice } from '@/lib/pricing';
-import { fetchQuote } from '@/lib/quotes';
 import { api, toShellApiError } from '@/lib/tauri';
-import { formatClock, serverNow } from '@/lib/time';
-import { selectIsGuest, selectPcReady, useAuthStore } from '@/store/auth';
+import { formatClock } from '@/lib/time';
+import { selectPcReady, useAuthStore } from '@/store/auth';
 import { describeError, useNotificationsStore } from '@/store/notifications';
 import { useGamesStore } from '@/store/games';
 import { useSessionStore } from '@/store/session';
 import { selectFeature, useSettingsStore } from '@/store/settings';
 import { useThemeStore } from '@/store/theme';
-import { useWalletStore } from '@/store/wallet';
 import { AdsCarousel } from '@/screens/Idle/AdsCarousel';
-import { describeWindow } from '@/screens/Idle/PriceList';
-import { tariffAvailableNow } from '@/lib/tariffs';
 import { ClubBrand } from '@/components/brand/ClubBrand';
 import { useScreenLook, useTintStyle } from '@/hooks/useClub';
 import { veil } from '@/lib/look';
-import { needsBirthDate } from '@/lib/birthDate';
-import { BirthDateModal } from './BirthDateModal';
 import { CardLogin } from './CardLogin';
 import { GuestCodeForm } from './GuestCodeForm';
 import { LoginForm, loginErrorMessage } from './LoginForm';
+import { PayAsYouGoGate } from './PayAsYouGo';
 import { PowerButtons } from './PowerButtons';
 import { StaffSignInButton } from './StaffSignIn';
 import { QrLogin } from './QrLogin';
@@ -302,459 +291,6 @@ export function StaffLockCard({ className }: { className?: string }): JSX.Elemen
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Logged in without a session → choose a tariff
-// ---------------------------------------------------------------------------------------------------------------------
-
-export interface StartSessionModalProps {
-  open: boolean;
-  onStarted?: (session: Session) => void;
-  onLogout?: () => void;
-}
-
-const MINUTE_OPTIONS = [30, 60, 90, 120, 180, 240, 300, 360];
-
-/** Purchasable minute presets of a tariff (a package has exactly one). */
-export function tariffMinuteOptions(tariff: Tariff): number[] {
-  if (tariff.isPackage) {
-    return [tariff.packageMinutes ?? tariff.minMinutes];
-  }
-  const max = tariff.maxMinutes ?? Number.POSITIVE_INFINITY;
-  const options = MINUTE_OPTIONS.filter((m) => m >= tariff.minMinutes && m <= max);
-  return options.length > 0 ? options : [tariff.minMinutes];
-}
-
-interface OptionCardProps {
-  selected: boolean;
-  onSelect: () => void;
-  title: string;
-  hint?: ReactNode;
-  disabled?: boolean;
-  children?: ReactNode;
-  className?: string;
-}
-
-function OptionCard({ selected, onSelect, title, hint, disabled, children, className }: OptionCardProps): JSX.Element {
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      data-nav="true"
-      disabled={disabled}
-      onClick={onSelect}
-      // The shared pick-one look (`.choice`, as for minute presets just below): accent edge and fill when chosen.
-      className={clsx(
-        'focus-ring choice flex flex-col items-start gap-1 rounded-lg px-4 py-3 text-left disabled:cursor-not-allowed disabled:opacity-50',
-        selected && 'choice-on',
-        className,
-      )}
-    >
-      <span className="text-lg font-bold leading-tight">{title}</span>
-      {hint && <span className="text-sm text-muted">{hint}</span>}
-      {children}
-    </button>
-  );
-}
-
-/** A tariff of the picker with its quoted price (an hour, or the package). */
-function TariffOption({
-  tariff,
-  selected,
-  available,
-  onSelect,
-}: {
-  tariff: Tariff;
-  selected: boolean;
-  available: boolean;
-  onSelect: () => void;
-}): JSX.Element {
-  const { t } = useTranslation();
-  const { locale } = useLocale();
-  const price = usePrice(tariff, null);
-  const amount = price ? formatPrice(price, locale) : formatMoney(tariff.pricePerHour, locale);
-  return (
-    <OptionCard
-      selected={selected}
-      onSelect={onSelect}
-      disabled={!available}
-      title={tariff.name}
-      hint={
-        tariff.isPackage
-          ? t('wallet.packageMinutes', { minutes: tariff.packageMinutes ?? tariff.minMinutes, price: amount })
-          : t('wallet.perHour', { price: amount })
-      }
-    >
-      {price?.discountPct ? <PriceNote view={price} /> : null}
-      {tariff.timeWindows.length > 0 && (
-        <span className="text-xs text-accent">
-          {tariff.timeWindows.map((w) => describeWindow(w, locale, t)).join(' · ')}
-        </span>
-      )}
-    </OptionCard>
-  );
-}
-
-/**
- * A guest without a session: the time is opened and paid at the desk (the Agent refuses a guest's own pay-as-you-go
- * start, and a guest has no balance for prepaid), so the picker sends them to the administrator instead of offering a
- * start they cannot pay for. The session the desk opens takes them in by itself (`session.updated`).
- */
-function GuestPayAtDesk({ open, onLogout }: { open: boolean; onLogout?: () => void }): JSX.Element {
-  const { t } = useTranslation();
-  const callAdminEnabled = useSettingsStore((s) => s.features.callAdmin);
-  const push = useNotificationsStore((s) => s.push);
-  const pushError = useNotificationsStore((s) => s.pushError);
-  const lastEnded = useSessionStore((s) => s.lastEnded);
-  const [calling, setCalling] = useState(false);
-
-  const callAdmin = async (): Promise<void> => {
-    setCalling(true);
-    try {
-      await api.system.callAdmin('help');
-      push({
-        id: 'call-admin',
-        title: t('notifications.callAdminSent'),
-        body: t('admin.adminOnWay'),
-        level: 'success',
-        source: 'system',
-      });
-    } catch (e) {
-      pushError(e, t('admin.callAdminTitle'));
-    } finally {
-      setCalling(false);
-    }
-  };
-
-  return (
-    <Modal
-      open={open}
-      onClose={() => undefined}
-      closeOnBackdrop={false}
-      closeOnEscape={false}
-      showClose={false}
-      size="md"
-      title={t('session.guestNoSession.title')}
-      description={t('session.guestNoSession.hint')}
-      footer={
-        <>
-          <Button variant="ghost" size="lg" onClick={onLogout}>
-            {t('lock.logoutInstead')}
-          </Button>
-          {callAdminEnabled && (
-            <Button variant="cta" size="lg" loading={calling} onClick={() => void callAdmin()}>
-              {t('lock.callAdmin')}
-            </Button>
-          )}
-        </>
-      }
-    >
-      {lastEnded && (
-        <div role="status" className="rounded-md bg-accent/15 px-4 py-3">
-          <p className="font-semibold text-accent">{t('session.endedTitle')}</p>
-          <p className="text-sm text-muted">{t(`session.endedReason.${lastEnded.reason}`)}</p>
-        </div>
-      )}
-    </Modal>
-  );
-}
-
-/**
- * The tariff picker of a member signed in without a session: time is bought in advance from the balance at the
- * server's price (`session.quote`). Pay as you go is not a choice here — it is the cash desk's, and the owner's one
- * auto-start right after a fresh sign-in ({@link pickAutoStartTariff}). A guest gets {@link GuestPayAtDesk}.
- */
-export function StartSessionModal({ open, onStarted, onLogout }: StartSessionModalProps): JSX.Element {
-  const isGuest = useAuthStore(selectIsGuest);
-  // D-107: a member without a date of birth gives it first — nothing can be bought without it.
-  const askBirthDate = useAuthStore((s) => needsBirthDate(s.user));
-  if (isGuest) return <GuestPayAtDesk open={open} onLogout={onLogout} />;
-  if (askBirthDate) return <BirthDateModal open={open} onLogout={onLogout} />;
-  return <MemberTariffPicker open={open} onStarted={onStarted} onLogout={onLogout} />;
-}
-
-function MemberTariffPicker({ open, onStarted, onLogout }: StartSessionModalProps): JSX.Element {
-  const { t } = useTranslation();
-  const { locale } = useLocale();
-  const tariffs = useWalletStore((s) => s.tariffs);
-  const loadTariffs = useWalletStore((s) => s.loadTariffs);
-  // The wallet follows `wallet.updated` and the 30 s poll; the user record is the sign-in's.
-  const walletBalance = useWalletStore((s) => s.balance?.amount ?? null);
-  const userBalance = useAuthStore((s) => s.user?.balance ?? null);
-  const balance = walletBalance ?? userBalance;
-  // D-106: the bonus account pays play time first.
-  const walletBonus = useWalletStore((s) => s.balance?.bonus ?? null);
-  const userBonus = useAuthStore((s) => s.user?.bonus ?? null);
-  const bonus = walletBonus ?? userBonus;
-  const armed = useAuthStore((s) => s.autoStartArmed);
-  const disarm = useAuthStore((s) => s.disarmAutoStart);
-  const { start, busy, lastEnded } = useSession();
-  const reload = useSessionStore((s) => s.load);
-  const push = useNotificationsStore((s) => s.push);
-  const pcZone = useSettingsStore((s) => s.pcInfo?.pc.zone ?? '');
-  const [tariffId, setTariffId] = useState<string | null>(null);
-  const [minutes, setMinutes] = useState(60);
-  const [loadState, setLoadState] = useState<'idle' | 'loading' | 'done'>('idle');
-  // D-111: why the start was refused, shown in the dialog itself (a toast would sit under the dialog's backdrop).
-  const [startError, setStartError] = useState<string | null>(null);
-
-  // Fresh defaults each time the picker opens.
-  useEffect(() => {
-    if (open) {
-      setTariffId(null);
-      setMinutes(60);
-      setStartError(null);
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (!open || tariffs.length > 0 || loadState !== 'idle') {
-      return;
-    }
-    setLoadState('loading');
-    void loadTariffs().finally(() => setLoadState('done'));
-  }, [open, tariffs.length, loadState, loadTariffs]);
-  const tariffsReady = tariffs.length > 0 || loadState === 'done';
-
-  // What can be bought right now: this PC's zone and the tariff's hours (club clock, minute resolution).
-  const [now, setNow] = useState(() => serverNow());
-  useEffect(() => {
-    if (!open) {
-      return undefined;
-    }
-    setNow(serverNow());
-    const timer = setInterval(() => setNow(serverNow()), 60_000);
-    return () => clearInterval(timer);
-  }, [open]);
-  const availableNow = useCallback((x: Tariff) => tariffAvailableNow(x, pcZone, now), [pcZone, now]);
-  const tariff = tariffs.find((x) => x.id === tariffId && availableNow(x)) ?? tariffs.find(availableNow) ?? null;
-  const options = useMemo(() => (tariff ? tariffMinuteOptions(tariff) : []), [tariff]);
-  const effectiveMinutes = options.includes(minutes) ? minutes : (options.find((m) => m >= 60) ?? options[0] ?? 60);
-  const price = usePrice(open ? tariff : null, effectiveMinutes);
-  const pay = price && balance ? payForTime(balance, bonus, price.amount) : null;
-  const notEnough = pay !== null && !pay.enough;
-  const after: Money | null = pay?.balanceAfter ?? null;
-
-  const submit = async (): Promise<void> => {
-    if (!tariff) {
-      return;
-    }
-    setStartError(null);
-    try {
-      const session = await start(tariff.id, true, effectiveMinutes);
-      onStarted?.(session);
-    } catch (e) {
-      const err = toShellApiError(e);
-      if (err.code === 'sessionAlreadyActive') {
-        void reload();
-      }
-      setStartError(describeError(err));
-    }
-  };
-
-  // The owner's auto-start: right after a fresh sign-in only, with money on the balance (or the bonus account, D-106),
-  // on the cheapest hourly tariff open now — pay as you go, which the server stops when the money runs out. Decided once, when
-  // the tariffs are in; the picker shows when it does not apply or the start fails.
-  const autoTariff = useMemo(
-    () =>
-      pickAutoStartTariff({
-        armed,
-        isGuest: false,
-        balance: balance ? timeFunds(balance, bonus).amount : null,
-        tariffs,
-        availableNow,
-      }),
-    [armed, balance, bonus, tariffs, availableNow],
-  );
-  const [autoState, setAutoState] = useState<'idle' | 'starting' | 'failed'>('idle');
-  useEffect(() => {
-    if (!open) {
-      setAutoState('idle');
-    }
-  }, [open]);
-  useEffect(() => {
-    if (!open || !armed || autoState !== 'idle' || !tariffsReady) {
-      return;
-    }
-    // One attempt per sign-in, whatever its outcome.
-    disarm();
-    if (!autoTariff) {
-      return;
-    }
-    setAutoState('starting');
-    start(autoTariff.id, false)
-      .then((session) => {
-        void fetchQuote(autoTariff.id, null)
-          .then(
-            (q) => q.total,
-            () => listPrice(autoTariff, null),
-          )
-          .then((perHour) =>
-            push({
-              id: 'auto-start',
-              title: t('session.autoStarted.title'),
-              body: t('session.autoStarted.body', { tariff: autoTariff.name, price: formatMoney(perHour, locale) }),
-              level: 'info',
-              ttlSec: 12,
-              source: 'local',
-            }),
-          );
-        onStarted?.(session);
-      })
-      .catch((e: unknown) => {
-        const err = toShellApiError(e);
-        if (err.code === 'sessionAlreadyActive') {
-          void reload();
-        }
-        // The picker opens next and says why (D-111): a toast would sit under its backdrop.
-        setStartError(describeError(err));
-        setAutoState('failed');
-      });
-  }, [open, armed, autoState, tariffsReady, autoTariff, disarm, start, onStarted, reload, push, t, locale]);
-  // Hidden while the auto-start decides or runs, so the picker does not flash under a session that is starting.
-  const deciding = armed && !tariffsReady && (balance ? timeFunds(balance, bonus).amount : 0) > 0;
-  const modalOpen = open && autoState !== 'starting' && !deciding;
-
-  return (
-    <Modal
-      open={modalOpen}
-      onClose={() => undefined}
-      closeOnBackdrop={false}
-      closeOnEscape={false}
-      showClose={false}
-      size="lg"
-      title={t('wallet.chooseTariff')}
-      description={t('session.noSessionHint')}
-      footer={
-        <>
-          <Button variant="ghost" size="lg" disabled={busy} onClick={onLogout}>
-            {t('lock.logoutInstead')}
-          </Button>
-          <Button variant="cta" size="lg" loading={busy} disabled={!tariff || notEnough} onClick={() => void submit()}>
-            {busy ? t('session.starting') : t('lock.startPlaying')}
-          </Button>
-        </>
-      }
-    >
-      {lastEnded && (
-        <div role="status" className="mb-4 rounded-md bg-accent/15 px-4 py-3">
-          <p className="font-semibold text-accent">{t('session.endedTitle')}</p>
-          <p className="text-sm text-muted">{t(`session.endedReason.${lastEnded.reason}`)}</p>
-        </div>
-      )}
-      {balance && (
-        <p className="mb-4 text-base text-muted">
-          {t('wallet.balance')}: <span className="tnum font-bold text-text">{formatMoney(balance, locale)}</span>
-          {bonus && bonus.amount > 0 && (
-            <>
-              {' · '}
-              {t('wallet.bonus')}: <span className="tnum font-bold text-accent">{formatMoney(bonus, locale)}</span>
-              <span className="block text-sm">{t('wallet.bonusOnlyTime')}</span>
-            </>
-          )}
-          <span className="block text-sm">{t('session.prepaidHint')}</span>
-        </p>
-      )}
-
-      {!tariffsReady ? (
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(13rem,1fr))] gap-3">
-          {[0, 1, 2].map((i) => (
-            <Skeleton key={i} height="7.5rem" className="rounded-lg" />
-          ))}
-        </div>
-      ) : tariffs.length === 0 ? (
-        <p className="py-6 text-center text-base text-muted">{t('idle.noTariffs')}</p>
-      ) : (
-        <div
-          role="radiogroup"
-          aria-label={t('wallet.tariffs')}
-          className="grid grid-cols-[repeat(auto-fit,minmax(13rem,1fr))] gap-3"
-        >
-          {tariffs.map((x) => (
-            <TariffOption
-              key={x.id}
-              tariff={x}
-              selected={tariff?.id === x.id}
-              available={availableNow(x)}
-              onSelect={() => {
-                setTariffId(x.id);
-                setStartError(null);
-              }}
-            />
-          ))}
-        </div>
-      )}
-
-      {tariff && !tariff.isPackage && (
-        <div className="mt-5">
-          <p className="mb-2 text-sm text-muted">{t('wallet.chooseMinutes')}</p>
-          <div role="radiogroup" aria-label={t('session.minutes')} className="flex flex-wrap gap-2">
-            {options.map((m) => (
-              <button
-                key={m}
-                type="button"
-                role="radio"
-                aria-checked={m === effectiveMinutes}
-                data-nav="true"
-                onClick={() => {
-                  setMinutes(m);
-                  setStartError(null);
-                }}
-                className={clsx(
-                  'focus-ring tnum h-11 rounded-md px-4 text-base font-semibold',
-                  m === effectiveMinutes ? 'choice choice-on' : 'choice',
-                )}
-              >
-                {formatDurationSec(m * 60)}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {tariff && price && (
-        <dl className="mt-5 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 rounded-md bg-text/5 px-4 py-3 text-base">
-          <dt className="text-muted">{t('wallet.tariff')}</dt>
-          <dd className="text-right font-semibold text-text">{tariff.name}</dd>
-          <dt className="text-muted">{t('wallet.estimatedCost')}</dt>
-          <dd className={clsx('tnum text-right font-bold text-text', price.loading && 'opacity-60')}>
-            {formatPrice(price, locale)}
-          </dd>
-          {(price.base || price.approximate) && (
-            <dd className="col-span-2 text-right">
-              <PriceNote view={price} />
-            </dd>
-          )}
-          {pay && pay.fromBonus.amount > 0 && (
-            <>
-              <dt className="text-muted">{t('wallet.fromBonus')}</dt>
-              <dd className="tnum text-right font-semibold text-accent">−{formatMoney(pay.fromBonus, locale)}</dd>
-            </>
-          )}
-          {after && (
-            <>
-              <dt className="text-muted">{t('wallet.balanceAfter')}</dt>
-              <dd className={clsx('tnum text-right font-semibold', notEnough ? 'text-danger' : 'text-success')}>
-                {formatMoney(after, locale)}
-              </dd>
-            </>
-          )}
-        </dl>
-      )}
-      {notEnough && (
-        <p role="alert" className="mt-3 text-base font-medium text-danger">
-          {t('wallet.notEnough')}
-        </p>
-      )}
-      {startError && (
-        <p role="alert" data-start-error className="mt-3 text-base font-medium text-danger">
-          {startError}
-        </p>
-      )}
-    </Modal>
-  );
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
 // Screen
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -825,7 +361,7 @@ const BellIcon = (
 
 /**
  * Sign-in / unlock screen (route `/lock`, outside the AppShell). Re-routes to the default screen as soon as an open,
- * unlocked session exists; shows the tariff picker when the user is logged in without a session; drops to `/idle`
+ * unlocked session exists; starts pay as you go when the user is logged in without a session (D-115); drops to `/idle`
  * after the idle timeout while nobody is signed in.
  */
 /**
@@ -1095,7 +631,6 @@ export default function LockScreen(): JSX.Element {
   useGamepad();
 
   const hasUser = user !== null;
-  const showTariffs = ready && pcReady && hasUser && !isOpen;
 
   // Signed in (the new account, or anyone), or the owner turned it off meanwhile: back to the sign-in card.
   useEffect(() => {
@@ -1302,6 +837,13 @@ export default function LockScreen(): JSX.Element {
               )
             ) : guestSeat && isOpen && !hasUser ? (
               <GuestCodeForm />
+            ) : hasUser && !isOpen ? (
+              // D-115: signed in without a session — pay as you go starts by itself; in the card, never a modal.
+              <PayAsYouGoGate onLogout={() => void logout('user')} />
+            ) : hasUser ? (
+              <div className="flex justify-center py-16">
+                <Spinner size="xl" />
+              </div>
             ) : registering && !hasUser ? (
               <>
                 <h1 className="mb-[clamp(0.875rem,2.2vh,1.5rem)] text-center font-display text-3xl font-light leading-tight tracking-tight text-text">
@@ -1388,7 +930,6 @@ export default function LockScreen(): JSX.Element {
         </footer>
       </div>
 
-      <StartSessionModal open={showTariffs} onLogout={() => void logout('user')} />
       <ElsewhereDialog />
       <NotificationCenter />
     </div>

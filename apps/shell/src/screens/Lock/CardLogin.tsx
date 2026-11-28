@@ -78,7 +78,7 @@ export function CardLogin({ onSuccess, className, tapped = null }: CardLoginProp
         return;
       }
       const target = e.target instanceof HTMLElement ? e.target : null;
-      // Someone signed in (the tariff picker is over this form), another field or a dialog has the keys: not ours.
+      // Someone signed in (the pay-as-you-go card replaced this form), another field or a dialog has the keys: not ours.
       if (
         useAuthStore.getState().user !== null ||
         target?.closest('input, textarea, select, [contenteditable], [role="dialog"]')

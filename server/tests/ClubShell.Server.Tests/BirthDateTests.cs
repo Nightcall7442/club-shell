@@ -7,8 +7,9 @@ namespace ClubShell.Server.Tests;
 /// The date of birth (D-107): required at the desk's registration (<c>400 birthDate required|format|future|min|max</c>),
 /// returned with the age and the minor mark in the client list, the card and the picker; the desk sets or changes it on an
 /// older account, journaled (<c>clientBirthDate</c>, in the control report's <c>birthDates</c>); the player gives it once on
-/// the PC (<c>PATCH /users/{id} {birthDate}</c>), then <c>403 birthDateLocked</c>; the player's own purchase needs it
-/// (<c>403 policyDenied birthDateRequired</c>). (The player's own registration on the PC: <see cref="SelfSignupTests"/>.)
+/// the PC (<c>PATCH /users/{id} {birthDate}</c>), then <c>403 birthDateLocked</c>; the player's own purchase needs it only in
+/// the minors' forbidden hours (<c>403 policyDenied birthDateRequired</c>; D-107 as changed by the owner in 1.0.32). (The
+/// player's own registration on the PC: <see cref="SelfSignupTests"/>.)
 /// </summary>
 public sealed class BirthDateTests(ServerFixture server) : LedgerCheckedTest(server), IClassFixture<ServerFixture>
 {
@@ -58,16 +59,24 @@ public sealed class BirthDateTests(ServerFixture server) : LedgerCheckedTest(ser
     }
 
     [Fact]
-    public async Task The_player_gives_the_date_once_and_cannot_change_it()
+    public async Task Without_a_date_the_player_plays_on_the_PC_outside_the_curfew_only()
     {
+        // D-107 (owner, 1.0.32): nothing is asked on the PC; a missing date refuses nothing by day — the quote, pay as you go
+        // and prepaid time all go.
         var (agent, player) = await Players.SignedInAsync(Server);
         await Players.BirthDateAsync(Server, player, null);
+        var (quoted, quote) = await agent.RawPostAsync("/api/v1/sessions/quote", new { pcId = agent.PcId, userId = player.Id, tariffId = Players.Standard, minutes = 60 });
+        Assert.True(quoted == 200, $"expected 200, got {quoted}: {quote}");
 
-        // Without it the player's own purchase is refused in the forbidden hours only (unknown age, D-108).
+        Assert.Equal(201, (await Players.StartAsync(agent, player, prepaid: false)).Status);
+
+        // In the forbidden hours the age is unknown: refused (the desk gives the date).
+        var (night, other) = await Players.SignedInAsync(Server);
+        await Players.BirthDateAsync(Server, other, null);
         await Players.CurfewAsync(Server);
         try
         {
-            var (status, body) = await Players.StartAsync(agent, player);
+            var (status, body) = await Players.StartAsync(night, other, prepaid: false);
             Assert.Equal(403, status);
             Assert.Equal("birthDateRequired", PurchaseRulesTests.Details(body).GetProperty("rule").GetString());
         }
@@ -75,6 +84,13 @@ public sealed class BirthDateTests(ServerFixture server) : LedgerCheckedTest(ser
         {
             await Players.ExecuteAsync(Server, "UPDATE clubs SET settings = settings - 'limits'");
         }
+    }
+
+    [Fact]
+    public async Task The_player_gives_the_date_once_and_cannot_change_it()
+    {
+        var (agent, player) = await Players.SignedInAsync(Server);
+        await Players.BirthDateAsync(Server, player, null);
 
         Assert.Equal(400, (int)(await PatchAsync(agent, player, new { birthDate = "2999-01-01" })).StatusCode);
         using (var given = await PatchAsync(agent, player, new { birthDate = "2004-06-07" }))
@@ -94,8 +110,6 @@ public sealed class BirthDateTests(ServerFixture server) : LedgerCheckedTest(ser
         {
             Assert.Equal("2004-06-07", (await Players.ReadAsync(me, 200)).GetProperty("birthDate").GetString());
         }
-
-        Assert.Equal(201, (await Players.StartAsync(agent, player)).Status);
     }
 
     [Fact]

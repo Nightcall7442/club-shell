@@ -419,8 +419,8 @@ function isoDay(d: Date): string {
 }
 
 /**
- * `?birth=none` in the URL: the signed-in member has no date of birth yet (D-107: the Shell asks for it before time is
- * bought); `?birth=minor` — a 14-year-old (D-108).
+ * `?birth=none` in the URL: the signed-in member has no date of birth (an account made before D-107: nothing is asked on
+ * the PC, it only matters in the minors' forbidden hours); `?birth=minor` — a 14-year-old (D-108).
  */
 function withBirth(user: User): User {
   if (typeof window === 'undefined' || user.role === 'guest') return user;
@@ -434,6 +434,17 @@ function withBirth(user: User): User {
 }
 
 /**
+ * `?money=none` in the URL: the signed-in member has nothing on the balance nor on the bonus account (D-115: «Пополните
+ * баланс на кассе», and a `simulate.counterTopUp` starts pay as you go by itself).
+ */
+function withMoney(user: User): User {
+  if (typeof window === 'undefined' || user.role === 'guest') return user;
+  return new URLSearchParams(window.location.search).get('money') === 'none'
+    ? { ...user, balance: uzs(0), bonus: uzs(0) }
+    : user;
+}
+
+/**
  * `?curfew=now` in the URL: the minors' forbidden hours are on now (D-108), as the server would refuse; `?curfew=soon` —
  * they start in 30 minutes, so a longer purchase is refused with what still fits.
  */
@@ -442,11 +453,17 @@ function curfewMode(): 'now' | 'soon' | null {
   return raw === 'now' || raw === 'soon' ? raw : null;
 }
 
-/** The server's rule 5 (D-107/D-108) for the player's own purchase of `minutes` on top of `leftSec`. */
+/**
+ * The server's rule 5 (D-107/D-108) for the player's own purchase of `minutes` on top of `leftSec`. Without a date of
+ * birth the age is unknown: refused in the forbidden hours only (the owner's change in 1.0.32), never taken for an adult.
+ */
 function checkCurfew(user: User, minutes: number | null, leftSec = 0): void {
   if (user.role === 'guest') return;
   if (!user.birthDate) {
-    mockError('policyDenied', 'Укажите дату рождения', { rule: 'birthDateRequired', reason: 'birthDateRequired' });
+    if (curfewMode() === 'now') {
+      mockError('policyDenied', 'Укажите дату рождения', { rule: 'birthDateRequired', reason: 'birthDateRequired' });
+    }
+    return;
   }
   const d = new Date();
   const [y, m, day] = user.birthDate.split('-').map(Number) as [number, number, number];
@@ -475,7 +492,7 @@ function setUser(user: User): void {
   if (mockState.user && mockState.user.id !== user.id) {
     leaveAccount();
   }
-  mockState.user = clone(withBirth(user));
+  mockState.user = clone(withMoney(withBirth(user)));
   mockState.expiresAt = isoIn(3600);
   mockState.balance = balanceFor(mockState.user);
   // The server sends the bonus account with the player (D-106).
@@ -800,6 +817,11 @@ function tick(): void {
           s.warningsSent = step.sent;
           if (step.warn !== null) {
             emitWarning(s, step.warn);
+          }
+          // As the server's tick (D-10): the minute the money cannot pay for does not start — the session ends there.
+          if (tariffPriceFor(tariff, Math.ceil((s.secondsUsed + 1) / 60)).amount > available) {
+            endSession('timeUp');
+            return;
           }
         }
       }
@@ -1259,6 +1281,13 @@ export const simulate = {
     clearUser();
     persistAuth(null);
     emitMock('agent://auth.expired', { reason });
+  },
+  /** The session has run `seconds` (pay as you go: what it costs so far follows on the next tick). */
+  playedSeconds(seconds: number): void {
+    if (mockState.session) {
+      mockState.session.secondsUsed = seconds;
+      emitSession();
+    }
   },
   sessionSeconds(seconds: number): void {
     if (mockState.session) {
