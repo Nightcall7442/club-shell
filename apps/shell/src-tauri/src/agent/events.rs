@@ -232,7 +232,7 @@ mod tests {
             agent_event_name(ev::SYS_READINESS_CHANGED),
             "agent://sys:readinessChanged"
         );
-        assert_eq!(ev::ALL.len(), 22);
+        assert_eq!(ev::ALL.len(), 23);
     }
 
     #[test]

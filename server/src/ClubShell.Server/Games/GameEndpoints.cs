@@ -20,7 +20,7 @@ namespace ClubShell.Server.Games;
 /// zones left out (SHELL_CHANGES 43), games that need Vanguard or FACEIT left out on a PC whose last heartbeat says it
 /// cannot run them (D-74), ETag <c>"g&lt;catalog_version&gt;-&lt;hash(page, zone, player's lastPlayedAt, missing anti-cheats)&gt;"</c>,
 /// pages up to 1000), <c>getGame</c> and <c>sendLaunchReport</c>. <c>X-User-Token</c> only fills <c>lastPlayedAt</c> — the
-/// newest successful launch of the player — and an invalid one is ignored. <c>settingsPaths</c> never leaves the server.
+/// newest successful launch of the player — and an invalid one is ignored. <c>settingsPaths</c> go to the agent (D-114).
 /// The zone is the PC's own (<c>pcs.zone</c>, what the owner set in the hall), not the <c>zone</c> the agent sends: the
 /// agent's copy of it may be stale. A game with zones is offered only in them; one without, in every zone. The trailer
 /// (<c>videoUrl</c>) is the club server's stored copy once it has one, with the original link as <c>videoSourceUrl</c>
@@ -78,7 +78,7 @@ public static class GameEndpoints
         var (p, size) = whole ? (1, 0) : Paging.Normalize(page, pageSize ?? "1000", MaxPageSize);
         var view = whole ? "all" : $"{p}x{size}";
         var lastPlayed = string.Join(',', played.OrderBy(g => g.Key).Select(g => $"{g.Key:N}={g.Value.ToUnixTimeMilliseconds()}"));
-        var tag = $"g{version}-{Hash($"{view}|{zone}|{lastPlayed}{missing.Tag}")}";
+        var tag = $"g{version}-{Hash($"{view}|{zone}|{lastPlayed}{missing.Tag}|p{SettingsPresets.Version}")}";
         if (AgentEndpoints.NotModified(context, tag))
         {
             return Results.StatusCode(StatusCodes.Status304NotModified);
@@ -88,14 +88,14 @@ public static class GameEndpoints
         var hidden = settings?.Hidden?.ToHashSet() ?? [];
         var stored = await TrailerStore.RowsAsync(c, pc.ClubId);
         var order = settings?.Order ?? [];
-        var all = (await c.QueryAsync<(Guid Id, string Data)>(
+        var all = (await c.QueryAsync<CatalogRow>(
                 """
-                SELECT id, data::text FROM games
+                SELECT id, data::text AS data, settings_paths FROM games
                 WHERE club_id = @ClubId AND deleted_at IS NULL AND (zones IS NULL OR cardinality(zones) = 0 OR @zone = ANY(zones))
                 """,
                 new { pc.ClubId, zone }))
             .Where(g => !hidden.Contains(g.Id))
-            .Select(g => trailers.Apply(JsonDefaults.Deserialize<Game>(g.Data)!, stored.GetValueOrDefault(g.Id)) with
+            .Select(g => WithSettingsPaths(trailers.Apply(JsonDefaults.Deserialize<Game>(g.Data)!, stored.GetValueOrDefault(g.Id)), g.SettingsPaths) with
             {
                 LastPlayedAt = played.TryGetValue(g.Id, out var at) ? at : null,
             })
@@ -114,12 +114,34 @@ public static class GameEndpoints
     {
         var pc = context.Features.GetRequiredFeature<AgentContext>().Pc;
         await using var c = await db.OpenConnectionAsync();
-        var data = await c.QuerySingleOrDefaultAsync<string>(
-            "SELECT data::text FROM games WHERE id = @id AND club_id = @ClubId AND deleted_at IS NULL", new { id, pc.ClubId })
+        var row = await c.QuerySingleOrDefaultAsync<CatalogRow>(
+            "SELECT id, data::text AS data, settings_paths FROM games WHERE id = @id AND club_id = @ClubId AND deleted_at IS NULL", new { id, pc.ClubId })
             ?? throw ApiException.NotFound("game");
         var played = await LastPlayedAsync(c, context.Features.Get<UserContext>()?.UserId, id);
-        var game = trailers.Apply(JsonDefaults.Deserialize<Game>(data)!, await TrailerStore.RowAsync(c, id));
+        var game = WithSettingsPaths(trailers.Apply(JsonDefaults.Deserialize<Game>(row.Data)!, await TrailerStore.RowAsync(c, id)), row.SettingsPaths);
         return TypedResults.Ok(game with { LastPlayedAt = played.TryGetValue(id, out var at) ? at : null });
+    }
+
+    /// <summary>
+    /// D-114: the agent needs <c>settingsPaths</c> to carry the player's settings for the game (they used to stay on the
+    /// server, so nothing was ever carried). The owner's list, else the preset for the game's launcher and app id
+    /// (<see cref="SettingsPresets.Effective"/>); left out when there are none.
+    /// </summary>
+    public static Game WithSettingsPaths(Game game, string[]? stored)
+    {
+        var launcher = JsonNamingPolicy.CamelCase.ConvertName(game.Launcher.ToString());
+        var (paths, _) = SettingsPresets.Effective(stored, launcher, game.LauncherAppId);
+        return game with { SettingsPaths = paths.Count > 0 ? paths : null };
+    }
+
+    /// <summary>A <c>games</c> row (properties: Dapper hands <c>text[]</c> to a constructor as <see cref="Array"/>).</summary>
+    private sealed class CatalogRow
+    {
+        public Guid Id { get; init; }
+
+        public string Data { get; init; } = "{}";
+
+        public string[]? SettingsPaths { get; init; }
     }
 
     /// <summary>

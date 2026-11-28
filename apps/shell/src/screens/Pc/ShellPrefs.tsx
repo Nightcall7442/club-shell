@@ -211,6 +211,22 @@ export function ThemeCard(): JSX.Element {
   return (
     <SettingsSection title={t('settings.theme')} description={account ? t('settings.savedToAccount') : undefined}>
       <ThemePicker />
+      {account && <AccountSyncLine />}
     </SettingsSection>
+  );
+}
+
+/** D-114: whether the member's last change reached their account — «Настройки сохранены» or the error. */
+function AccountSyncLine(): JSX.Element | null {
+  const { t, i18n } = useTranslation();
+  const sync = useSettingsStore((s) => s.prefsSync);
+  if (!sync || (sync.state !== 'saved' && sync.state !== 'failed')) {
+    return null;
+  }
+  const time = new Date(sync.at).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' });
+  return (
+    <p role="status" className={clsx('mt-4 text-sm', sync.state === 'saved' ? 'text-success' : 'text-warning')}>
+      {sync.state === 'saved' ? t('sync.prefsSaved', { time }) : t('sync.prefsFailedBody')}
+    </p>
   );
 }

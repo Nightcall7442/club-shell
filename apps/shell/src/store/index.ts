@@ -8,6 +8,7 @@ import type { PcReadiness, Session } from '@clubshell/contracts';
 import i18n, { initI18n } from '@/i18n';
 import { shouldAdoptSignIn } from '@/lib/idlePolicy';
 import { log } from '@/lib/logger';
+import { syncToast } from '@/lib/playerSync';
 import { clearQuoteCache } from '@/lib/quotes';
 import { api, events, isTauri } from '@/lib/tauri';
 import { setAccentOverride, setDisplayFont } from '@/theme/themes';
@@ -291,6 +292,15 @@ function wireListeners(): void {
     }),
     // D-86: a member's own theme, language, volume and favourites at sign-in, the PC's own back at sign-out.
     events.on('settings.changed', (s) => void settings().applyPushed(s)),
+    // D-114: the member's settings reached their account (or not): «Настройки сохранены» or the error.
+    events.on('sync.status', (e) => {
+      const previous = settings().onSyncStatus(e);
+      const running = new Set(games().running.map((r) => r.gameId));
+      const toast = syncToast(e, previous, running, t);
+      if (toast) {
+        notify().push(toast);
+      }
+    }),
     events.on('saves.status', (e) => {
       const before = games().saves;
       games().onSavesStatus(e);

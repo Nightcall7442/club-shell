@@ -287,6 +287,27 @@ export interface PinVerifyRequest {
   pin: string;
 }
 
+/**
+ * The player's pointer settings kept on their account (D-114), as the Shell's `pc_mouse_set` takes them: Windows
+ * pointer speed 1–20, "enhance pointer precision", double-click time 200–900 ms.
+ */
+export interface PlayerMouse {
+  /** Pointer speed 1–20 (Windows' default is 10). */
+  speed: number;
+  /** Pointer acceleration ("enhance pointer precision"). */
+  enhancePrecision: boolean;
+  /** Double-click time, 200–900 ms. */
+  doubleClickMs: number;
+}
+/** Slowest pointer speed. */
+export const PLAYER_MOUSE_MIN_SPEED = 1;
+/** Fastest pointer speed. */
+export const PLAYER_MOUSE_MAX_SPEED = 20;
+/** Shortest double-click time. */
+export const PLAYER_MOUSE_MIN_DOUBLE_CLICK_MS = 200;
+/** Longest double-click time. */
+export const PLAYER_MOUSE_MAX_DOUBLE_CLICK_MS = 900;
+
 /** Body of `profile.update` and `PATCH /users/{userId}`; all fields optional. */
 export interface ProfileUpdateRequest {
   /** New display name. */
@@ -479,6 +500,11 @@ export interface UserPrefs {
   showMetricsOverlay?: boolean | null;
   /** Starred games and apps (`game:<id>`, `app:<id>`) in the order starred; `null` reads as none. */
   favorites?: string[] | null;
+  /**
+   * The pointer settings the player chose in Profile → Settings (D-114); the Shell applies them at sign-in on any PC
+   * and the club's own come back at sign-out. `null` = not chosen.
+   */
+  mouse?: PlayerMouse | null;
 }
 /** Most favourites one player keeps. */
 export const USER_PREFS_MAX_FAVORITES = 60;

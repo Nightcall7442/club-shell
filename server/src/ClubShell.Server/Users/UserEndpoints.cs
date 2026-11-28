@@ -69,8 +69,8 @@ public sealed class UserRow
 /// <summary>
 /// The player's own profile (S2): <c>getUser</c>, <c>updateUser</c>, <c>getUserStats</c>, <c>getUserAchievements</c>,
 /// <c>getUserLoyalty</c>, and beyond the contract <c>POST /users/{userId}/pin/verify</c> and
-/// <c>/users/{userId}/game-settings</c> — list <c>{items:[]}</c> and <c>DELETE</c> 204, the rest 501 (DESIGN §1: player
-/// settings are not stored in v1) — and <c>/users/{userId}/prefs</c>, the player's Shell preferences and favourites (D-86).
+/// <c>/users/{userId}/game-settings</c> (<see cref="PlayerSettingsEndpoints"/>, D-114) and <c>/users/{userId}/prefs</c>, the
+/// player's Shell preferences and favourites (D-86).
 /// </summary>
 public static partial class UserEndpoints
 {
@@ -90,15 +90,11 @@ public static partial class UserEndpoints
         own.MapGet("/stats", StatsAsync);
         own.MapGet("/achievements", () => TypedResults.Ok(new ProfileAchievementsResponse([])));
         own.MapGet("/loyalty", LoyaltyAsync);
-        own.MapGet("/game-settings", () => TypedResults.Ok(new PlayerSettingsListResponse([])));
-        own.MapDelete("/game-settings/{gameId:guid}", () => Results.NoContent());
         own.MapGet("/prefs", PrefsAsync);
         own.MapPut("/prefs", SavePrefsAsync);
 
-        var setting = api.MapGroup("/game-settings/{gameId:guid}").WithMetadata(new AuthRequirement(AuthMode.Agent));
-        setting.MapGet("", (RequestDelegate)(_ => throw ApiException.NotImplemented("getPlayerSettings")));
-        setting.MapPut("", (RequestDelegate)(_ => throw ApiException.NotImplemented("commitPlayerSettings")));
-        setting.MapPost("/upload-target", (RequestDelegate)(_ => throw ApiException.NotImplemented("getPlayerSettingsUploadTarget")));
+        // D-114: the player's game settings (they answered 501 until 1.0.32).
+        app.MapPlayerSettingsEndpoints();
     }
 
     private static async Task<User> LoadAsync(NpgsqlConnection c, HttpContext context, Guid userId)

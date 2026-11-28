@@ -1,4 +1,5 @@
 using System.Text.Json;
+using ClubShell.Agent.Games.Saves;
 using ClubShell.Agent.Ipc;
 using ClubShell.Agent.Policy;
 using ClubShell.Agent.Session;
@@ -90,6 +91,7 @@ public sealed class PlayerSavesService : IPlayerSaves, IHostedService
     private readonly IIpcEventPublisher? _events;
     private readonly IGameSessionCleanup? _games;
     private readonly Func<bool> _helperInstalled;
+    private readonly IPlayerSettingsFlush? _settingsFlush;
     private readonly object _gate = new();
     private Attachment? _current;
 
@@ -115,8 +117,10 @@ public sealed class PlayerSavesService : IPlayerSaves, IHostedService
         ILogger<PlayerSavesService> logger,
         IIpcEventPublisher? events = null,
         IGameSessionCleanup? games = null,
-        Func<bool>? helperInstalled = null)
+        Func<bool>? helperInstalled = null,
+        IPlayerSettingsFlush? settingsFlush = null)
     {
+        _settingsFlush = settingsFlush;
         ArgumentNullException.ThrowIfNull(channel);
         ArgumentNullException.ThrowIfNull(kiosk);
         ArgumentNullException.ThrowIfNull(settings);
@@ -169,7 +173,8 @@ public sealed class PlayerSavesService : IPlayerSaves, IHostedService
         {
             lock (_gate)
             {
-                return _current is not null;
+                // The player's game settings going to the server hold the profile and the reboot the same way (D-114).
+                return _current is not null || _settingsFlush?.Busy == true;
             }
         }
     }
@@ -289,6 +294,9 @@ public sealed class PlayerSavesService : IPlayerSaves, IHostedService
     /// <inheritdoc />
     public void BeginRelease(SessionEndReason reason, bool closeGames)
     {
+        // D-114: whatever the helper does (or with none installed), the player's game settings are saved to their account
+        // before the profile is reset — every session end and sign-out passes here.
+        _settingsFlush?.BeginFlush(reason.ToString());
         lock (_gate)
         {
             if (_current is { Release: null } current)
@@ -342,6 +350,20 @@ public sealed class PlayerSavesService : IPlayerSaves, IHostedService
 
     /// <inheritdoc />
     public async Task<bool> WaitReleasedAsync(TimeSpan max, CancellationToken cancellationToken)
+    {
+        long started = _clock.GetTimestamp();
+        bool saves = await WaitDetachedAsync(max, cancellationToken).ConfigureAwait(false);
+        if (_settingsFlush is null)
+        {
+            return saves;
+        }
+
+        TimeSpan left = max - _clock.GetElapsedTime(started);
+        bool settings = await _settingsFlush.WaitFlushedAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
+        return saves && settings;
+    }
+
+    private async Task<bool> WaitDetachedAsync(TimeSpan max, CancellationToken cancellationToken)
     {
         Attachment? current;
         lock (_gate)

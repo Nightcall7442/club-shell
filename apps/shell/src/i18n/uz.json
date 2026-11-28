@@ -1676,7 +1676,8 @@
       "nvidia": "NVIDIA videokartasi",
       "amd": "AMD videokartasi",
       "intel": "Intel grafikasi"
-    }
+    },
+    "mouseAccountHint": "Hisobingizda saqlanadi va klubning istalgan kompyuterida qo‘llanadi; chiqqaningizdan keyin klub sozlamalari qaytadi"
   },
   "pcDisplay": {
     "units": {
@@ -1796,5 +1797,16 @@
     },
     "walletHint": "Vaqt sotib olish uchun tugʻilgan sanangizni koʻrsating.",
     "walletAction": "Tugʻilgan sanani koʻrsatish"
+  },
+  "sync": {
+    "prefsSaved": "Sozlamalar hisobingizda saqlandi · {{time}}",
+    "prefsFailed": "Sozlamalar hali hisobingizda saqlanmadi",
+    "prefsFailedBody": "Klub serveri bilan aloqa yo‘q — aloqa tiklanishi bilan saqlaymiz",
+    "gameSaved": "{{title}} sozlamalari saqlandi",
+    "gameFailed": "{{title}} sozlamalari hali saqlanmadi",
+    "gameFailedBody": "Ular shu kompyuterda qoldi va server bilan aloqa tiklanishi bilan hisobingizga yuboriladi",
+    "gameTooLarge": "{{title}} sozlamalari juda katta",
+    "gameTooLargeBody": "Ularni hisobda saqlab bo‘lmaydi — administratorga ayting",
+    "gameRestored": "{{title}} sozlamalaringiz yuklandi"
   }
 }

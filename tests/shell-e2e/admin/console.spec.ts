@@ -1175,7 +1175,8 @@ test('the owner sees and edits where a game keeps player settings', async ({ pag
   await expect(cs2.getByRole('button', { name: 'Пути заданы' })).toBeVisible();
 
   const rust = page.getByRole('row').filter({ hasText: 'Rust' });
-  await rust.getByRole('button', { name: 'Не заданы' }).click();
+  // D-114: the real server gives Rust its preset of paths; the mock keeps none.
+  await rust.getByRole('button', { name: /^(Не заданы|Шаблон)$/ }).click();
   await page.getByLabel('Пути к настройкам игрока').fill('%APPDATA%\\Rust\\cfg');
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
   await expect(rust.getByRole('button', { name: 'Пути заданы' })).toBeVisible();

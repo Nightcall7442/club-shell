@@ -28,7 +28,7 @@ public sealed record AdminGame(
     IReadOnlyList<string> SettingsPaths, string? LauncherAppId = null, string? ExePath = null, string? Args = null, string Description = "",
     bool Custom = false, string? VideoUrl = null, IReadOnlyList<string>? Zones = null, IReadOnlyList<GameRegistryValue>? RegistryValues = null,
     bool RunAsInvoker = false, AdminElevationFailure? ElevationFailure = null, AdminTrailer? Trailer = null,
-    bool RunAsAdmin = false, IReadOnlyList<string>? GameProcessNames = null);
+    bool RunAsAdmin = false, IReadOnlyList<string>? GameProcessNames = null, bool SettingsPathsPreset = false);
 
 /// <summary>
 /// The newest launch of the game refused for want of administrator rights since the card was last saved (SHELL_CHANGES 96,
@@ -70,6 +70,8 @@ public static partial class CatalogAdminEndpoints
     {
         var api = app.MapApiGroup("/api/v1/admin/games");
         api.MapGet("", ListAsync).WithMetadata(new AuthRequirement(AuthMode.Staff));
+        api.MapGet("/settings-presets", () => AdminJson.Ok(new { items = Games.SettingsPresets.All }))
+            .WithMetadata(new AuthRequirement(AuthMode.Staff));
         api.MapPost("", AddAsync).WithMetadata(new AuthRequirement(AuthMode.Staff, OwnerOnly: true));
         api.MapPut("/{id}", SaveAsync).WithMetadata(new AuthRequirement(AuthMode.Staff, OwnerOnly: true));
         api.MapPatch("/{id}", SettingsPathsAsync).WithMetadata(new AuthRequirement(AuthMode.Staff, OwnerOnly: true));
@@ -227,38 +229,67 @@ public static partial class CatalogAdminEndpoints
             throw ApiException.Validation("body", "schema", "JSON object expected");
         }
 
-        if (!body.TryGetProperty("settingsPaths", out var raw) || raw.ValueKind == JsonValueKind.Null)
+        // D-114: {resetToPreset: true} forgets the owner's list, so the game takes its preset again (SettingsPresets).
+        var reset = body.TryGetProperty("resetToPreset", out var resetRaw) && resetRaw.ValueKind == JsonValueKind.True;
+        string[]? paths = null;
+        if (!reset)
         {
-            throw ApiException.Validation("settingsPaths", "required");
+            if (!body.TryGetProperty("settingsPaths", out var raw) || raw.ValueKind == JsonValueKind.Null)
+            {
+                throw ApiException.Validation("settingsPaths", "required");
+            }
+
+            if (raw.ValueKind != JsonValueKind.Array)
+            {
+                throw ApiException.Validation("settingsPaths", "format");
+            }
+
+            paths = [.. raw.EnumerateArray().Where(p => p.ValueKind == JsonValueKind.String).Select(p => p.GetString()!.Trim())
+                .Where(p => p.Length is > 0 and <= 260).Take(10)];
+
+            // Players share the PCs: a launcher's sign-in must never travel with the settings (D-114).
+            if (paths.FirstOrDefault(GameSettingsPaths.HoldsCredentials) is { } credentials)
+            {
+                throw new ApiException(StatusCodes.Status400BadRequest, Contracts.Errors.ErrorCode.Validation, "This path holds a launcher's sign-in",
+                    new { field = "settingsPaths", reason = "credentials", path = credentials });
+            }
+
+            if (paths.FirstOrDefault(GameSettingsPaths.IsBareAnchor) is { } broad)
+            {
+                throw new ApiException(StatusCodes.Status400BadRequest, Contracts.Errors.ErrorCode.Validation, "A whole profile or game folder is not one game's settings",
+                    new { field = "settingsPaths", reason = "tooBroad", path = broad });
+            }
         }
 
-        if (raw.ValueKind != JsonValueKind.Array)
-        {
-            throw ApiException.Validation("settingsPaths", "format");
-        }
-
-        string[] paths = [.. raw.EnumerateArray().Where(p => p.ValueKind == JsonValueKind.String).Select(p => p.GetString()!.Trim())
-            .Where(p => p.Length is > 0 and <= 260).Take(10)];
         var gameId = Guid.TryParse(id, out var parsed) ? parsed : throw ApiException.NotFound("game");
         IReadOnlyList<(Guid PcId, ServerCommandEnvelope Command)> queued;
+        (string Title, string? Launcher, string? AppId) game;
         await using (var c = await db.OpenConnectionAsync())
         await using (var tx = await c.BeginTransactionAsync())
         {
             var now = clock.GetUtcNow();
-            var title = await c.QuerySingleOrDefaultAsync<string>(
+
+            // An empty list is the owner's «не переносить» (kept as '{}'); NULL is "never set": the preset applies.
+            game = await c.QuerySingleOrDefaultAsync<(string, string?, string?)?>(
                 """
-                UPDATE games SET settings_paths = @stored, origin = 'club', updated_at = @now
+                UPDATE games SET settings_paths = @paths, origin = 'club', updated_at = @now
                 WHERE id = @gameId AND club_id = @ClubId AND deleted_at IS NULL
-                RETURNING title
+                RETURNING title, data ->> 'launcher', data ->> 'launcherAppId'
                 """,
-                new { gameId, staff.ClubId, stored = paths.Length > 0 ? paths : null, now }, tx)
+                new { gameId, staff.ClubId, paths, now }, tx)
                 ?? throw ApiException.NotFound("game");
-            await Audit.WriteAsync(c, tx, staff, now, "gameSettingsPaths", detail: title, meta: new { gameId, paths = paths.Length });
+            await Audit.WriteAsync(c, tx, staff, now, "gameSettingsPaths", detail: game.Title, meta: new { gameId, paths = paths?.Length, preset = reset });
             queued = await ChangedAsync(c, tx, commands, hub, staff, now);
             await tx.CommitAsync();
         }
 
         await ConfigRefresh.SendAsync(commands, queued);
+        if (reset)
+        {
+            var effective = Games.SettingsPresets.Effective(null, game.Launcher ?? "exe", game.AppId);
+            return AdminJson.Ok(new { settingsPaths = effective.Paths, settingsPathsPreset = effective.FromPreset });
+        }
+
         return AdminJson.Ok(new { settingsPaths = paths });
     }
 
@@ -589,6 +620,9 @@ public static partial class CatalogAdminEndpoints
             var data = doc.RootElement;
             string? Text(string name) =>
                 data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text ? text : null;
+
+            // D-114: what the PCs carry — the owner's list, or the preset of a game the owner never set one for.
+            var effective = Games.SettingsPresets.Effective(SettingsPaths, Text("launcher") ?? "exe", Text("launcherAppId"));
             return new AdminGame(
                 Id, Title, Text("coverUrl"),
                 data.TryGetProperty("installed", out var installed) && installed.ValueKind == JsonValueKind.True,
@@ -596,7 +630,7 @@ public static partial class CatalogAdminEndpoints
                 data.TryGetProperty("category", out var category) && category.ValueKind == JsonValueKind.Array
                     ? [.. category.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!)]
                     : [],
-                hidden, featured, SettingsPaths ?? [], Text("launcherAppId"), Text("exePath"), Text("args"), Text("description") ?? "", Origin == "club",
+                hidden, featured, effective.Paths, Text("launcherAppId"), Text("exePath"), Text("args"), Text("description") ?? "", Origin == "club",
                 Text("videoUrl"), Zones ?? [],
                 data.TryGetProperty("registryValues", out var values) && values.ValueKind == JsonValueKind.Array
                     ? [.. values.EnumerateArray().Select(v => JsonDefaults.Deserialize<GameRegistryValue>(v.GetRawText())!)]
@@ -607,7 +641,8 @@ public static partial class CatalogAdminEndpoints
                 Flag(data, "runAsAdmin"),
                 data.TryGetProperty("gameProcessNames", out var names) && names.ValueKind == JsonValueKind.Array
                     ? [.. names.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!)]
-                    : []);
+                    : [],
+                effective.FromPreset);
         }
 
         private static bool Flag(JsonElement data, string name) => data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;

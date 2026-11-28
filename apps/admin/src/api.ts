@@ -1546,6 +1546,23 @@ export interface AdminGame {
   gameProcessNames?: string[];
   /** The newest launch refused for want of administrator rights since the card was saved: on which PC and when. */
   elevationFailure?: { pc: string; at: string } | null;
+  /** D-114: `settingsPaths` are the preset of the game (the owner never set their own); absent from an older server. */
+  settingsPathsPreset?: boolean;
+}
+
+/**
+ * A preset of `settingsPaths` (D-114, `GET /admin/games/settings-presets`): `verified` — the place is well known; otherwise
+ * to check on a club PC. `cloud` — the game also keeps settings on the player's launcher account. A preset with a
+ * launcher app id applies by itself to a game the owner never set paths for.
+ */
+export interface SettingsPreset {
+  key: string;
+  title: string;
+  launcher: string;
+  launcherAppId: string | null;
+  paths: string[];
+  verified: boolean;
+  cloud: boolean;
 }
 
 /** One registry value of a game: `key` under `HKCU\Software`, a `dword` (0..4294967295) or a `string`. */
@@ -1810,6 +1827,10 @@ export const clubApi = {
   games: (): Promise<{ items: AdminGame[]; order: string[] }> => call('/admin/games'),
   saveGameSettingsPaths: (id: string, settingsPaths: string[]): Promise<{ settingsPaths: string[] }> =>
     patch(`/admin/games/${id}`, { settingsPaths }),
+  /** Forgets the owner's paths: the game takes its preset again (none when no preset matches). */
+  resetGameSettingsPaths: (id: string): Promise<{ settingsPaths: string[]; settingsPathsPreset?: boolean }> =>
+    patch(`/admin/games/${id}`, { resetToPreset: true }),
+  gameSettingsPresets: (): Promise<{ items: SettingsPreset[] }> => call('/admin/games/settings-presets'),
   addGame: (input: GameInput): Promise<{ game: AdminGame }> => post('/admin/games', input),
   saveGame: (id: string, input: GameInput): Promise<{ game: AdminGame }> => put(`/admin/games/${id}`, input),
   deleteGame: (id: string): Promise<unknown> => del(`/admin/games/${id}`),

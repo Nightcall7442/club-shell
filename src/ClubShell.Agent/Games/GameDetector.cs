@@ -325,6 +325,12 @@ public sealed class GameDetector
     }
 
     /// <summary>
+    /// The Steam client folder the Agent trusts: the configured <c>steam.exe</c>, HKLM or Program Files, never the player's
+    /// HKCU <c>SteamPath</c> — <c>{steamPath}</c> of the player settings (D-114) is written by LocalSystem.
+    /// </summary>
+    public string? SteamClientFolder() => SteamRoot(forLaunch: true);
+
+    /// <summary>
     /// The Steam client folder: <c>games.launchers.steam.exePath</c> when that file exists, else — to find installed games
     /// only — the <c>SteamPath</c> a signed-in user's Steam last ran from (HKCU, where Steam itself records it:
     /// <c>g:/steam</c> for a client on the games disk), else HKLM <c>InstallPath</c>, else <c>Program Files (x86)\Steam</c>.

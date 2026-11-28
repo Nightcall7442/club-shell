@@ -136,6 +136,48 @@ export interface PlayerSavesStatus {
   state: PlayerSavesState;
 }
 
+/** What a `PlayerSyncStatus` is about (D-114). */
+export const PlayerSyncKind = {
+  /** Forward-compatibility fallback. */
+  Unknown: 'unknown',
+  /** The member's Shell preferences (theme, language, sound, favourites, mouse). */
+  Prefs: 'prefs',
+  /** One game's settings (`Game.settingsPaths`). */
+  GameSettings: 'gameSettings',
+} as const;
+/** What a `PlayerSyncStatus` is about (D-114). */
+export type PlayerSyncKind = (typeof PlayerSyncKind)[keyof typeof PlayerSyncKind];
+
+/** Outcome of one save or restore of the member's settings (D-114). */
+export const PlayerSyncState = {
+  /** Forward-compatibility fallback. */
+  Unknown: 'unknown',
+  /** Saved to the account on the club server. */
+  Saved: 'saved',
+  /** Not saved (server unreachable or refused); the Agent tries again. */
+  Failed: 'failed',
+  /** Not saved: over the size limit (a misconfigured settings path). */
+  TooLarge: 'tooLarge',
+  /** The account's saved settings were put in place on this PC. */
+  Restored: 'restored',
+} as const;
+/** Outcome of one save or restore of the member's settings (D-114). */
+export type PlayerSyncState = (typeof PlayerSyncState)[keyof typeof PlayerSyncState];
+
+/** Payload of `sync.status` (D-114). */
+export interface PlayerSyncStatus {
+  /** Shell preferences or a game's settings. */
+  kind: PlayerSyncKind;
+  /** What happened. */
+  state: PlayerSyncState;
+  /** When. */
+  at: string;
+  /** The game, for `PlayerSyncKind.GameSettings`. */
+  gameId?: string | null;
+  /** The game's title, for `PlayerSyncKind.GameSettings`. */
+  title?: string | null;
+}
+
 /** Payload of `policy.changed`. */
 export interface PolicyChanged {
   /** Policy version. */
@@ -372,6 +414,7 @@ export interface AgentEventMap {
   [IpcNames.Events.SysReadinessChanged]: PcReadiness;
   [IpcNames.Events.GamesChanged]: GamesChanged;
   [IpcNames.Events.SettingsChanged]: ShellSettings;
+  [IpcNames.Events.SyncStatus]: PlayerSyncStatus;
 }
 
 /** Agent → Shell event name (`'session.updated' | 'session.warning' | ...`). */

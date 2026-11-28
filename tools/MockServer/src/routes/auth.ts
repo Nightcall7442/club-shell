@@ -579,6 +579,27 @@ function readPrefs(b: Record<string, unknown>): UserPrefs {
       prefs[key] = value;
     }
   }
+  // D-114: the pointer settings the player chose (speed 1–20, double-click 200–900 ms).
+  const mouse = b['mouse'];
+  if (mouse !== undefined && mouse !== null) {
+    const m = mouse as Record<string, unknown>;
+    const enhancePrecision = m['enhancePrecision'];
+    if (typeof mouse !== 'object' || typeof enhancePrecision !== 'boolean') throw errors.validation('mouse', 'format');
+    const speed = m['speed'];
+    if (typeof speed !== 'number' || !Number.isInteger(speed) || speed < 1 || speed > 20) {
+      throw errors.validation('mouse.speed', 'range');
+    }
+    const doubleClickMs = m['doubleClickMs'];
+    if (
+      typeof doubleClickMs !== 'number' ||
+      !Number.isInteger(doubleClickMs) ||
+      doubleClickMs < 200 ||
+      doubleClickMs > 900
+    ) {
+      throw errors.validation('mouse.doubleClickMs', 'range');
+    }
+    prefs.mouse = { speed, enhancePrecision, doubleClickMs };
+  }
   const favorites = b['favorites'] ?? [];
   if (!Array.isArray(favorites)) throw errors.validation('favorites', 'format');
   if (favorites.length > 60) throw errors.validation('favorites', 'max');
