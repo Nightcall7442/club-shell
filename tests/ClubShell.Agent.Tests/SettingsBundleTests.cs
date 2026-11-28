@@ -188,4 +188,66 @@ public sealed class SettingsBundleTests : IDisposable
         SettingsBundle.Clear(targets);
         Assert.Equal("secret", File.ReadAllText(Path.Combine(secret, "sam.txt")));
     }
+
+    [Fact]
+    public void Documents_saved_games_and_the_steam_client_expand_and_bare_anchors_or_sign_ins_never_do()
+    {
+        var profile = new Profile(_dir.Sub("home"));
+        string steam = _dir.Sub("steam");
+        Game game = GameWith(
+            null,
+            @"%DOCUMENTS%\Rockstar Games\GTA V\settings.xml",
+            @"%SAVEDGAMES%\Respawn\Apex\local",
+            @"{steamPath}\steamapps\common\x.cfg",
+            "%APPDATA%",
+            @"%USERPROFILE%\",
+            @"{steamPath}\config",
+            @"%APPDATA%\Battle.net\Battle.net.config",
+            @"%APPDATA%\.minecraft\launcher_accounts.json");
+
+        var targets = SettingsBundle.Targets(game, profile, steam);
+
+        Assert.Equal(
+            [
+                Path.Combine(profile.UserProfile, "Documents", "Rockstar Games", "GTA V", "settings.xml"),
+                Path.Combine(profile.UserProfile, "Saved Games", "Respawn", "Apex", "local"),
+                Path.Combine(steam, "steamapps", "common", "x.cfg"),
+            ],
+            targets.Select(t => t.Path));
+        Assert.Empty(SettingsBundle.Targets(GameWith(null, @"{steamPath}\userdata"), profile, steamPath: null));
+    }
+
+    [Fact]
+    public void A_star_packs_the_steam_account_that_played_and_restores_into_every_account_on_another_pc()
+    {
+        var pcA = new Profile(_dir.Sub("pcA"));
+        string steamA = _dir.Sub("pcA-steam");
+        Game game = GameWith(null, @"{steamPath}\userdata\*\730\local\cfg");
+        Write(Path.Combine(steamA, "userdata", "111", "730", "local", "cfg", "cs2_user_keys_0_slot0.vcfg"), "old account");
+        Write(Path.Combine(steamA, "userdata", "222", "730", "local", "cfg", "cs2_user_keys_0_slot0.vcfg"), "bind q +lookatweapon");
+        File.SetLastWriteTimeUtc(Path.Combine(steamA, "userdata", "111", "730", "local", "cfg", "cs2_user_keys_0_slot0.vcfg"), DateTime.UtcNow.AddDays(-3));
+
+        Assert.Equal(2, SettingsBundle.Targets(game, pcA, steamA).Select(t => t.Key).Distinct().Count());
+        var played = SettingsBundle.PlayerTargets(game, pcA, steamA);
+        Assert.Equal(Path.Combine(steamA, "userdata", "222", "730", "local", "cfg"), Assert.Single(played).Path);
+        string zip = Path.Combine(_dir.Root, "cs2.zip");
+        Assert.Equal(1, SettingsBundle.Pack(played, zip, Max));
+
+        var pcB = new Profile(_dir.Sub("pcB"));
+        string steamB = _dir.Sub("pcB-steam");
+        Directory.CreateDirectory(Path.Combine(steamB, "userdata", "333"));
+        Directory.CreateDirectory(Path.Combine(steamB, "userdata", "444"));
+        Assert.Equal(2, SettingsBundle.Unpack(zip, SettingsBundle.PlayerTargets(game, pcB, steamB, forRestore: true)));
+        Assert.Equal("bind q +lookatweapon", File.ReadAllText(Path.Combine(steamB, "userdata", "444", "730", "local", "cfg", "cs2_user_keys_0_slot0.vcfg")));
+    }
+
+    [Fact]
+    public void A_file_a_running_game_holds_open_is_still_packed()
+    {
+        var profile = new Profile(_dir.Sub("home"));
+        var targets = SettingsBundle.Targets(GameWith(null, @"%LOCALAPPDATA%\Game\settings.ini"), profile);
+        Write(targets[0].Path, "fov=90");
+        using var held = new FileStream(targets[0].Path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        Assert.Equal(1, SettingsBundle.Pack(targets, Path.Combine(_dir.Root, "held.zip"), Max));
+    }
 }

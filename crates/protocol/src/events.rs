@@ -186,6 +186,53 @@ pub struct PlayerSavesStatus {
     pub state: PlayerSavesState,
 }
 
+wire_enum! {
+    /// What a `PlayerSyncStatus` is about (D-114).
+    PlayerSyncKind {
+        /// Forward-compatibility fallback.
+        Unknown = "unknown",
+        /// The member's Shell preferences (theme, language, sound, favourites, mouse).
+        Prefs = "prefs",
+        /// One game's settings (`Game.settingsPaths`).
+        GameSettings = "gameSettings",
+    }
+}
+
+wire_enum! {
+    /// Outcome of one save or restore of the member's settings (D-114).
+    PlayerSyncState {
+        /// Forward-compatibility fallback.
+        Unknown = "unknown",
+        /// Saved to the account on the club server.
+        Saved = "saved",
+        /// Not saved (server unreachable or refused); the Agent tries again.
+        Failed = "failed",
+        /// Not saved: over the size limit (a misconfigured settings path).
+        TooLarge = "tooLarge",
+        /// The account's saved settings were put in place on this PC.
+        Restored = "restored",
+    }
+}
+
+/// Payload of `sync.status` (D-114).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerSyncStatus {
+    /// Shell preferences or a game's settings.
+    pub kind: PlayerSyncKind,
+    /// What happened.
+    pub state: PlayerSyncState,
+    /// When.
+    #[serde(with = "crate::wire::ts")]
+    pub at: DateTime<Utc>,
+    /// The game, for `PlayerSyncKind.GameSettings`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_id: Option<Uuid>,
+    /// The game's title, for `PlayerSyncKind.GameSettings`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
 /// Payload of `policy.changed`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -590,7 +637,7 @@ mod tests {
             serde_json::to_string(&ready).unwrap(),
             r#"{"component":"shell","version":"1.5.0","restartRequired":true,"mandatory":false,"applyAt":"2026-09-21T04:00:00.000Z"}"#
         );
-        assert_eq!(event_names::ALL.len(), 22);
+        assert_eq!(event_names::ALL.len(), 23);
         // SHELL_CHANGES 23: the player's saves.
         let saves = PlayerSavesStatus {
             state: PlayerSavesState::TooLarge,

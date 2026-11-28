@@ -58,7 +58,15 @@ public sealed class CatalogAdminTests(ServerFixture server) : IClassFixture<Serv
         Assert.Equal(version + 1, await Players.ScalarAsync<int>(server, "SELECT catalog_version FROM clubs"));
         (status, body) = await PatchAsync(owner, cs2.ToString(), new { settingsPaths = Array.Empty<string>() });
         Assert.Equal((200, 0), (status, body.GetProperty("settingsPaths").GetArrayLength()));
+        // An empty list is the owner's «не переносить» ('{}'); NULL is "never set", where a preset applies (D-114).
+        Assert.True(await Players.ScalarAsync<bool>(server, "SELECT settings_paths = '{}' FROM games WHERE id = @cs2", new { cs2 }));
+        (status, body) = await PatchAsync(owner, cs2.ToString(), new { resetToPreset = true });
+        Assert.Equal((200, 0, false), (status, body.GetProperty("settingsPaths").GetArrayLength(), body.GetProperty("settingsPathsPreset").GetBoolean()));
         Assert.True(await Players.ScalarAsync<bool>(server, "SELECT settings_paths IS NULL FROM games WHERE id = @cs2", new { cs2 }));
+        (status, body) = await PatchAsync(owner, rust.ToString(), new { settingsPaths = new[] { @"{steamPath}\config\loginusers.vdf" } });
+        Assert.Equal((400, "credentials"), (status, body.GetProperty("error").GetProperty("details").GetProperty("reason").GetString()));
+        (status, body) = await PatchAsync(owner, rust.ToString(), new { settingsPaths = new[] { "%APPDATA%" } });
+        Assert.Equal((400, "tooBroad"), (status, body.GetProperty("error").GetProperty("details").GetProperty("reason").GetString()));
 
         foreach (var (token, id, request, expected, reason) in new (string, string, object, int, string)[]
         {

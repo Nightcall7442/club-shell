@@ -683,9 +683,27 @@ public sealed class PlayerSettingsSyncSettings
     [Required]
     public string Root { get; set; } = "cache\\player-settings";
 
-    /// <summary>Maximum bundle size; settings are small, anything bigger is a misconfigured path.</summary>
+    /// <summary>
+    /// Maximum bundle size; settings are small, anything bigger is a misconfigured path. The club server keeps at most
+    /// <c>PlayerSettings:MaxBundleBytes</c> (8 MB by default) and says so in every upload target.
+    /// </summary>
     [Range(1, 1000)]
-    public int MaxMb { get; set; } = 16;
+    public int MaxMb { get; set; } = 8;
+
+    /// <summary>
+    /// D-114: how often the settings of a game the player is playing are saved to their account while it runs (only when
+    /// they changed), so a crash, a power cut or a profile wiped before the end of the session loses at most this much.
+    /// </summary>
+    [Range(30, 3600)]
+    public int UploadIntervalSec { get; set; } = 300;
+
+    /// <summary>At the end of a session, how long the final save waits for the player's games to close before it packs anyway.</summary>
+    [Range(5, 600)]
+    public int FlushWaitSec { get; set; } = 90;
+
+    /// <summary>How long a save the server did not take is kept on the PC and retried.</summary>
+    [Range(1, 168)]
+    public int OutboxMaxAgeHours { get; set; } = 24;
 }
 
 /// <summary>

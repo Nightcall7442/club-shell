@@ -67,7 +67,7 @@
     "killGraceSec": 10,
     "accountPool": { "enabled": false, "leaseTtlSec": 14400, "releaseOnExit": true, "allowPasswordOnCommandLine": false },
     "cloudSave": { "enabled": false, "root": "cache\\saves", "maxMb": 512 },
-    "playerSettings": { "enabled": true, "root": "cache\\player-settings", "maxMb": 16 },
+    "playerSettings": { "enabled": true, "root": "cache\\player-settings", "maxMb": 8, "uploadIntervalSec": 300, "flushWaitSec": 90, "outboxMaxAgeHours": 24 },
     "playerSaves": { "mode": "auto", "attachTimeoutSec": 60, "detachTimeoutSec": 120 },
     "registryDefaults": [],
     "browser": { "incognito": true, "verifyIntervalSec": 300 },

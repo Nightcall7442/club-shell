@@ -79,9 +79,21 @@ export const UZ: Record<string, string> = {
   'этот сервер': 'shu server',
   'Настройки игрока': 'Oʻyinchi sozlamalari',
   'Настройки игрока · {title}': 'Oʻyinchi sozlamalari · {title}',
-  'Файлы и папки, где игра хранит бинды, чувствительность и графику игрока. Пути запоминаются, но перенос настроек между ПК пока не работает: сервер их ещё не хранит. По одному пути в строке; можно {installPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%.':
-    'Oʻyin oʻyinchining tugmalari, sezgirligi va grafikasini saqlaydigan fayl va papkalar. Yoʻllar eslab qolinadi, lekin sozlamalarni kompyuterlar orasida koʻchirish hozircha ishlamaydi: server ularni hali saqlamaydi. Har qatorda bitta yoʻl; {installPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE% ishlatish mumkin.',
+  'Файлы и папки, где игра хранит бинды, чувствительность и графику игрока: они сохраняются в аккаунт игрока во время игры и после неё и подтягиваются перед запуском на любом ПК клуба. По одному пути в строке; можно {installPath}, {steamPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%, %DOCUMENTS%, %SAVEDGAMES% и одну папку «*». Файлы входа лаунчеров (Steam, Riot, Epic, Battle.net) не переносятся никогда.':
+    'Oʻyin oʻyinchining tugmalari, sezgirligi va grafikasini saqlaydigan fayl va papkalar: ular oʻyin davomida va undan keyin oʻyinchi hisobiga saqlanadi va klubning istalgan kompyuterida ishga tushirishdan oldin yuklanadi. Har qatorda bitta yoʻl; {installPath}, {steamPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%, %DOCUMENTS%, %SAVEDGAMES% va bitta «*» papka ishlatish mumkin. Launcherlarning kirish fayllari (Steam, Riot, Epic, Battle.net) hech qachon koʻchirilmaydi.',
   'Пути к настройкам игрока': 'Oʻyinchi sozlamalari yoʻllari',
+  Шаблон: 'Shablon',
+  'Шаблоны путей': 'Yoʻl shablonlari',
+  'Подставить шаблон': 'Shablonni qoʻyish',
+  'не проверен': 'tekshirilmagan',
+  'Вернуть шаблон': 'Shablonni qaytarish',
+  'Игра хранит настройки в аккаунте лаунчера — переносить нечего.':
+    'Oʻyin sozlamalarni launcher hisobida saqlaydi — koʻchiradigan narsa yoʻq.',
+  'Сейчас действует шаблон для этой игры.': 'Hozir bu oʻyin uchun shablon amal qiladi.',
+  'Путь не проверен на клубном ПК — проверьте после первой игры.':
+    'Yoʻl klub kompyuterida tekshirilmagan — birinchi oʻyindan keyin tekshiring.',
+  'Часть настроек игра хранит и в облаке аккаунта лаунчера.':
+    'Sozlamalarning bir qismini oʻyin launcher hisobining bulutida ham saqlaydi.',
   'Пути заданы': 'Yoʻllar belgilangan',
   'Не заданы': 'Belgilanmagan',
   'CPU за сутки': 'CPU bir sutkada',
@@ -1983,9 +1995,21 @@ export const EN: Record<string, string> = {
   'этот сервер': 'this server',
   'Настройки игрока': 'Player settings',
   'Настройки игрока · {title}': 'Player settings · {title}',
-  'Файлы и папки, где игра хранит бинды, чувствительность и графику игрока. Пути запоминаются, но перенос настроек между ПК пока не работает: сервер их ещё не хранит. По одному пути в строке; можно {installPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%.':
-    "Files and folders where the game keeps the player's binds, sensitivity and graphics. The paths are kept, but carrying the settings between PCs does not work yet: the server does not store them. One path per line; {installPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE% are allowed.",
+  'Файлы и папки, где игра хранит бинды, чувствительность и графику игрока: они сохраняются в аккаунт игрока во время игры и после неё и подтягиваются перед запуском на любом ПК клуба. По одному пути в строке; можно {installPath}, {steamPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%, %DOCUMENTS%, %SAVEDGAMES% и одну папку «*». Файлы входа лаунчеров (Steam, Riot, Epic, Battle.net) не переносятся никогда.':
+    "Files and folders where the game keeps the player's binds, sensitivity and graphics: they are saved to the player's account during and after play and come back before the launch on any PC of the club. One path per line; {installPath}, {steamPath}, %LOCALAPPDATA%, %APPDATA%, %USERPROFILE%, %DOCUMENTS%, %SAVEDGAMES% and one «*» folder are allowed. Launcher sign-in files (Steam, Riot, Epic, Battle.net) are never carried.",
   'Пути к настройкам игрока': 'Player settings paths',
+  Шаблон: 'Preset',
+  'Шаблоны путей': 'Path presets',
+  'Подставить шаблон': 'Fill in a preset',
+  'не проверен': 'not verified',
+  'Вернуть шаблон': 'Back to the preset',
+  'Игра хранит настройки в аккаунте лаунчера — переносить нечего.':
+    'The game keeps its settings on the launcher account — nothing to carry.',
+  'Сейчас действует шаблон для этой игры.': 'The preset for this game applies now.',
+  'Путь не проверен на клубном ПК — проверьте после первой игры.':
+    'The path is not verified on a club PC — check it after the first game.',
+  'Часть настроек игра хранит и в облаке аккаунта лаунчера.':
+    "The game also keeps part of its settings in the launcher account's cloud.",
   'Пути заданы': 'Paths set',
   'Не заданы': 'Not set',
   'CPU за сутки': 'CPU, 24 h',

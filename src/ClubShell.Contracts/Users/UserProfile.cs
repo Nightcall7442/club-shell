@@ -166,6 +166,10 @@ public sealed record StaffVerifyResponse(Guid StaffId, string Name, string Role)
 /// <param name="UiSounds">UI sounds.</param>
 /// <param name="ShowMetricsOverlay">Metrics overlay.</param>
 /// <param name="Favorites">Starred games and apps (<c>game:&lt;id&gt;</c>, <c>app:&lt;id&gt;</c>) in the order starred; <see langword="null"/> reads as none.</param>
+/// <param name="Mouse">
+/// The pointer settings the player chose in Profile → Settings (D-114); the Shell applies them at sign-in on any PC and the
+/// club's own come back at sign-out. <see langword="null"/> = not chosen.
+/// </param>
 public sealed record UserPrefs(
     string? Theme = null,
     Locale? Locale = null,
@@ -173,7 +177,8 @@ public sealed record UserPrefs(
     bool? Muted = null,
     bool? UiSounds = null,
     bool? ShowMetricsOverlay = null,
-    IReadOnlyList<string>? Favorites = null)
+    IReadOnlyList<string>? Favorites = null,
+    PlayerMouse? Mouse = null)
 {
     /// <summary>Most favourites one player keeps.</summary>
     public const int MaxFavorites = 60;
@@ -205,6 +210,19 @@ public sealed record UserPrefs(
             return ("volume", "range");
         }
 
+        if (prefs.Mouse is { } mouse)
+        {
+            if (mouse.Speed is < PlayerMouse.MinSpeed or > PlayerMouse.MaxSpeed)
+            {
+                return ("mouse.speed", "range");
+            }
+
+            if (mouse.DoubleClickMs is < PlayerMouse.MinDoubleClickMs or > PlayerMouse.MaxDoubleClickMs)
+            {
+                return ("mouse.doubleClickMs", "range");
+            }
+        }
+
         if (prefs.Favorites is { } favorites)
         {
             if (favorites.Count > MaxFavorites)
@@ -228,6 +246,28 @@ public sealed record UserPrefs(
 
     // A favourite is a kind and a catalogue id (`game:<uuid>`, `app:<id>`): ASCII letters, digits and - _ . : only.
     private static bool IsIdChar(char c) => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':';
+}
+
+/// <summary>
+/// The player's pointer settings kept on their account (D-114), as the Shell's <c>pc_mouse_set</c> takes them: Windows
+/// pointer speed 1–20, "enhance pointer precision", double-click time 200–900 ms.
+/// </summary>
+/// <param name="Speed">Pointer speed 1–20 (Windows' default is 10).</param>
+/// <param name="EnhancePrecision">Pointer acceleration ("enhance pointer precision").</param>
+/// <param name="DoubleClickMs">Double-click time, 200–900 ms.</param>
+public sealed record PlayerMouse(int Speed, bool EnhancePrecision, int DoubleClickMs)
+{
+    /// <summary>Slowest pointer speed.</summary>
+    public const int MinSpeed = 1;
+
+    /// <summary>Fastest pointer speed.</summary>
+    public const int MaxSpeed = 20;
+
+    /// <summary>Shortest double-click time.</summary>
+    public const int MinDoubleClickMs = 200;
+
+    /// <summary>Longest double-click time.</summary>
+    public const int MaxDoubleClickMs = 900;
 }
 
 #endregion

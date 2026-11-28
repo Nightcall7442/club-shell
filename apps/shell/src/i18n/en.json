@@ -1695,7 +1695,8 @@
       "nvidia": "NVIDIA graphics card",
       "amd": "AMD graphics card",
       "intel": "Intel graphics"
-    }
+    },
+    "mouseAccountHint": "Saved to your account and applied on any PC of the club; the club's settings come back when you leave"
   },
   "pcDisplay": {
     "units": {
@@ -1808,5 +1809,16 @@
       "tooYoung": "Players must be at least 5 years old.",
       "tooOld": "Check the year of birth."
     }
+  },
+  "sync": {
+    "prefsSaved": "Settings saved to your account · {{time}}",
+    "prefsFailed": "Settings are not saved to your account yet",
+    "prefsFailedBody": "No connection to the club server — they will be saved as soon as it is back",
+    "gameSaved": "{{title}} settings saved",
+    "gameFailed": "{{title}} settings are not saved yet",
+    "gameFailedBody": "They stay on this PC and go to your account as soon as the server is reachable",
+    "gameTooLarge": "{{title}} settings are too large",
+    "gameTooLargeBody": "They cannot be kept on your account — tell an administrator",
+    "gameRestored": "Your {{title}} settings are loaded"
   }
 }

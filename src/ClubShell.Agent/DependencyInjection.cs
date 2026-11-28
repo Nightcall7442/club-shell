@@ -156,7 +156,15 @@ public static class AgentServiceCollectionExtensions
         services.TryAddSingleton<AccountPool>();
         services.TryAddSingleton<AccountInjector>();
         services.TryAddSingleton<CloudSaveSync>();
-        services.TryAddSingleton<PlayerSettingsSync>();
+        services.TryAddSingleton(sp =>
+        {
+            // {steamPath} is the configured or installed Steam client, never the one the player's own registry names (D-114).
+            var sync = ActivatorUtilities.CreateInstance<PlayerSettingsSync>(sp);
+            GameDetector detector = sp.GetRequiredService<GameDetector>();
+            sync.SteamFolder = detector.SteamClientFolder;
+            return sync;
+        });
+        services.TryAddSingleton<IPlayerSettingsFlush>(sp => sp.GetRequiredService<PlayerSettingsSync>());
         services.TryAddSingleton<GameRegistryDefaults>();
         services.TryAddSingleton<GameSessionTracker>();
         services.TryAddSingleton<IGameCloseRequester, TaskkillCloseRequester>();
@@ -386,6 +394,8 @@ public static class AgentServiceCollectionExtensions
         services.AddHostedService(sp => sp.GetRequiredService<PcReadinessService>());
         // Pings the diskless helper at start so its version (or its absence) is in the log.
         services.AddHostedService(sp => sp.GetRequiredService<PlayerSavesService>());
+        // Saves the player's game settings while they play and retries what the server did not take (D-114).
+        services.AddHostedService(sp => sp.GetRequiredService<PlayerSettingsSync>());
         // Caches the catalogue's art after each catalogue change (SHELL_CHANGES 46).
         services.AddHostedService(sp => sp.GetRequiredService<GameMediaCache>());
         // Nothing depends on ProfileResetService; hosting it is what constructs it and subscribes the post-session reset.

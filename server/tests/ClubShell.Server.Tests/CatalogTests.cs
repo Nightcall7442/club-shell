@@ -29,7 +29,7 @@ public sealed class CatalogServerFixture : ServerFixture
 
 /// <summary>
 /// <c>getGames</c>/<c>getGame</c> (DESIGN §7.3, §7.4, S3): pages up to 1000 and the whole catalog without paging, hidden games
-/// left out and the owner's order first, the ETag and <c>catalogVersion</c> of the heartbeat, no <c>settingsPaths</c>.
+/// left out and the owner's order first, the ETag and <c>catalogVersion</c> of the heartbeat, <c>settingsPaths</c> for the agent (D-114).
 /// </summary>
 public sealed class GamesTests(CatalogServerFixture server) : IClassFixture<CatalogServerFixture>
 {
@@ -94,16 +94,19 @@ public sealed class GamesTests(CatalogServerFixture server) : IClassFixture<Cata
     }
 
     [Fact]
-    public async Task Settings_paths_never_leave_the_server_and_an_unknown_game_is_404()
+    public async Task Settings_paths_go_to_the_agent_and_an_unknown_game_is_404()
     {
         var agent = await TestAgent.CreateAsync(server);
         var game = await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, $"/api/v1/games/{CatalogServerFixture.GameId(0)}"), 200);
-        Assert.False(game.TryGetProperty("settingsPaths", out _));
+        Assert.Equal([@"%APPDATA%\Game0\cfg"], game.GetProperty("settingsPaths").EnumerateArray().Select(p => p.GetString()));
         Assert.False(game.GetProperty("installed").GetBoolean());
         Assert.Equal(new[] { @"%APPDATA%\Game0\cfg" }, await Players.ScalarAsync<string[]>(server, "SELECT settings_paths FROM games WHERE id = @id", new { id = CatalogServerFixture.GameId(0) }));
         var listed = (await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, "/api/v1/games?page=1&pageSize=1"), 200)).GetProperty("items")[0];
         Assert.Equal(CatalogServerFixture.GameId(0), listed.GetProperty("id").GetGuid());
-        Assert.False(listed.TryGetProperty("settingsPaths", out _));
+        Assert.Equal(1, listed.GetProperty("settingsPaths").GetArrayLength());
+        var other = await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, $"/api/v1/games/{CatalogServerFixture.GameId(1)}"), 200);
+        // Never set by the owner and Steam app 730: the CS2 preset (SettingsPresets).
+        Assert.Equal(2, other.GetProperty("settingsPaths").GetArrayLength());
 
         using var missing = await agent.SendAsync(HttpMethod.Get, $"/api/v1/games/{Guid.NewGuid()}");
         Assert.Equal("game", (await Contract.ReadErrorAsync(missing, 404, "notFound")).GetProperty("error").GetProperty("details").GetProperty("what").GetString());

@@ -54,8 +54,8 @@ A game that is not installed because its catalogue path is on a drive the PC doe
 on a PC without it) carries `missingDrive` (`H:`) on `Game` and on `games.installStatus` (SHELL_CHANGES 74): the Shell
 shows it as "not available on this PC" and says why when Play is pressed, instead of "not installed". A game started
 from its own folder (`launcher: exe`, no `settingsPaths`) says on its page that its progress is not kept (SHELL_CHANGES
-75). `settingsPaths` are stored by the cash desk but do not reach the Agent yet (the server's storage, S5, is not
-there): the cash desk and the Shell no longer promise that player settings follow the player (SHELL_CHANGES 84).
+75). Since 1.0.33 `settingsPaths` reach the Agent and the club server stores each player's settings (D-114, §7.1);
+a game the owner never set paths for gets the server's preset for its launcher and app id.
 
 Before every launch `GameRegistryDefaults` writes `games.registryDefaults` into the kiosk's HKCU — value by value,
 only where the value is missing — so games that keep settings in the registry (GoldSrc's display mode in
@@ -344,11 +344,11 @@ Cloud saves follow the pooled *account*; a player's own binds, sensitivity and g
 | Item | Value |
 |------|-------|
 | Enabled | `agent.json → games.playerSettings.enabled` (default on); only games with `Game.settingsPaths` |
-| Paths | `Game.settingsPaths`: file or directory templates, `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%`, `{installPath}`; unresolvable ones are skipped |
+| Paths | `Game.settingsPaths` (the owner's, or the server's preset): `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%`, `%DOCUMENTS%`, `%SAVEDGAMES%`, `{installPath}`, `{steamPath}`, one `*` segment; unresolvable ones are skipped; a launcher's sign-in (`GameSettingsPaths.HoldsCredentials`) is never packed or unpacked |
 | Bundle | `SettingsBundle`: zip with `<index>/f/<file>` for a file template and `<index>/d/<relative path>` for a directory template; entries escaping their target or of an unknown index are ignored on restore |
-| Restore | before launch, after the account injection and the cloud save: `GET /users/{userId}/game-settings/{gameId}` → download (bounded by `maxMb`, default 16) → SHA-256 → unpack over the PC's own files |
-| Save | after exit, before the lease release: pack → `POST …/upload-target` → `PUT` zip → `PUT /users/{userId}/game-settings/{gameId}` |
-| Failure policy | logged and swallowed: a launch or an exit never waits on settings |
+| Restore | before launch: club baseline snapshot + marker `laid-out-<game>.json` → a newer copy from `outbox`, else `GET /users/{userId}/game-settings/{gameId}` → download (bounded by `maxMb`, default 8) → SHA-256 → unpack |
+| Save | at the game's exit, every `uploadIntervalSec` (300) while it runs when changed, and at session end / sign-out (the profile reset waits, `IPlayerSettingsFlush`): pack → `POST …/upload-target` → `PUT` zip → `PUT /users/{userId}/game-settings/{gameId}`; then the baseline is put back; a failed upload waits in `outbox` (24 h) |
+| Failure policy | logged as warnings with the reason, told to the Shell (`sync.status`); a launch or an exit never waits on settings |
 
 Settings only, never saves (SHELL_CHANGES 84, 23): a player's single-player saves are carried by the diskless helper
 (`docs/DISKLESS.md`, "Player saves"). A folder on the club server's "Saves" list must not be in a game's

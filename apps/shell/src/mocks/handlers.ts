@@ -542,6 +542,7 @@ function enterAccount(user: User): void {
     s.showMetricsOverlay = prefs.showMetricsOverlay ?? s.showMetricsOverlay;
   }
   s.favorites = [...(prefs?.favorites ?? [])];
+  s.mouse = prefs?.mouse ? { ...prefs.mouse } : null;
   s.accountPrefs = true;
   mockState.volume = { level: s.volume, muted: s.muted };
   emitMock('agent://settings.changed', clone(s));
@@ -554,7 +555,7 @@ function leaveAccount(): void {
     return;
   }
   const s = mockState.settings;
-  Object.assign(s, device, { favorites: [], accountPrefs: false });
+  Object.assign(s, device, { favorites: [], accountPrefs: false, mouse: null });
   mockState.deviceSettings = null;
   mockState.volume = { level: s.volume, muted: s.muted };
   emitMock('agent://settings.changed', clone(s));
@@ -569,9 +570,12 @@ function saveAccount(): void {
   const prefs: UserPrefs = {
     ...accountSettings(mockState.settings),
     favorites: [...(mockState.settings.favorites ?? [])],
+    mouse: mockState.settings.mouse ?? null,
   };
   mockState.accountPrefs[user.id] = prefs;
   mockState.prefsSaves.push({ userId: user.id, prefs: clone(prefs) });
+  // The Agent tells the Shell how the save went (D-114).
+  emitMock('agent://sync.status', { kind: 'prefs', state: 'saved', at: new Date().toISOString() });
 }
 
 /** `player` / `player`: a member without an unlock PIN (the unlock form opens on the password). */
@@ -1970,6 +1974,19 @@ cmd('games_kill', (args): GamesKillResponse => {
       at: nowIso(),
       exitCode: 137,
     });
+    // D-114: the Agent saves a member's settings of a game that carries them once it has closed.
+    const game = mockState.games.find((g) => g.id === v.gameId);
+    if (game?.settingsPaths?.length && mockState.user && mockState.user.role !== 'guest') {
+      setTimeout(() => {
+        emitMock('agent://sync.status', {
+          kind: 'gameSettings',
+          state: 'saved',
+          at: nowIso(),
+          gameId: v.gameId,
+          title: v.title,
+        });
+      }, 50);
+    }
   }
   return { killed: victims.length, pids: victims.map((v) => v.pid) };
 });
@@ -2637,6 +2654,13 @@ cmd('settings_set', (args): ShellSettings => {
   }
   if (patch.uiSounds != null) {
     s.uiSounds = patch.uiSounds;
+  }
+  if (patch.mouse != null) {
+    // D-114: the member's pointer settings, kept on their account (the Shell applied them with `pc_mouse_set`).
+    if (!mockState.user || mockState.user.role === 'guest' || !mockState.deviceSettings) {
+      mockError('forbidden', "Mouse settings need a member's account", { reason: 'noAccount' });
+    }
+    s.mouse = { ...patch.mouse };
   }
   saveAccount();
   if (patch.theme != null) {

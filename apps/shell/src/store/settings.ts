@@ -12,6 +12,8 @@ import type {
   MonitorInfo,
   PcInfo,
   PcMetrics,
+  PlayerMouse,
+  PlayerSyncStatus,
   Policy,
   SettingsSetRequest,
   ShellFeatures,
@@ -21,6 +23,7 @@ import { create } from 'zustand';
 import { subscribeWithSelector } from 'zustand/middleware';
 import { changeLocale, toLocale } from '@/i18n';
 import { toggleFavorite } from '@/lib/favorites';
+import { planPushed } from '@/lib/playerSync';
 import { log } from '@/lib/logger';
 import { api, isTauri, toShellApiError, type KioskState, type ShellConfig, type ShellError } from '@/lib/tauri';
 import { syncServerTime } from '@/lib/time';
@@ -99,6 +102,12 @@ export interface SettingsState {
   loaded: boolean;
   status: AsyncStatus;
   error: ShellError | null;
+  /** D-114: the last `sync.status` of the member's Shell preferences (saved to the account, or not), `null` before one. */
+  prefsSync: PlayerSyncStatus | null;
+  /** D-114: the last `sync.status` per game id (its settings saved, restored, failed). */
+  gameSync: Record<string, PlayerSyncStatus>;
+  /** The member's pointer settings the Shell applied from their account this sign-in (`null`: none, the club's apply). */
+  appliedMouse: PlayerMouse | null;
 }
 
 export interface SettingsActions {
@@ -146,6 +155,13 @@ export interface SettingsActions {
   applyPushed(settings: ShellSettings): Promise<void>;
   /** Stars or unstars a game / app (`game:<id>`, `app:<id>`) on the member's account; rolls back and rethrows on failure. */
   toggleFavorite(key: string): Promise<void>;
+  /**
+   * The member changed their pointer settings (`pc_mouse_set` answered `mouse`): they go to their account too (D-114), so
+   * the next PC applies them at sign-in. Nothing for a guest; a failure is only logged (the Agent tells `sync.status`).
+   */
+  saveMouse(mouse: PlayerMouse): Promise<void>;
+  /** Takes a `sync.status` (D-114); returns the previous one of the same subject, for the toast. */
+  onSyncStatus(e: PlayerSyncStatus): PlayerSyncStatus | null;
   setMetrics(metrics: PcMetrics): void;
   setKiosk(kiosk: KioskState): void;
   setPolicy(policy: Policy): void;
@@ -169,6 +185,9 @@ const initialState: SettingsState = {
   loaded: false,
   status: 'idle',
   error: null,
+  prefsSync: null,
+  gameSync: {},
+  appliedMouse: null,
 };
 
 function normalize(s: ShellSettings): ShellSettings {
@@ -365,18 +384,66 @@ export const useSettingsStore = create<SettingsStore>()(
     async applyPushed(pushed) {
       const before = get().settings;
       const next = normalize(pushed);
-      set({ settings: next, features: next.features, loaded: true });
-      if (next.volume !== before.volume || next.muted !== before.muted) {
+      const plan = planPushed(before, next, get().appliedMouse);
+      set({
+        settings: next,
+        features: next.features,
+        loaded: true,
+        // Marked applied once `pc_mouse_set` answered: the mouse card reads the PC again on that change.
+        appliedMouse: plan.mouse ? get().appliedMouse : plan.appliedMouse,
+        // A new sign-in (or nobody) starts without the last player's save results.
+        ...(next.accountPrefs ? {} : { prefsSync: null, gameSync: {} }),
+      });
+      if (plan.volume) {
         try {
-          await api.system.setVolume(next.volume, next.muted);
+          await api.system.setVolume(plan.volume.level, plan.volume.muted);
         } catch (e) {
           log.warn('settings.changed: volume not applied', asShellError(e));
+        }
+      }
+      if (plan.mouse) {
+        // D-114: the member's own pointer speed, precision and double-click on this PC too (the club's come back at
+        // sign-out, which the Shell's native side does by itself).
+        try {
+          await api.pc.setMouse(plan.mouse);
+          set({ appliedMouse: plan.appliedMouse });
+        } catch (e) {
+          set({ appliedMouse: null });
+          log.warn('settings.changed: mouse settings not applied', asShellError(e));
         }
       }
     },
 
     async toggleFavorite(key) {
       await get().set({ favorites: toggleFavorite(get().settings.favorites ?? [], key) });
+    },
+
+    async saveMouse(mouse) {
+      if (!get().settings.accountPrefs) {
+        return;
+      }
+      set({ appliedMouse: mouse });
+      try {
+        const saved = normalize(await api.settings.set({ mouse }));
+        set({ settings: saved, features: saved.features });
+      } catch (e) {
+        log.warn('settings.set {mouse} failed', asShellError(e));
+      }
+    },
+
+    onSyncStatus(e) {
+      if (e.kind === 'prefs') {
+        const previous = get().prefsSync;
+        set({ prefsSync: e });
+        return previous;
+      }
+      if (e.kind === 'gameSettings' && e.gameId) {
+        const id = e.gameId;
+        const previous = get().gameSync[id] ?? null;
+        set((s) => ({ gameSync: { ...s.gameSync, [id]: e } }));
+        return previous;
+      }
+      return null;
     },
 
     setMetrics(metrics) {

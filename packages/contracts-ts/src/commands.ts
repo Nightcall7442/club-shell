@@ -12,6 +12,7 @@ import type {
   ChatMessage,
   LeaderboardEntry,
   Locale,
+  PlayerMouse,
   Seat,
   Tournament,
   TournamentState,
@@ -789,6 +790,11 @@ export const IpcNames = {
      * member's account preferences came in after sign-in, or the PC's own came back at sign-out (D-86).
      */
     SettingsChanged: 'settings.changed',
+    /**
+     * Payload `PlayerSyncStatus` (D-114): the signed-in member's Shell preferences or one game's settings were saved to
+     * their account, or could not be; the Shell shows «Настройки сохранены» or the error.
+     */
+    SyncStatus: 'sync.status',
   },
 } as const;
 
@@ -992,6 +998,8 @@ export interface SettingsSetRequest {
   uiSounds?: boolean | null;
   /** The member's starred games and apps as a whole (replaces the list). */
   favorites?: string[] | null;
+  /** The member's pointer settings as the Shell applied them (D-114); needs a member, as `favorites`. */
+  mouse?: PlayerMouse | null;
 }
 
 /** Shell capabilities advertised in `AuthHelloRequest.Capabilities`. */
@@ -1074,6 +1082,11 @@ export interface ShellSettings {
    * overlay and favourites follow them to any PC); `false` for a guest and with nobody signed in.
    */
   accountPrefs: boolean;
+  /**
+   * The signed-in member's saved pointer settings (D-114), which the Shell applies with `pc_mouse_set`; `null` when
+   * none are saved, for a guest and with nobody signed in.
+   */
+  mouse?: PlayerMouse | null;
 }
 
 /** Request of `shop.order`. */

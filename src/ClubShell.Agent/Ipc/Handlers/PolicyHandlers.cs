@@ -198,9 +198,10 @@ public sealed class ShellSettingsStore
                 UiSounds = patch.UiSounds ?? account.UiSounds,
                 ShowMetricsOverlay = patch.ShowMetricsOverlay ?? account.ShowMetricsOverlay,
                 Favorites = patch.Favorites ?? account.Favorites,
+                Mouse = patch.Mouse ?? account.Mouse,
             });
             SettingsSetRequest device = _account is null
-                ? patch with { Favorites = null }
+                ? patch with { Favorites = null, Mouse = null }
                 : new SettingsSetRequest(IdleTimeoutSec: patch.IdleTimeoutSec, AllowVirtualKeyboard: patch.AllowVirtualKeyboard);
             result = device.IsEmpty ? Get() : ApplyDevice(device);
         }
@@ -254,6 +255,7 @@ public sealed class ShellSettingsStore
             UiSounds = account.UiSounds ?? device.UiSounds,
             ShowMetricsOverlay = account.ShowMetricsOverlay ?? device.ShowMetricsOverlay,
             Favorites = account.Favorites ?? Array.Empty<string>(),
+            Mouse = account.Mouse,
             AccountPrefs = true,
         };
     }
@@ -646,6 +648,20 @@ public sealed class PolicyHandlers : IIpcHandlerGroup
             }
         }
 
+        if (request.Mouse is { } mouse)
+        {
+            // The pointer settings follow the member's account (D-114); the PC's own are the club's, put back by the Shell.
+            if (context.User is not { Role: not UserRole.Guest } || _shellSettings.Account is null)
+            {
+                throw IpcError.Forbidden("Mouse settings need a member's account", "noAccount").ToException();
+            }
+
+            if (UserPrefs.Check(new UserPrefs(Mouse: mouse)) is var (field, reason))
+            {
+                throw IpcError.Validation(field, reason).ToException();
+            }
+        }
+
         ShellSettings stored = _shellSettings.Apply(request);
         _logger.LogInformation("settings.set applied: {Fields}", DescribeFields(request));
         return Task.FromResult(Effective(stored));
@@ -697,6 +713,11 @@ public sealed class PolicyHandlers : IIpcHandlerGroup
         if (request.Favorites is not null)
         {
             fields.Add("favorites");
+        }
+
+        if (request.Mouse is not null)
+        {
+            fields.Add("mouse");
         }
 
         return string.Join(",", fields);

@@ -103,6 +103,12 @@ public sealed class GameSessionTracker : IAsyncDisposable, IDisposable
         PlayerSettingsSync? playerSettings = null)
     {
         _playerSettings = playerSettings;
+        if (playerSettings is not null)
+        {
+            // The final save at the session end waits for these to close (D-114).
+            playerSettings.RunningGames = () => _games.Values.Select(t => t.Record.Game.Id).ToHashSet();
+        }
+
         _server = server;
         _outbox = outbox;
         _pool = pool;

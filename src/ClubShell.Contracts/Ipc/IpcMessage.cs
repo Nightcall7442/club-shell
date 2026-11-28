@@ -367,13 +367,19 @@ public static class IpcMessages
         /// </summary>
         public const string SettingsChanged = "settings.changed";
 
+        /// <summary>
+        /// Payload <see cref="Ipc.PlayerSyncStatus"/> (D-114): the signed-in member's Shell preferences or one game's settings
+        /// were saved to their account, or could not be; the Shell shows «Настройки сохранены» or the error.
+        /// </summary>
+        public const string SyncStatus = "sync.status";
+
         /// <summary>All event names.</summary>
         public static IReadOnlyList<string> All { get; } = new[]
         {
             SessionUpdated, SessionWarning, SessionEnded, WalletUpdated, ChatMessage, NotificationPush, AdminMessage,
             AdminRemoteControl, GameStateChanged, PolicyChanged, UpdateAvailable, UpdateProgress, UpdateReady, SysMetrics,
             SysConnectivity, ShellCommand, AuthExpired, ShopOrderUpdated, SavesStatus, SysReadinessChanged, GamesChanged,
-            SettingsChanged,
+            SettingsChanged, SyncStatus,
         };
     }
 }
@@ -1082,6 +1088,10 @@ public sealed record ShellFeatures(
 /// <see langword="true"/> while a signed-in member's account preferences apply (theme, locale, volume, muted, UI sounds,
 /// metrics overlay and favourites follow them to any PC); <see langword="false"/> for a guest and with nobody signed in.
 /// </param>
+/// <param name="Mouse">
+/// The signed-in member's saved pointer settings (D-114), which the Shell applies with <c>pc_mouse_set</c>;
+/// <see langword="null"/> when none are saved, for a guest and with nobody signed in.
+/// </param>
 public sealed record ShellSettings(
     Locale Locale,
     string Theme,
@@ -1095,7 +1105,8 @@ public sealed record ShellSettings(
     ShellFeatures Features,
     ShellClub? Club = null,
     IReadOnlyList<string>? Favorites = null,
-    bool AccountPrefs = false);
+    bool AccountPrefs = false,
+    PlayerMouse? Mouse = null);
 
 /// <summary>
 /// Request of <c>settings.set</c>; partial, at least one key. While a member is signed in, theme, locale, volume, muted,
@@ -1111,6 +1122,7 @@ public sealed record ShellSettings(
 /// <param name="AllowVirtualKeyboard">Allow the on-screen keyboard.</param>
 /// <param name="UiSounds">UI sounds.</param>
 /// <param name="Favorites">The member's starred games and apps as a whole (replaces the list).</param>
+/// <param name="Mouse">The member's pointer settings as the Shell applied them (D-114); needs a member, as <c>favorites</c>.</param>
 public sealed record SettingsSetRequest(
     Locale? Locale = null,
     string? Theme = null,
@@ -1120,12 +1132,14 @@ public sealed record SettingsSetRequest(
     bool? ShowMetricsOverlay = null,
     bool? AllowVirtualKeyboard = null,
     bool? UiSounds = null,
-    IReadOnlyList<string>? Favorites = null)
+    IReadOnlyList<string>? Favorites = null,
+    PlayerMouse? Mouse = null)
 {
     /// <summary><see langword="true"/> when no field is set (request is invalid).</summary>
     [JsonIgnore]
     public bool IsEmpty => Locale is null && Theme is null && Volume is null && Muted is null && IdleTimeoutSec is null
-                           && ShowMetricsOverlay is null && AllowVirtualKeyboard is null && UiSounds is null && Favorites is null;
+                           && ShowMetricsOverlay is null && AllowVirtualKeyboard is null && UiSounds is null && Favorites is null
+                           && Mouse is null;
 }
 
 #endregion
@@ -1607,6 +1621,48 @@ public enum PlayerSavesState
 /// <summary>Payload of <c>saves.status</c>, sent on every change of <see cref="State"/>.</summary>
 /// <param name="State">Where the player's saves are.</param>
 public sealed record PlayerSavesStatus(PlayerSavesState State);
+
+/// <summary>What a <see cref="PlayerSyncStatus"/> is about (D-114).</summary>
+[JsonConverter(typeof(CamelCaseEnumConverter<PlayerSyncKind>))]
+public enum PlayerSyncKind
+{
+    /// <summary>Forward-compatibility fallback.</summary>
+    Unknown,
+
+    /// <summary>The member's Shell preferences (theme, language, sound, favourites, mouse).</summary>
+    Prefs,
+
+    /// <summary>One game's settings (<c>Game.settingsPaths</c>).</summary>
+    GameSettings,
+}
+
+/// <summary>Outcome of one save or restore of the member's settings (D-114).</summary>
+[JsonConverter(typeof(CamelCaseEnumConverter<PlayerSyncState>))]
+public enum PlayerSyncState
+{
+    /// <summary>Forward-compatibility fallback.</summary>
+    Unknown,
+
+    /// <summary>Saved to the account on the club server.</summary>
+    Saved,
+
+    /// <summary>Not saved (server unreachable or refused); the Agent tries again.</summary>
+    Failed,
+
+    /// <summary>Not saved: over the size limit (a misconfigured settings path).</summary>
+    TooLarge,
+
+    /// <summary>The account's saved settings were put in place on this PC.</summary>
+    Restored,
+}
+
+/// <summary>Payload of <c>sync.status</c> (D-114).</summary>
+/// <param name="Kind">Shell preferences or a game's settings.</param>
+/// <param name="State">What happened.</param>
+/// <param name="At">When.</param>
+/// <param name="GameId">The game, for <see cref="PlayerSyncKind.GameSettings"/>.</param>
+/// <param name="Title">The game's title, for <see cref="PlayerSyncKind.GameSettings"/>.</param>
+public sealed record PlayerSyncStatus(PlayerSyncKind Kind, PlayerSyncState State, DateTimeOffset At, Guid? GameId = null, string? Title = null);
 
 /// <summary>Whether the PC may let a player in (SHELL_CHANGES 86).</summary>
 [JsonConverter(typeof(CamelCaseEnumConverter<PcReadinessState>))]

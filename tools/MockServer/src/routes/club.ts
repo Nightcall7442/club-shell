@@ -1379,6 +1379,12 @@ export function clubRoutes(app: FastifyInstance): void {
     };
   });
 
+  /** D-114: the server's presets of `settingsPaths` (SettingsPresets.cs); the mock offers none. */
+  app.get('/admin/games/settings-presets', async (req) => {
+    requireStaff(req);
+    return { items: [] };
+  });
+
   /** Zones the game is offered in (SHELL_CHANGES 43); empty = every zone. */
   app.put<{ Params: { id: string } }>('/admin/games/:id/zones', async (req) => {
     requireStaff(req, 'owner');
@@ -1401,6 +1407,12 @@ export function clubRoutes(app: FastifyInstance): void {
     requireStaff(req, 'owner');
     const game = findGame(req.params.id);
     if (!game) throw errors.notFound('game');
+    // D-114: back to "never set" (the real server then applies its preset; the mock keeps none).
+    if (body(req)['resetToPreset'] === true) {
+      game.settingsPaths = null;
+      bumpCatalog();
+      return { settingsPaths: [], settingsPathsPreset: false };
+    }
     const raw = body(req)['settingsPaths'];
     if (!Array.isArray(raw)) throw errors.validation('settingsPaths', 'array');
     const paths = raw
