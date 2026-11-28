@@ -291,7 +291,14 @@ export const useNotificationsStore = create<NotificationsStore>()(
     },
 
     setAgentConnectivity(connected, attempts = 0) {
-      set({ agentConnected: connected, agentAttempts: attempts });
+      // D-119: an Agent that came back after its own update is either the new version or the old one after a failed
+      // install; either way its «update ready» card is stale (a still-pending package is announced again).
+      const staleAgentUpdate = connected && !get().agentConnected && get().updateReady?.component === 'agent';
+      set({
+        agentConnected: connected,
+        agentAttempts: attempts,
+        ...(staleAgentUpdate ? { updateReady: null, updateProgress: null } : {}),
+      });
     },
 
     setServerConnectivity(state) {

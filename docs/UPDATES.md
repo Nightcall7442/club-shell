@@ -241,19 +241,38 @@ mandatory package therefore interrupts a player after the 60 s banner (`update.r
 `tauri.conf.json → bundle.windows.allowDowngrades = true` so a server-side rollback of the Shell MSI
 installs without a manual uninstall.
 
-### 5.4 Agent self-update (`UpdateApplier.ApplyAsync(Agent)`)
+### 5.4 Agent self-update (`UpdateApplier.ApplyAsync(Agent)`, `AgentUpdateRunner`, D-119)
 
-The installer stops the very service that runs the applier, so the apply is **detached**:
+The installer stops (and, as a major upgrade, deletes and re-creates) the very service that runs the applier, so the
+install runs **outside the service's process tree**:
 
 1. `update.progress { phase: applying }`, rollback marker written
    (`rollback-agent.json { FromVersion: running, ToVersion: package }`).
-2. If `ClubShell.Updater.exe` exists next to the Agent (`UpdaterHelperPath`, `AppContext.BaseDirectory`)
-   it is started detached with `--package <msi> --version <ver> --log <log>` and is expected to stop the
-   service, run `msiexec /i … /qn /norestart /l*v <log>`, and start the service again. Otherwise
-   `msiexec` itself is started detached with the same arguments; the MSI's service actions
-   (`installer/wix/Service.wxs`) stop and restart `ClubShellAgent`.
-3. `UpdateApplyResponse { scheduled: true, at: now }` is returned and the process waits to be killed.
-   SCM recovery (restart after 5 s, 3 attempts) covers a helper crash.
+2. The Agent executable is copied to `pending-update\runner\ClubShellAgent.exe` (the installed one is replaced while
+   the runner waits for it), the job is written to `pending-update\agent-update-job.json` (package, version, log,
+   result path) and the runner is started by a one-shot scheduled task `\ClubShell\AgentUpdate` (SYSTEM, highest
+   privileges, on demand only, not stopped on batteries, at most 1 h; `schtasks /Create /XML` + `/Run`). If Task
+   Scheduler refuses, the copy is started directly; only without an executable to copy is `msiexec` started as before.
+   A job younger than 30 min without a result means the runner is still busy: no second one is started.
+3. `ClubShellAgent.exe --run-update <job>` (`AgentUpdateRunner`, log `logs\update-agent-<ver>.log.runner.txt`):
+   waits 5 s (the command's ack reaches the server), stops the service and waits up to **3 min** — the MSI's own stop
+   waits 30 s, and a busy Agent outlasting it means error 1921 and a rollback — ending the process if the stop hangs;
+   runs `msiexec /i <msi> /qn /norestart /l*v logs\update-agent-<ver>.log MSIRESTARTMANAGERCONTROL=Disable` (Restart
+   Manager must not close the player's Shell; a file in use is replaced at the next reboot, exit code 3010), retrying
+   while another install holds Windows Installer (1618, 5 × 30 s); then, **whatever the installer did**, registers the
+   service again if a rollback left none (`ClubShellAgent.exe --install` + `sc privs`), sets it to start automatically
+   with `failureflag 1`, starts it and waits until it runs (3 × 1 min); finally writes
+   `pending-update\agent-update-result.json { version, exitCode, succeeded, serviceRunning, error }` and deletes the task.
+4. `UpdateApplyResponse { scheduled: true, at: now }` is returned; the service is stopped by the runner.
+5. At the next start the Agent logs the runner's result (`Agent update runner: … exit code …`) and, when the version did
+   not change, marks it failed with the installer's exit code in the reason (§5.5).
+
+**Before 1.0.34** the Agent ran `msiexec` itself as a child of `ClubShellAgent` (the `ClubShell.Updater.exe` helper it
+looked for was never built). When the install failed, Windows Installer rolled back to the old version and nothing
+started the service again: the MSI had stopped it cleanly (exit code 0, so the SCM recovery actions, which count only
+failures, never ran). The PC stayed with «Служба клуба отключена» until someone came. That is what «Обновить все ПК»
+did to every PC on 1.0.32 going to 1.0.33. The server therefore sends no Agent package to an Agent older than 1.0.34
+(§8, `agentManual`) and offers it none at night; such a PC is updated by hand once (§12.1).
 
 ### 5.5 Start-up reconciliation and crash detection (`AgentUpdater.StartupAsync`)
 
@@ -325,6 +344,11 @@ false }` when nothing is staged). Both are behind the admin panel in the Shell (
   applies the package at the first idle moment, window or not — `{ scheduled: true }`. A mandatory package keeps
   its own rule (§5.2). `applyNow: false` → the package waits for the normal decision loop.
 * The response (`UpdateApplyResponse`) is the command ack payload.
+* D-119: the club server sends an Agent package only to an Agent from 1.0.34 on (`UpdateAdminEndpoints.SelfUpdateMinAgent`,
+  pre-releases of 1.0.34 count); an older one gets its Shell package alone and the result carries `agentManual: true`
+  (`manual` when nothing else was due; the console says «службу клуба нужно один раз обновить вручную»). `{forceAgent:
+  true}` in the request body sends it anyway (one test PC). `getUpdateManifest` answers `204` for the agent component of
+  such an Agent, so the nightly automatic update never runs it either.
 
 ### 8.1 Updates from the club server — «Обновления ClubShell»
 
@@ -500,6 +524,29 @@ only), which is the same trust level as the Agent binary itself.
 | Download stuck at N % | Agent log `Download attempt k … failed; resuming` | Server without `Range` support or proxy stripping `Authorization`; the `.tmp` resumes on the next attempt/check. |
 | `204` from the manifest endpoint although a newer version was published | Server | `current` compared as semver on the server; check the published `version` string (`v` prefix is tolerated by the Agent, not necessarily by the server). |
 | Clock jump / PC clock wrong | Agent log HMAC `clockSkew` rejections | Manifest checks fail with `unauthorized`/`clockSkew`; fix the PC clock (the Agent re-derives from `X-Server-Time`). |
+
+| «Служба клуба отключена» after «Обновить все ПК» on 1.0.32/1.0.33, service `ClubShellAgent` stopped | `logs\update-agent-<ver>.log` (search `Return value 3`, `Error 19`, `1603`), Event Viewer → Application (MsiInstaller 1033/11708) and System (Service Control Manager) | The pre-1.0.34 self-update (§5.4): the install failed and rolled back, nothing restarted the service. Run `recover-agent.ps1` (§12.1). |
+| Agent update with the runner did not finish | `logs\update-agent-<ver>.log.runner.txt`, `pending-update\agent-update-result.json`, `schtasks /Query /TN \ClubShell\AgentUpdate /V` | The runner's log says which step failed and the installer's exit code; the service is started again whatever happened. |
+
+### 12.1 A PC left with the service stopped — `tools/scripts/recover-agent.ps1` (D-119)
+
+Copy the script (and, to install by hand, the new `ClubShell-<ver>.msi` from the GitHub release) to the PC, e.g. on a
+USB stick, and run as Administrator:
+
+```powershell
+# only bring the service back (the PC keeps the version Windows Installer rolled back to) and collect the logs
+powershell -NoProfile -ExecutionPolicy Bypass -File E:\recover-agent.ps1
+# bring it back and install the new Agent by hand, the safe way (stop with a long wait, msiexec, start)
+powershell -NoProfile -ExecutionPolicy Bypass -File E:\recover-agent.ps1 -MsiPath E:\ClubShell-1.0.34.msi
+```
+
+Without the script, the minimum is `sc.exe config ClubShellAgent start= auto` and `sc.exe start ClubShellAgent` in an
+elevated prompt, or a reboot (the service starts automatically if the rollback kept it). The script always writes
+`Desktop\ClubShell-recover-<PC>-<time>.zip`: `logs\update-*` (the MSI's verbose log and the runner's), the newest
+`MSI*.LOG` from `C:\Windows\Temp`, `pending-update\*.json`, the last two agent and shell logs, `sc qc / qfailure /
+qprivs / queryex`, the installed ClubShell products, the `\ClubShell\AgentUpdate` task and the MsiInstaller, Service
+Control Manager and ClubShellAgent events of the last three days — send it with the report. Once the PC runs 1.0.34,
+the console updates its Agent again.
 
 Manual reset of the update state on one PC (as Administrator, service stopped):
 

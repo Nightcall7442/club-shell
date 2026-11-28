@@ -839,7 +839,7 @@ export interface UpdateCheck {
 }
 
 /** What «Обновить ClubShell» did on one PC. */
-export type UpdateResult = 'sent' | 'afterSession' | 'upToDate' | 'offline';
+export type UpdateResult = 'sent' | 'afterSession' | 'upToDate' | 'offline' | 'manual';
 
 export interface ShiftTotals {
   topUpCash: number;
@@ -1773,8 +1773,11 @@ export const clubApi = {
   applyUpdate: (input: {
     channel?: 'stable' | 'beta';
     pcIds?: string[];
-  }): Promise<{ channel: string; version: string; results: { pcId: string; name: string; result: UpdateResult }[] }> =>
-    post('/admin/updates/apply', input),
+  }): Promise<{
+    channel: string;
+    version: string;
+    results: { pcId: string; name: string; result: UpdateResult; agentManual?: boolean }[];
+  }> => post('/admin/updates/apply', input),
 
   /** `expectedCash` — what the open shift's drawer should hold now (absent from an older server). */
   shift: (): Promise<{ shift: Shift | null; x: ShiftTotals | null; history: Shift[]; expectedCash?: number | null }> =>

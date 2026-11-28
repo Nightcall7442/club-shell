@@ -387,8 +387,19 @@ public sealed class AgentUpdater : BackgroundService
 
     private async Task ReconcileRollbackAsync(UpdateComponent component, CancellationToken cancellationToken)
     {
+        AgentUpdateResult? runner = null;
         if (component == UpdateComponent.Agent)
         {
+            // D-119: what the update runner saw (installer exit code, whether it got the service started again).
+            runner = await _applier.TakeAgentUpdateResultAsync(cancellationToken).ConfigureAwait(false);
+            if (runner is not null)
+            {
+                _logger.Log(
+                    runner.Succeeded ? LogLevel.Information : LogLevel.Error,
+                    "Agent update runner: {Version} exit code {ExitCode}, service running {Running}, error {Error}, {StartedAt:O} - {FinishedAt:O}",
+                    runner.Version, runner.ExitCode, runner.ServiceRunning, runner.Error ?? "-", runner.StartedAt, runner.FinishedAt);
+            }
+
             await _applier.ConfirmAppliedAsync(UpdateComponent.Agent, ClubShellVersion.Current, cancellationToken).ConfigureAwait(false);
         }
 
@@ -399,7 +410,7 @@ public sealed class AgentUpdater : BackgroundService
         }
 
         var reason = component == UpdateComponent.Agent
-            ? $"Agent still runs {ClubShellVersion.Current} after applying {marker.ToVersion} (attempt {marker.Attempts})"
+            ? $"Agent still runs {ClubShellVersion.Current} after applying {marker.ToVersion} (attempt {marker.Attempts}){(runner?.Error is { } error ? ": " + error : string.Empty)}"
             : $"Shell apply of {marker.ToVersion} did not complete (attempt {marker.Attempts})";
         _logger.LogError("{Component} update {From} -> {To} failed: {Reason}; suppressing for {Duration}", ComponentName(component), marker.FromVersion, marker.ToVersion, reason, UpdateChecker.FailedSuppression);
         await _applier.MarkFailedAsync(component, marker.ToVersion, reason, cancellationToken).ConfigureAwait(false);
