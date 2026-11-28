@@ -22,6 +22,7 @@ public sealed class AgentUpdaterTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("clubshell-upd-").FullName;
     private readonly IUpdateApplier _applier = Substitute.For<IUpdateApplier>();
     private readonly ISessionService _sessions = Substitute.For<ISessionService>();
+    private readonly IUpdateBlocker _blocker = Substitute.For<IUpdateBlocker>();
     private readonly AgentUpdater _updater;
 
     public AgentUpdaterTests()
@@ -34,7 +35,9 @@ public sealed class AgentUpdaterTests : IDisposable
         var downloader = new UpdateDownloader(Substitute.For<IHttpClientFactory>(), Substitute.For<ITokenStore>(), monitor, clock, NullLogger<UpdateDownloader>.Instance);
         var events = Substitute.For<IUpdateEventSink>();
         var shell = new ShellUpdater(_applier, Substitute.For<Users.IShellRelauncher>(), events, monitor, clock, NullLogger<ShellUpdater>.Instance);
-        _updater = new AgentUpdater(checker, downloader, _applier, shell, _sessions, events, monitor, clock, NullLogger<AgentUpdater>.Instance);
+        var blockers = new UpdateBlockers();
+        blockers.Add(_blocker);
+        _updater = new AgentUpdater(checker, downloader, _applier, shell, _sessions, events, monitor, clock, NullLogger<AgentUpdater>.Instance, blockers);
         _applier.GetPendingAsync(UpdateComponent.Agent, Arg.Any<CancellationToken>())
             .Returns(new PendingUpdate(UpdateComponent.Agent, "1.0.22", Path.Combine(_root, "a.msi"), "00", false, T0, "1.0.21", 0));
         _applier.ApplyAsync(UpdateComponent.Agent, Arg.Any<CancellationToken>()).Returns(new UpdateApplyResponse(true, T0));
@@ -57,6 +60,20 @@ public sealed class AgentUpdaterTests : IDisposable
         await _applier.DidNotReceive().ApplyAsync(Arg.Any<UpdateComponent>(), Arg.Any<CancellationToken>());
         _updater.IsRequested(UpdateComponent.Agent).Should().BeTrue("the request survives the Agent's own restart");
         File.Exists(Path.Combine(_root, "cache", "update-requested-agent")).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task The_agent_update_waits_for_the_kiosk_profile_reset()
+    {
+        // D-119: the service stopped in the middle of the reset left the kiosk logging on to a fresh profile, a desktop.
+        _sessions.State.Returns(SessionState.Idle);
+        _blocker.BlocksAgentUpdate.Returns(true);
+
+        var answer = await _updater.HandleCommandAsync(new UpdateCommand(UpdateComponent.Agent, ApplyNow: true), CancellationToken.None);
+
+        answer.Scheduled.Should().BeTrue();
+        await _applier.DidNotReceive().ApplyAsync(Arg.Any<UpdateComponent>(), Arg.Any<CancellationToken>());
+        _updater.IsRequested(UpdateComponent.Agent).Should().BeTrue("the decision loop applies it once the reset is done");
     }
 
     [Fact]

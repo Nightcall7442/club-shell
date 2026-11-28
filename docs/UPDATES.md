@@ -548,6 +548,15 @@ qprivs / queryex`, the installed ClubShell products, the `\ClubShell\AgentUpdate
 Control Manager and ClubShellAgent events of the last three days — send it with the report. Once the PC runs 1.0.34,
 the console updates its Agent again.
 
+**A PC that boots to a Windows desktop or the administrator** (D-119). The installer does not take kiosk mode down on an
+upgrade or its rollback (`CA_UninstallCleanup` runs only on a real uninstall: `REMOVE~="ALL" AND NOT
+UPGRADINGPRODUCTCODE`). Kiosk mode is the Agent's: the Shell is the kiosk account's own shell (its hive), auto-logon
+carries a password only the Agent holds. With the service down, a kiosk profile reset at the end of the last session
+comes back from Default without the Shell (a desktop), and a technician sign-in (`ClubTech`, an administrator) under way
+keeps auto-logon on the technician. `recover-agent.ps1` step 4 checks and repairs that and prints «Исправлено» /
+«Найдено»; reboot afterwards. From 1.0.34 the Agent does the same at every start (`KioskSelfHeal`, logged as «Kiosk mode
+found broken at Agent start …» / «Kiosk mode repaired»), and an Agent update waits for a running profile reset.
+
 Manual reset of the update state on one PC (as Administrator, service stopped):
 
 ```powershell

@@ -16,6 +16,11 @@
        MSIRESTARTMANAGERCONTROL=Disable, and reports the exit code (0 or 3010 = installed).
     3. Always: registers the service again if a rolled-back install left none, sets it to start automatically and starts
        it, then waits until it runs.
+    4. Kiosk mode: the kiosk account enabled and not an administrator, the Shell as its Windows shell in its own hive,
+       auto-logon on the kiosk (AutoAdminLogon, ForceAutoLogon, no AutoLogonCount, no clear-text password; the password is
+       the Agent's, written when it starts — the service is restarted if the account had to be switched, e.g. from the
+       technician ClubTech), explorer.exe as the machine-wide shell for administrators, who is on the console now. Prints
+       what it fixed and what it found; then reboot the PC.
     Without -MsiPath nothing is installed: the PC keeps the version Windows Installer rolled back to (the console then shows
     it as behind; install the new version by hand once with -MsiPath — from 1.0.34 on the console updates the agent
     itself).
@@ -171,11 +176,96 @@ if ((Get-State) -ne 'Running') {
     Say 'Запускаю службу клуба…'
     & sc.exe start $ServiceName | Out-Null
 }
-if (Wait-State @('Running') 90) {
+$serviceOk = Wait-State @('Running') 90
+if ($serviceOk) {
     $ver = (Get-Item 'C:\Program Files\ClubShell\Agent\ClubShellAgent.exe' -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
     Say "Служба клуба работает (версия $ver). Шелл подключится сам в течение минуты." Green
-    if ($null -ne $exitCode -and -not ($exitCode -eq 0 -or $exitCode -eq 3010 -or $exitCode -eq 1641)) { exit 1 }
-    exit 0
+} else {
+    Say "Служба клуба не запустилась (состояние: $(Get-State)). Перезагрузите ПК; если не поможет — пришлите архив диагностики." Red
 }
-Say "Служба клуба не запустилась (состояние: $(Get-State)). Перезагрузите ПК; если не поможет — пришлите архив диагностики." Red
-exit 1
+
+# ---- 4. Kiosk mode (D-119) ------------------------------------------------------------------------------------------
+# While the service was down nothing kept kiosk mode: a kiosk profile reset at the end of the last session comes back from
+# Default without the Shell as its shell (a Windows desktop), and auto-logon may point at another account. The Agent puts
+# both right at every start (the policy's shell replacement and auto-logon, with the kiosk's password only it holds); this
+# checks the result, repairs what it can without the password and says what it did.
+$fixed = New-Object System.Collections.Generic.List[string]
+$problems = New-Object System.Collections.Generic.List[string]
+$winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+$kioskName = $null
+try { $kioskName = [string](Get-Content -LiteralPath (Join-Path $data 'agent.json') -Raw -ErrorAction Stop | ConvertFrom-Json).shell.kioskUser.name } catch { }
+if (-not $kioskName) { try { $kioskName = [string](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\ClubShell' -Name KioskUser -ErrorAction Stop).KioskUser } catch { } }
+if (-not $kioskName) { $kioskName = 'player' }
+$shellExe = 'C:\Program Files\ClubShell\Shell\clubshell-shell.exe'
+if ($serviceOk) { Start-Sleep -Seconds 20 }   # the Agent applies the policy a few seconds after it starts
+
+$kiosk = Get-LocalUser -Name $kioskName -ErrorAction SilentlyContinue
+if (-not $kiosk) {
+    $problems.Add("учётной записи киоска '$kioskName' нет (служба создаст её при запуске)")
+} else {
+    if (-not $kiosk.Enabled) { Enable-LocalUser -Name $kioskName; $fixed.Add("учётная запись '$kioskName' включена") }
+    $admins = Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue | Where-Object { $_.SID.Value -eq $kiosk.SID.Value }
+    if ($admins) { $problems.Add("'$kioskName' состоит в «Администраторах» — уберите её оттуда") }
+
+    # The Shell as the kiosk's Windows shell, in its own hive (loaded now if the kiosk is not logged on).
+    $sid = $kiosk.SID.Value
+    $profilePath = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction SilentlyContinue).ProfileImagePath
+    $hive = "Registry::HKEY_USERS\$sid"
+    $loaded = $false
+    if (-not (Test-Path $hive) -and $profilePath) {
+        $dat = Join-Path ([Environment]::ExpandEnvironmentVariables($profilePath)) 'NTUSER.DAT'
+        if (Test-Path $dat) {
+            & reg.exe load "HKU\ClubShellKioskRecover" $dat | Out-Null
+            if ($LASTEXITCODE -eq 0) { $hive = 'Registry::HKEY_USERS\ClubShellKioskRecover'; $loaded = $true }
+        }
+    }
+    if (Test-Path $hive) {
+        foreach ($key in 'Software\Microsoft\Windows NT\CurrentVersion\Winlogon', 'Software\Microsoft\Windows\CurrentVersion\Policies\System') {
+            $path = "$hive\$key"
+            $current = (Get-ItemProperty -LiteralPath $path -Name Shell -ErrorAction SilentlyContinue).Shell
+            if ($current -ne $shellExe -and (Test-Path $shellExe)) {
+                if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
+                Set-ItemProperty -LiteralPath $path -Name Shell -Value $shellExe -Type String
+                $fixed.Add("оболочка киоска ($key) = clubshell-shell.exe (было: $(if ($current) { $current } else { 'explorer.exe' }))")
+            }
+        }
+    } else {
+        $problems.Add("профиля киоска нет: его создаст вход в Windows, служба клуба поставит в него оболочку и закроет рабочий стол")
+    }
+    if ($loaded) { [GC]::Collect(); Start-Sleep -Milliseconds 500; & reg.exe unload 'HKU\ClubShellKioskRecover' | Out-Null }
+}
+
+# Auto-logon of the kiosk (the password is the Agent's: it writes it at start; here only the account and the switches).
+$w = Get-ItemProperty -LiteralPath $winlogon -ErrorAction SilentlyContinue
+if ($w.DefaultUserName -ne $kioskName) {
+    $problems.Add("автовход был на '$($w.DefaultUserName)', а не на киоск '$kioskName'")
+    Set-ItemProperty -LiteralPath $winlogon -Name DefaultUserName -Value $kioskName -Type String
+    Set-ItemProperty -LiteralPath $winlogon -Name DefaultDomainName -Value $env:COMPUTERNAME -Type String
+    $fixed.Add("автовход переведён на '$kioskName' (пароль запишет служба клуба при следующем запуске — она перезапускается ниже)")
+    if ($serviceOk) { & sc.exe stop $ServiceName | Out-Null; [void](Wait-State @('Stopped') 180); & sc.exe start $ServiceName | Out-Null; [void](Wait-State @('Running') 90); Start-Sleep -Seconds 20 }
+}
+if ($w.AutoAdminLogon -ne '1') { Set-ItemProperty -LiteralPath $winlogon -Name AutoAdminLogon -Value '1' -Type String; $fixed.Add('AutoAdminLogon = 1') }
+if ($w.ForceAutoLogon -ne '1') { Set-ItemProperty -LiteralPath $winlogon -Name ForceAutoLogon -Value '1' -Type String; $fixed.Add('ForceAutoLogon = 1') }
+if ($null -ne $w.AutoLogonCount) { Remove-ItemProperty -LiteralPath $winlogon -Name AutoLogonCount -ErrorAction SilentlyContinue; $fixed.Add('AutoLogonCount удалён') }
+if ($w.DefaultPassword) { Remove-ItemProperty -LiteralPath $winlogon -Name DefaultPassword -ErrorAction SilentlyContinue; $fixed.Add('пароль автовхода открытым текстом удалён (служба хранит его в LSA)') }
+# Administrators keep explorer.exe: the kiosk's shell is per user, never machine-wide.
+if ($w.Shell -and $w.Shell -ne 'explorer.exe') { $problems.Add("общая оболочка Windows (HKLM Winlogon\Shell) = '$($w.Shell)', ожидается explorer.exe") }
+$paused = Test-Path (Join-Path $data 'secure\staff-signin-autologon-paused') -ErrorAction SilentlyContinue
+if ($paused) { $problems.Add('автовход приостановлен для входа техника (служба вернёт его, когда техник выйдет)') }
+
+# Who is on the console now.
+$console = (& query.exe user 2>$null) | Select-Object -Skip 1 | Where-Object { $_ -match 'console' }
+if ($console) {
+    $consoleUser = ($console.Trim() -replace '^>', '' -split '\s+')[0]
+    if ($consoleUser -and $consoleUser -ne $kioskName) { $problems.Add("сейчас в Windows вошёл '$consoleUser', а не киоск — выйдите из него или перезагрузите ПК") }
+}
+
+Say ''
+Say "--- Режим киоска ('$kioskName')"
+if ($fixed.Count -gt 0) { Say 'Исправлено:' Green; $fixed | ForEach-Object { Say "  + $_" Green } } else { Say 'Исправлять ничего не пришлось.' Green }
+if ($problems.Count -gt 0) { Say 'Найдено:' Yellow; $problems | ForEach-Object { Say "  ! $_" Yellow } }
+Say 'Перезагрузите ПК (shutdown /r /t 0): он должен войти в киоск с экраном ClubShell.' Cyan
+
+if (-not $serviceOk) { exit 1 }
+if ($null -ne $exitCode -and -not ($exitCode -eq 0 -or $exitCode -eq 3010 -or $exitCode -eq 1641)) { exit 1 }
+exit 0
