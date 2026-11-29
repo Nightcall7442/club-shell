@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ClubShell.Contracts.Commands;
 using ClubShell.Core.Configuration;
 using ClubShell.Core.Updates;
@@ -7,7 +8,11 @@ using Microsoft.Extensions.Options;
 
 namespace ClubShell.Core.Tests;
 
-/// <summary>D-122: the automatic cleanup on a fake file system and a fake process list.</summary>
+/// <summary>
+/// D-122: the automatic cleanup on a fake file system and a fake process list. Paths are written Unix-style and mapped to
+/// the platform by <see cref="P"/> (<c>/data/ClubShell</c> is <c>C:\data\ClubShell</c> on Windows): the guard refuses a path
+/// without a drive there, as it must.
+/// </summary>
 public sealed class UpdateCleanupTests
 {
     private const string Data = "/data/ClubShell";
@@ -28,8 +33,8 @@ public sealed class UpdateCleanupTests
 
     public UpdateCleanupTests()
     {
-        _settings.Paths.ProgramData = Data;
-        _settings.Shell.ExePath = ShellExe;
+        _settings.Paths.ProgramData = P(Data);
+        _settings.Shell.ExePath = P(ShellExe);
         _fs.AddFile(AgentExe, 80 * Mb, Now.AddDays(-1));
         _fs.AddFile(ShellExe, 10 * Mb, Now.AddDays(-1));
         _fs.AddDir(Logs);
@@ -259,8 +264,8 @@ public sealed class UpdateCleanupTests
     [Fact]
     public async Task Configured_paths_outside_ClubShell_folders_are_left_alone()
     {
-        _settings.Logging.Directory = Data + "/../../etc";
-        _settings.Updates.DownloadDir = "/tmp/updates";
+        _settings.Logging.Directory = P(Data + "/../../etc");
+        _settings.Updates.DownloadDir = P("/tmp/updates");
         _fs.AddFile("/etc/agent-01.json", Mb, Now.AddDays(-100));
         for (var i = 0; i < 6; i++)
         {
@@ -277,7 +282,7 @@ public sealed class UpdateCleanupTests
     [Fact]
     public async Task A_data_root_that_is_not_a_ClubShell_folder_is_refused()
     {
-        _settings.Paths.ProgramData = "/data";
+        _settings.Paths.ProgramData = P("/data");
         _fs.AddFile("/data/logs/x.log", Mb, Now.AddDays(-100));
         for (var i = 0; i < 6; i++)
         {
@@ -381,7 +386,20 @@ public sealed class UpdateCleanupTests
     [InlineData("/opt/ClubShell/Shell", true)]
     [InlineData("/data/ClubShell/..", false)]
     public void Roots_must_be_ClubShell_folders(string root, bool acceptable) =>
-        CleanupGuard.IsAcceptableRoot(root).Should().Be(acceptable);
+        CleanupGuard.IsAcceptableRoot(P(root)).Should().Be(acceptable);
+
+    [Fact]
+    public void Paths_without_a_drive_are_refused_on_Windows()
+    {
+        // Rooted on the current drive, or relative to a drive's current folder: neither is a full path on Windows.
+        CleanupGuard.IsAcceptableRoot(@"\data\ClubShell").Should().BeFalse();
+        CleanupGuard.IsAcceptableRoot(@"C:data\ClubShell").Should().BeFalse();
+        CleanupGuard.IsInside(@"\data\ClubShell", @"\data\ClubShell\logs\a.log").Should().BeFalse();
+        CleanupGuard.Normalize(@"\data\ClubShell").Should().BeNull();
+
+        // A Unix path has no drive: refused on Windows, a full path elsewhere.
+        CleanupGuard.IsAcceptableRoot("/data/ClubShell").Should().Be(!OperatingSystem.IsWindows());
+    }
 
     [Theory]
     [InlineData("/data/ClubShell", "/data/ClubShell/logs/a.log", true)]
@@ -390,7 +408,7 @@ public sealed class UpdateCleanupTests
     [InlineData("/data/ClubShell", "/data/ClubShell/../etc/passwd", false)]
     [InlineData("/data/ClubShell", "/DATA/clubshell/logs/a.log", true)]
     public void Inside_is_checked_after_normalisation(string root, string path, bool inside) =>
-        CleanupGuard.IsInside(root, path).Should().Be(inside);
+        CleanupGuard.IsInside(P(root), P(path)).Should().Be(inside);
 
     [Fact]
     public void Cim_dates_parse_to_utc()
@@ -413,8 +431,17 @@ public sealed class UpdateCleanupTests
             Directory.CreateDirectory(outside);
             File.WriteAllText(Path.Combine(outside, "precious.txt"), "keep me");
             File.WriteAllText(Path.Combine(root, "pending-update", "runner", "ClubShellAgent.exe"), "copy");
-            Directory.CreateSymbolicLink(Path.Combine(root, "pending-update", "runner", "link"), outside);
-            File.CreateSymbolicLink(Path.Combine(root, "pending-update", "runner", "file-link"), Path.Combine(outside, "precious.txt"));
+            try
+            {
+                Directory.CreateSymbolicLink(Path.Combine(root, "pending-update", "runner", "link"), outside);
+                File.CreateSymbolicLink(Path.Combine(root, "pending-update", "runner", "file-link"), Path.Combine(outside, "precious.txt"));
+            }
+            catch (Exception ex) when (OperatingSystem.IsWindows() && ex is IOException or UnauthorizedAccessException)
+            {
+                // Windows creates symbolic links only with the privilege (an administrator or developer mode): nothing to test.
+                return;
+            }
+
             var guard = new CleanupGuard(new PhysicalCleanupFileSystem(), [root]);
 
             guard.TryDeleteTree(Path.Combine(root, "pending-update", "runner")).Should().BeTrue();
@@ -436,20 +463,42 @@ public sealed class UpdateCleanupTests
         options.CurrentValue.Returns(_settings);
         return new UpdateCleanup(options, _applier, _fs, _tasks, new FakeClock(Now), NullLogger<UpdateCleanup>.Instance, _processes)
         {
-            AgentExePath = AgentExe,
+            AgentExePath = P(AgentExe),
             CurrentPid = 100,
             AgentVersion = "1.0.34",
             ShellVersion = () => "1.0.34",
-            SystemDrivePath = "/",
+            SystemDrivePath = P("/"),
         };
     }
 
     private void Stage(UpdateComponent component, string version, string path) =>
         _applier.GetPendingAsync(component, Arg.Any<CancellationToken>())
-            .Returns(new PendingUpdate(component, version, path, "00", false, Now.AddDays(-1), "1.0.34", 0));
+            .Returns(new PendingUpdate(component, version, P(path), "00", false, Now.AddDays(-1), "1.0.34", 0));
 
-    private static string JobJson(string package) =>
-        $$"""{"packagePath":"{{package}}","version":"1.0.35","logPath":"/data/ClubShell/logs/update-agent-1.0.35.log","resultPath":"/data/ClubShell/pending-update/agent-update-result.json","taskName":"\\ClubShell\\AgentUpdate"}""";
+    private static string JobJson(string package) => JsonSerializer.Serialize(new
+    {
+        packagePath = P(package),
+        version = "1.0.35",
+        logPath = P(Data + "/logs/update-agent-1.0.35.log"),
+        resultPath = P(Data + "/pending-update/agent-update-result.json"),
+        taskName = UpdateApplier.AgentUpdateTaskName,
+    });
+
+    /// <summary>A Unix-style test path on this platform: <c>/a/b</c> is <c>C:\a\b</c> on Windows. Idempotent.</summary>
+    private static string P(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return path;
+        }
+
+        var windows = path.Replace('/', '\\');
+        return windows.StartsWith('\\') && !windows.StartsWith(@"\\", StringComparison.Ordinal) ? "C:" + windows : windows;
+    }
+
+    /// <summary>The Unix-style form of a platform path, as the tests write their expectations.</summary>
+    private static string U(string path) =>
+        OperatingSystem.IsWindows() && path.StartsWith("C:", StringComparison.OrdinalIgnoreCase) ? path[2..].Replace('\\', '/') : path;
 
     private sealed class FakeFileSystem : ICleanupFileSystem
     {
@@ -463,12 +512,14 @@ public sealed class UpdateCleanupTests
 
         public void AddFile(string path, long length, DateTimeOffset written, string? text = null)
         {
+            path = P(path);
             EnsureParents(path);
             _nodes[path] = new Node(false, false, length, written, text);
         }
 
         public void AddDir(string path, bool link = false, bool replace = false)
         {
+            path = P(path);
             EnsureParents(path);
             if (replace || !_nodes.ContainsKey(path))
             {
@@ -476,19 +527,19 @@ public sealed class UpdateCleanupTests
             }
         }
 
-        public void SetText(string path, string text) => _nodes[path] = _nodes[path] with { Text = text };
+        public void SetText(string path, string text) => _nodes[P(path)] = _nodes[P(path)] with { Text = text };
 
-        public bool Exists(string path) => _nodes.ContainsKey(path);
+        public bool Exists(string path) => _nodes.ContainsKey(P(path));
 
-        public long Length(string path) => _nodes[path].Length;
+        public long Length(string path) => _nodes[P(path)].Length;
 
-        public IEnumerable<string> Files(string directory) => _nodes.Where(n => !n.Value.Dir && Path.GetDirectoryName(n.Key) == directory).Select(n => n.Key);
+        public IEnumerable<string> Files(string directory) => _nodes.Where(n => !n.Value.Dir && Path.GetDirectoryName(n.Key) == P(directory)).Select(n => n.Key);
 
         public CleanupEntry? Stat(string path) => _nodes.TryGetValue(path, out var node) ? ToEntry(path, node) : null;
 
         public IReadOnlyList<CleanupEntry> List(string directory)
         {
-            Listed.Add(directory);
+            Listed.Add(U(directory));
             var full = Path.GetFullPath(directory);
             return [.. _nodes.Where(n => Path.GetDirectoryName(n.Key) == full).Select(n => ToEntry(n.Key, n.Value))];
         }
@@ -501,7 +552,7 @@ public sealed class UpdateCleanupTests
             }
 
             _nodes.Remove(path);
-            Deleted.Add(path);
+            Deleted.Add(U(path));
         }
 
         public void DeleteEmptyDirectory(string path)
@@ -525,7 +576,7 @@ public sealed class UpdateCleanupTests
 
         private void EnsureParents(string path)
         {
-            for (var parent = Path.GetDirectoryName(path); !string.IsNullOrEmpty(parent) && parent != "/"; parent = Path.GetDirectoryName(parent))
+            for (var parent = Path.GetDirectoryName(path); !string.IsNullOrEmpty(parent) && Path.GetPathRoot(parent) != parent; parent = Path.GetDirectoryName(parent))
             {
                 _nodes.TryAdd(parent, new Node(true, false, 0, Now.AddDays(-1), null));
             }
@@ -548,7 +599,7 @@ public sealed class UpdateCleanupTests
 
         public int? Kiosk { get; set; }
 
-        public void Add(CleanupProcess process) => _list.Add(process);
+        public void Add(CleanupProcess process) => _list.Add(process.ImagePath is { } image ? process with { ImagePath = P(image) } : process);
 
         public Task<IReadOnlyList<CleanupProcess>> ListAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<CleanupProcess>>(_list.ToList());
 

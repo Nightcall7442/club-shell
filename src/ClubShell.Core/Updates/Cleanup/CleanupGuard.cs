@@ -57,7 +57,7 @@ public sealed class CleanupGuard
         }
 
         var root = Path.GetPathRoot(full);
-        if (string.IsNullOrEmpty(root) || Same(root.TrimEnd(Separators), full.TrimEnd(Separators)))
+        if (string.IsNullOrEmpty(root) || string.Equals(root.TrimEnd(Separators), full.TrimEnd(Separators), StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
