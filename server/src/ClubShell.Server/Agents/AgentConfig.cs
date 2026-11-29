@@ -155,6 +155,13 @@ public static class AgentConfig
         browser = new { incognito = BrowserIncognitoOf(settingsJson) },
     });
 
+    /// <summary>
+    /// D-122: <c>storage.cleanup.enabled</c> (agent.json → storage.cleanup, beyond the contract's recommended shape; an agent
+    /// that does not know it ignores it) — the owner's «Автоочистка». Nothing else of <c>storage</c> is sent: the agent's own
+    /// <c>gamesShare</c> and <c>mediaCache</c> stay as they are (the overlay is merged key by key).
+    /// </summary>
+    public static JsonElement StorageOf(bool autoCleanup) => JsonSerializer.SerializeToElement(new { cleanup = new { enabled = autoCleanup } });
+
     // anticheat/report is implemented (S3): violations queued while offline still reach the server.
     private static readonly JsonElement Anticheat = JsonSerializer.SerializeToElement(new { reportViolations = true });
 
@@ -181,6 +188,7 @@ public static class AgentConfig
         }),
         Offline: JsonSerializer.SerializeToElement(new { maxOfflineMinutes = sessions.MaxOfflineMinutes, minorCurfew = MinorCurfewOf(club) }),
         Games: GamesOf(club.Settings),
+        Storage: StorageOf(club.AutoCleanup),
         // The scheduled update check only where the owner turned on automatic updates (UPDATES.md §8); the admin console's
         // «Обновить ClubShell» works without it.
         Updates: new UpdatesConfigOverride(Enabled: club.AutoUpdate),

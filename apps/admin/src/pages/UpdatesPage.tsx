@@ -3,6 +3,7 @@
  * for every PC or one, and «Обновлять автоматически» (the PCs install a new release at night by themselves). A free PC
  * installs at once, a busy one when its session ends; an offline PC gets nothing. «Проверить обновления» has the server
  * take the newest release from GitHub itself (UPDATES.md §8.3); with automatic updates it also looks every few hours.
+ * «Автоочистка» (D-122, on by default): after an update and at every start the PCs delete what old versions left behind.
  */
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -162,6 +163,25 @@ export default function UpdatesPage(): JSX.Element {
     }
   };
 
+  const setAutoCleanup = async (on: boolean): Promise<void> => {
+    setBusy(true);
+    setNote(null);
+    try {
+      await clubApi.setAutoCleanup(on);
+      setNote({
+        text: on
+          ? t('Автоочистка включена: ПК удаляют остатки старых версий после обновления и при каждом запуске')
+          : t('Автоочистка выключена: ПК ничего не удаляют сами'),
+        tone: 'ok',
+      });
+      await load();
+    } catch (e) {
+      setNote({ text: describe(e), tone: 'err' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <OwnerPage>
       <PageHeader title={t('Обновления ClubShell')} caption={t('Настройка клуба')} />
@@ -214,6 +234,19 @@ export default function UpdatesPage(): JSX.Element {
             onChange={(v) => void setAuto(v)}
             label={t('Обновлять автоматически ночью (04:00–07:00), когда за ПК никого нет')}
           />
+          <div className="mt-3">
+            <Toggle
+              checked={state?.autoCleanup ?? true}
+              disabled={busy || !state || state.autoCleanup === undefined}
+              onChange={(v) => void setAutoCleanup(v)}
+              label={t('Автоочистка')}
+            />
+            <p className="mt-1 text-[13px] text-muted">
+              {t(
+                'После обновления и при каждом запуске ПК удаляют остатки старых версий: их процессы, скачанные пакеты, журналы старше двух недель. Запущенные игры и текущая оболочка не трогаются.',
+              )}
+            </p>
+          </div>
         </div>
       </Section>
 

@@ -213,11 +213,13 @@ public sealed class TicketRow
 /// <summary>
 /// <c>AdminPcHealth</c>; <c>gamesVolume</c> (beyond the contract, D-73) as in <see cref="AdminHallPc"/>: the last
 /// heartbeat's, null when the PC never reported one; <c>link</c> (beyond the contract too, D-118) — its WebSocket over the last
-/// 24 h (<see cref="PcLink"/>).
+/// 24 h (<see cref="PcLink"/>); <c>cleanup</c> (beyond the contract, D-122) — the agent's last automatic cleanup as its heartbeat
+/// carried it (<c>HeartbeatCleanup</c>: <c>at</c>, <c>freedBytes</c>, <c>files</c>, <c>processes</c>, <c>lowDisk</c>,
+/// <c>freeBytes</c>), null before the first one or from an older agent.
 /// </summary>
 public sealed record PcHealth(
     Guid Id, string Name, string Zone, PcStatus Status, int Score, HealthReading Live, HealthReading Baseline, HealthHourly Hourly,
-    IReadOnlyList<HealthIssue> Issues, HealthTicket? Ticket, JsonElement? GamesVolume, PcLink Link);
+    IReadOnlyList<HealthIssue> Issues, HealthTicket? Ticket, JsonElement? GamesVolume, PcLink Link, JsonElement? Cleanup = null);
 
 /// <summary>
 /// D-118: the PC's link to the server over the last 24 h, for «Состояние ПК»: <c>drops</c> — unplanned ends of its WebSocket

@@ -15,7 +15,9 @@
        msiexec /i <msi> /qn /norestart /l*v C:\ProgramData\ClubShell\logs\manual-install-<time>.log
        MSIRESTARTMANAGERCONTROL=Disable, and reports the exit code (0 or 3010 = installed).
     3. Always: registers the service again if a rolled-back install left none, sets it to start automatically and starts
-       it, then waits until it runs.
+       it, then waits until it runs. Before that, unless -NoCleanup or the owner's «Автоочистка» is off, what old versions
+       left behind goes (D-122, the Agent's own rules): the update runner's copy and its scheduled task once no update is
+       under way, packages of versions up to the installed ones, logs older than 14 days.
     4. Kiosk mode: the kiosk account enabled and not an administrator, the Shell as its Windows shell in its own hive,
        auto-logon on the kiosk (AutoAdminLogon, ForceAutoLogon, no AutoLogonCount, no clear-text password; the password is
        the Agent's, written when it starts — the service is restarted if the account had to be switched, e.g. from the
@@ -28,7 +30,8 @@
 [CmdletBinding()]
 param(
     [string] $MsiPath,
-    [switch] $NoDiagnostics
+    [switch] $NoDiagnostics,
+    [switch] $NoCleanup
 )
 
 $ErrorActionPreference = 'Continue'
@@ -156,6 +159,87 @@ if ($MsiPath) {
             Say "Установка не удалась: код $exitCode. Пришлите $log и архив диагностики." Red
         }
     }
+}
+
+# ---- 2b. Leftovers of old versions (D-122) ---------------------------------------------------------------------------
+# The same rules as the Agent's automatic cleanup (UpdateCleanup), for a PC whose Agent is too old or not running to do it:
+# the update runner's copy, its scheduled task and a job no runner will finish (once no update is under way), packages of
+# versions up to the installed ones, partial downloads older than two days, logs older than 14 days (never the 5 newest
+# nor one written in the last hour). Only inside C:\ProgramData\ClubShell, never through a link. Off with -NoCleanup or
+# when the owner turned «Автоочистка» off (storage.cleanup.enabled = false in agent.json or the server config cache).
+function Test-Link([IO.FileSystemInfo] $item) { return [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint) }
+function Remove-Tree([string] $path) {
+    $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return 0 }
+    $freed = 0
+    if ($item.PSIsContainer -and -not (Test-Link $item)) {
+        foreach ($child in Get-ChildItem -LiteralPath $path -Force -ErrorAction SilentlyContinue) { $freed += Remove-Tree $child.FullName }
+    } elseif (-not $item.PSIsContainer -and -not (Test-Link $item)) { $freed = $item.Length }
+    try { $item.Delete(); return $freed } catch { return 0 }   # a link goes as a link: Delete() never follows it
+}
+function Test-Cleanup-Off {
+    foreach ($file in (Join-Path $data 'agent.json'), (Join-Path $data 'cache\server-config.json')) {
+        try {
+            $json = Get-Content -LiteralPath $file -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ($json.storage -and $json.storage.cleanup -and $json.storage.cleanup.enabled -eq $false) { return $true }
+        } catch { }
+    }
+    return $false
+}
+function Get-SemVer([string] $text) {
+    if ($text -match '^\s*(\d+)\.(\d+)\.(\d+)') { return [version]"$($Matches[1]).$($Matches[2]).$($Matches[3])" } else { return $null }
+}
+if ($NoCleanup) {
+    Say 'Очистка остатков старых версий пропущена (-NoCleanup).'
+} elseif (Test-Cleanup-Off) {
+    Say 'Очистка остатков старых версий выключена владельцем («Автоочистка»).'
+} elseif ((Get-Item -LiteralPath $data -Force -ErrorAction SilentlyContinue) -and -not (Test-Link (Get-Item -LiteralPath $data -Force))) {
+    $freed = 0; $now = Get-Date
+    $pendingDir = Join-Path $data 'pending-update'
+    $runnerDir = Join-Path $pendingDir 'runner'
+    $job = Get-Item -LiteralPath (Join-Path $pendingDir 'agent-update-job.json') -Force -ErrorAction SilentlyContinue
+    $inFlight = $job -and ($now - $job.LastWriteTime).TotalHours -lt 2
+    $runners = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($runnerDir + '\', [StringComparison]::OrdinalIgnoreCase) })
+    if (-not $inFlight) {
+        foreach ($p in $runners | Where-Object { $_.CreationDate -and ($now - $_.CreationDate).TotalHours -ge 1 }) {
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        Start-Sleep -Seconds 1
+        $alive = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($runnerDir + '\', [StringComparison]::OrdinalIgnoreCase) })
+        if ($alive.Count -eq 0) {
+            & schtasks.exe /Query /TN '\ClubShell\AgentUpdate' 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { & schtasks.exe /Delete /TN '\ClubShell\AgentUpdate' /F 2>$null | Out-Null }
+            $freed += Remove-Tree $runnerDir
+            if ($job -and -not (Test-Path -LiteralPath (Join-Path $pendingDir 'agent-update-result.json'))) { $freed += Remove-Tree $job.FullName }
+        }
+    }
+    $agentVer = Get-SemVer ((Get-Item 'C:\Program Files\ClubShell\Agent\ClubShellAgent.exe' -ErrorAction SilentlyContinue).VersionInfo.ProductVersion)
+    $shellVer = Get-SemVer ((Get-Item 'C:\Program Files\ClubShell\Shell\clubshell-shell.exe' -ErrorAction SilentlyContinue).VersionInfo.ProductVersion)
+    $downloads = Join-Path $data 'cache\updates'
+    $dl = Get-Item -LiteralPath $downloads -Force -ErrorAction SilentlyContinue
+    if ($dl -and -not (Test-Link $dl)) {
+        foreach ($f in Get-ChildItem -LiteralPath $downloads -File -Force -ErrorAction SilentlyContinue) {
+            if ($f.Name -notmatch '^(agent|shell)-(\d+\.\d+\.\d+)[^.]*(?:\.[^.]+)*?\.(msi|exe|zip|tmp)$') { continue }
+            $kind = $Matches[1]; $text = $Matches[2]; $ext = $Matches[3]
+            $ver = Get-SemVer $text
+            $installed = if ($kind -eq 'agent') { $agentVer } else { $shellVer }
+            $old = $installed -and $ver -and $ver -le $installed
+            $stalePart = $ext -eq 'tmp' -and ($now - $f.LastWriteTime).TotalDays -ge 2
+            if (($old -or $stalePart) -and -not $inFlight) { $freed += Remove-Tree $f.FullName }
+        }
+    }
+    $logsItem = Get-Item -LiteralPath $logs -Force -ErrorAction SilentlyContinue
+    if ($logsItem -and -not (Test-Link $logsItem)) {
+        $all = @(Get-ChildItem -LiteralPath $logs -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { @('.log', '.txt', '.json', '.clef', '.gz', '.zip', '.dmp', '.old', '.bak') -contains $_.Extension.ToLowerInvariant() } |
+            Sort-Object LastWriteTime -Descending)
+        foreach ($f in $all | Select-Object -Skip 5) {
+            if (($now - $f.LastWriteTime).TotalDays -ge 14) { $freed += Remove-Tree $f.FullName }
+        }
+    }
+    Say ("Остатки старых версий удалены: освобождено {0:N0} МБ." -f ($freed / 1MB)) Green
 }
 
 # ---- 3. The service, whatever happened ------------------------------------------------------------------------------

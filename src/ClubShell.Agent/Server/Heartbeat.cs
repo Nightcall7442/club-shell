@@ -69,6 +69,7 @@ public sealed class HeartbeatService : BackgroundService
     private readonly ClubShell.Agent.Session.SignInGuard? _signIn;
     private readonly ProfileResetService? _profileReset;
     private readonly KioskLogonGuard? _logonGuard;
+    private readonly ClubShell.Core.Updates.Cleanup.UpdateCleanup? _cleanup;
     private readonly ServerConnection _connection;
     private readonly IServerClient _server;
     private readonly ISessionService _sessions;
@@ -114,9 +115,11 @@ public sealed class HeartbeatService : BackgroundService
         ServerPcFlags? flags = null,
         ProfileResetService? profileReset = null,
         KioskLogonGuard? logonGuard = null,
-        ClubShell.Agent.Session.SignInGuard? signIn = null)
+        ClubShell.Agent.Session.SignInGuard? signIn = null,
+        ClubShell.Core.Updates.Cleanup.UpdateCleanup? cleanup = null)
     {
         _signIn = signIn;
+        _cleanup = cleanup;
         _readiness = readiness;
         _flags = flags;
         _profileReset = profileReset;
@@ -198,6 +201,11 @@ public sealed class HeartbeatService : BackgroundService
         }
     }
 
+    /// <summary>D-122: the last automatic cleanup that did something, for «Состояние ПК».</summary>
+    private HeartbeatCleanup? CleanupStatus() => _cleanup?.LastReport is { } r
+        ? new HeartbeatCleanup(r.At, r.BytesFreed, r.FilesDeleted + r.DirectoriesDeleted, r.ProcessesEnded, r.LowDisk, r.FreeBytes)
+        : null;
+
     private async Task BeatOnceAsync(Guid pcId, CancellationToken cancellationToken)
     {
         var appliedPolicy = _policy.Current?.Version ?? 0;
@@ -215,7 +223,8 @@ public sealed class HeartbeatService : BackgroundService
             _gamesVolume.VolumeState(),
             await AntiCheatStateAsync(cancellationToken).ConfigureAwait(false),
             KioskStatus(),
-            _readiness?.Current);
+            _readiness?.Current,
+            CleanupStatus());
 
         var sentAt = _clock.UtcNow;
         var response = await _server.HeartbeatAsync(pcId, request, cancellationToken).ConfigureAwait(false);

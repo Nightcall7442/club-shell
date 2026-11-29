@@ -175,6 +175,19 @@ public sealed class AgentUpdateRunner
         }
     }
 
+    /// <summary>Parses the text of a job file; <see langword="null"/> when it is not one.</summary>
+    public static AgentUpdateJob? ParseJob(string? json)
+    {
+        try
+        {
+            return string.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<AgentUpdateJob>(json, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Writes a job file.</summary>
     public static void WriteJob(string path, AgentUpdateJob job)
     {

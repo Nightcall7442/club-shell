@@ -822,6 +822,11 @@ export interface UpdatePc {
 export interface UpdatesState {
   /** The club's PCs check for a new release by themselves and install it at night with nobody on them. */
   auto: boolean;
+  /**
+   * «Автоочистка» (D-122): the PCs delete what old ClubShell versions left behind — processes, update packages, old logs
+   * (absent from an older server, which never cleans: shown as on, the PCs' own default).
+   */
+  autoCleanup?: boolean;
   releases: UpdateRelease[];
   pcs: UpdatePc[];
   /** «Проверить обновления» is on: the server takes new releases from GitHub itself (absent from an older server). */
@@ -1436,6 +1441,19 @@ export interface PcHealth {
   gamesVolume?: HeartbeatGamesVolume | null;
   /** The PC's link to the server over the last 24 h (D-118); absent from an older server. */
   link?: PcLink;
+  /** The agent's last automatic cleanup (D-122); null — none yet or an older agent; absent from an older server. */
+  cleanup?: PcCleanup | null;
+}
+
+/** D-122: what the agent's last automatic cleanup of old ClubShell versions freed, as its heartbeat carried it. */
+export interface PcCleanup {
+  at: string;
+  freedBytes: number;
+  files: number;
+  processes: number;
+  /** The system drive was low on space (under 5 GB): it cleaned harder. */
+  lowDisk: boolean;
+  freeBytes?: number | null;
 }
 
 /**
@@ -1784,6 +1802,7 @@ export const clubApi = {
   /** ClubShell updates (owner only, beyond the contract). */
   updates: (): Promise<UpdatesState> => call('/admin/updates'),
   setAutoUpdate: (auto: boolean): Promise<unknown> => patch('/admin/updates', { auto }),
+  setAutoCleanup: (autoCleanup: boolean): Promise<unknown> => patch('/admin/updates', { autoCleanup }),
   /** The server looks for a new release on GitHub and takes it, in the background (`check` of {@link UpdatesState}). */
   checkUpdates: (): Promise<{ started: boolean; check: UpdateCheck }> => post('/admin/updates/check', {}),
   applyUpdate: (input: {

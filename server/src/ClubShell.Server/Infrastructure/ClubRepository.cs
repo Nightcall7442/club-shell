@@ -47,6 +47,9 @@ public sealed class ClubAgentView
     /// <summary>The club's PCs check for ClubShell updates by themselves and install them at night (<c>clubs.auto_update</c>).</summary>
     public bool AutoUpdate { get; init; }
 
+    /// <summary>D-122: the club's PCs clean up what old ClubShell versions left behind (<c>clubs.auto_cleanup</c>, on by default).</summary>
+    public bool AutoCleanup { get; init; } = true;
+
     /// <summary>Branding, the banners live on the club's local date and the rules (<see cref="Agents.AgentConfig.ShellClubOf"/>).</summary>
     public ShellClub Club { get; set; } = new();
 }
@@ -141,7 +144,7 @@ public sealed class ClubRepository(NpgsqlDataSource db, TimeProvider clock)
     {
         await using var c = await db.OpenConnectionAsync();
         var view = await c.QuerySingleAsync<ClubAgentView>(
-            "SELECT name, config_version, catalog_version, policy_version, time_zone, settings::text AS settings, auto_update FROM clubs WHERE id = @clubId", new { clubId });
+            "SELECT name, config_version, catalog_version, policy_version, time_zone, settings::text AS settings, auto_update, auto_cleanup FROM clubs WHERE id = @clubId", new { clubId });
         view.Club = Agents.AgentConfig.ShellClubOf(view.Name, view.Settings, DateOnly.FromDateTime(ClubTime.Local(clock.GetUtcNow(), view.TimeZone)));
         return view;
     }

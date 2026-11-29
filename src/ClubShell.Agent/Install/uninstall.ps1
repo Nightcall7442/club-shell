@@ -61,6 +61,13 @@ if (Test-Path -LiteralPath $register) {
     }
 }
 
+# 1b. The update runner's one-shot scheduled task (D-119), when an update left it behind (D-122). ----------------------
+& schtasks.exe /Query /TN '\ClubShell\AgentUpdate' 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0 -and $PSCmdlet.ShouldProcess('\ClubShell\AgentUpdate', 'Delete scheduled task')) {
+    & schtasks.exe /Delete /TN '\ClubShell\AgentUpdate' /F 2>$null | Out-Null
+}
+$global:LASTEXITCODE = 0
+
 # 2. Restore explorer.exe as the shell and clear auto-logon. -----------------------------------
 if ($PSCmdlet.ShouldProcess('Winlogon', 'Clear auto-logon')) {
     Set-ItemProperty -LiteralPath $WinlogonKey -Name 'AutoAdminLogon' -Value '0' -ErrorAction SilentlyContinue

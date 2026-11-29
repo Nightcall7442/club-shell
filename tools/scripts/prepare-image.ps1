@@ -31,6 +31,11 @@
     whose machine keys differ (sysprep) could not open that file, so the script puts the key back into agent.json and
     deletes secure\club.key: each clone's agent moves it into its own secure\club.key at the first start.
 
+    What old versions left behind goes the way the agent's automatic cleanup removes it (D-122): the update runner's copy
+    (pending-update\runner) and the helper updater are ended if they still run, the runner's scheduled task
+    \ClubShell\AgentUpdate is deleted, and the staged and downloaded packages, the Shell backup and the logs go with their
+    folders below. Folders are emptied entry by entry: a link (junction, symbolic link) is removed as a link, never followed.
+
     It refuses to run without the update signing key (Agent\update-public.pem): a clone without it refuses every
     update and can only get it by a visit. It prints the server and the last 4 characters of the club key, so the
     owner can check that a rotated key reached this PC before cloning it.
@@ -113,6 +118,30 @@ if ($svc.Status -ne 'Stopped') {
     $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
 }
 
+# D-122: the update runner's copy and the helper updater of old agents (a clone must not start with an install running), and
+# the runner's one-shot scheduled task.
+$runnerDir = Join-Path $dataDir 'pending-update\runner'
+foreach ($p in Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.ExecutablePath -and ($_.ExecutablePath.StartsWith($runnerDir + '\', [StringComparison]::OrdinalIgnoreCase) -or
+            $_.ExecutablePath -ieq (Join-Path $agentDir 'ClubShell.Updater.exe')) }) {
+    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+}
+& schtasks.exe /Query /TN '\ClubShell\AgentUpdate' 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    & schtasks.exe /Delete /TN '\ClubShell\AgentUpdate' /F 2>$null | Out-Null
+    Write-Host 'Удалена задача планировщика \ClubShell\AgentUpdate.'
+}
+
+# A folder entry by entry; a link goes as a link (Delete() never follows it), so nothing outside ClubShell's folders is touched.
+function Remove-Tree([string] $path) {
+    $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return }
+    if ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        foreach ($child in Get-ChildItem -LiteralPath $path -Force -ErrorAction SilentlyContinue) { Remove-Tree $child.FullName }
+    }
+    try { $item.Attributes = $item.Attributes -band -bnot [IO.FileAttributes]::ReadOnly; $item.Delete() } catch { }
+}
+
 $removed = 0
 # paths.persistent (diskless seats, SHELL_CHANGES 25) holds the identity, the secrets, the outbox and the acks.
 $roots = @($dataDir)
@@ -153,9 +182,10 @@ if (Test-Path -LiteralPath $cache) {
 # Folders are emptied, not removed: the installer created them with their ACLs.
 foreach ($rel in 'pending-update', 'cache\updates', 'cache\saves', 'cache\player-settings', 'cache\profile-keep', 'logs') {
     $path = Join-Path $dataDir $rel
-    if (Test-Path -LiteralPath $path) {
+    $folder = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if ($folder -and -not ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         foreach ($item in Get-ChildItem -LiteralPath $path -Force) {
-            Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Tree $item.FullName
             $removed++
         }
     }

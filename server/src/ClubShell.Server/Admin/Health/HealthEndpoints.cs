@@ -47,21 +47,25 @@ public static class HealthEndpoints
         var tickets = (await c.QueryAsync<TicketRow>(
                 $"SELECT {TicketRow.Columns} FROM health_tickets WHERE club_id = @ClubId ORDER BY created_at DESC, id DESC LIMIT 100", new { staff.ClubId }))
             .Select(t => t.ToWire()).ToList();
-        var volumes = (await c.QueryAsync<(Guid Id, string GamesVolume)>(
+        // gamesVolume (D-73) and cleanup (D-122: what the agent's automatic cleanup freed) of the last heartbeat.
+        var beats = (await c.QueryAsync<(Guid Id, string? GamesVolume, string? Cleanup)>(
                 """
-                SELECT id, (last_heartbeat -> 'gamesVolume')::text FROM pcs
-                WHERE club_id = @ClubId AND deleted_at IS NULL AND last_heartbeat -> 'gamesVolume' IS NOT NULL
+                SELECT id, (last_heartbeat -> 'gamesVolume')::text, (last_heartbeat -> 'cleanup')::text FROM pcs
+                WHERE club_id = @ClubId AND deleted_at IS NULL
+                  AND (last_heartbeat -> 'gamesVolume' IS NOT NULL OR last_heartbeat -> 'cleanup' IS NOT NULL)
                 """,
                 new { staff.ClubId }))
-            .ToDictionary(v => v.Id, v => JsonElement.Parse(v.GamesVolume));
+            .ToDictionary(v => v.Id);
+        static JsonElement? Json(string? text) => text is null or "null" ? null : JsonElement.Parse(text);
         var links = await LinksAsync(c, staff.ClubId, now);
         var items = hall.Select(h =>
         {
             var d = diagnoses[h.Pc.Id];
             return new PcHealth(
                 h.Pc.Id, h.Pc.Name, h.Pc.Zone, h.Status, d.Score, d.Live, d.Baseline, d.Hourly, d.Issues, open.GetValueOrDefault(h.Pc.Id),
-                volumes.TryGetValue(h.Pc.Id, out var volume) ? volume : null,
-                links.GetValueOrDefault(h.Pc.Id) ?? new PcLink(0, 0, null, null, null, null));
+                beats.TryGetValue(h.Pc.Id, out var beat) ? Json(beat.GamesVolume) : null,
+                links.GetValueOrDefault(h.Pc.Id) ?? new PcLink(0, 0, null, null, null, null),
+                beats.TryGetValue(h.Pc.Id, out var last) ? Json(last.Cleanup) : null);
         }).ToList();
         return AdminJson.Ok(new HealthReport(settings, items, tickets));
     }

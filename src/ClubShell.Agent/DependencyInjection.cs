@@ -240,6 +240,21 @@ public static class AgentServiceCollectionExtensions
     {
         services.TryAddSingleton<ShellUpdater>();
         services.TryAddSingleton<AgentUpdater>();
+
+        // D-122: what old versions left behind (processes, packages, the runner's copy and task, logs).
+        services.TryAddSingleton<ClubShell.Core.Updates.Cleanup.ICleanupFileSystem, ClubShell.Core.Updates.Cleanup.PhysicalCleanupFileSystem>();
+        services.TryAddSingleton<ClubShell.Core.Updates.Cleanup.ICleanupTaskScheduler, ClubShell.Core.Updates.Cleanup.SchtasksCleanupTaskScheduler>();
+        services.TryAddSingleton<WindowsCleanupProcessSource>();
+        services.TryAddSingleton(sp => new ClubShell.Core.Updates.Cleanup.UpdateCleanup(
+            sp.GetRequiredService<IOptionsMonitor<AgentSettings>>(),
+            sp.GetRequiredService<ClubShell.Core.Updates.IUpdateApplier>(),
+            sp.GetRequiredService<ClubShell.Core.Updates.Cleanup.ICleanupFileSystem>(),
+            sp.GetRequiredService<ClubShell.Core.Updates.Cleanup.ICleanupTaskScheduler>(),
+            sp.GetRequiredService<IClock>(),
+            sp.GetRequiredService<ILogger<ClubShell.Core.Updates.Cleanup.UpdateCleanup>>(),
+            sp.GetRequiredService<WindowsCleanupProcessSource>()));
+        services.TryAddSingleton<UpdateCleanupService>();
+        services.TryAddSingleton<IUpdateCleanupTrigger>(sp => sp.GetRequiredService<UpdateCleanupService>());
     }
 
     // ---- Users + watchdog ------------------------------------------------------------------
@@ -391,6 +406,7 @@ public static class AgentServiceCollectionExtensions
         services.AddHostedService(sp => sp.GetRequiredService<BrowserPrivacyService>());
         services.AddHostedService(sp => sp.GetRequiredService<AntiCheatMonitor>());
         services.AddHostedService(sp => sp.GetRequiredService<AgentUpdater>());
+        services.AddHostedService(sp => sp.GetRequiredService<UpdateCleanupService>());
         services.AddHostedService(sp => sp.GetRequiredService<ShellWatchdog>());
         services.AddHostedService<AdminMaintenanceCloser>();
         // After the watchdog, whose session watcher it listens to; resumes an auto-logon a reboot left paused.

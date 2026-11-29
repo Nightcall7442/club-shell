@@ -106,6 +106,27 @@ function Link({ link }: { link: PcHealth['link'] }): JSX.Element {
   );
 }
 
+/**
+ * The agent's last automatic cleanup (D-122): what it freed and when; the free space on the system drive, amber when it was
+ * low. "—" before the first one.
+ */
+function Cleanup({ cleanup }: { cleanup: PcHealth['cleanup'] }): JSX.Element {
+  if (!cleanup) {
+    return <span className="text-muted">—</span>;
+  }
+  const mb = Math.round(cleanup.freedBytes / (1024 * 1024));
+  const free = typeof cleanup.freeBytes === 'number' ? Math.round(cleanup.freeBytes / 1024 ** 3) : null;
+  return (
+    <span className="flex flex-col gap-0.5 leading-5">
+      <span className="tnum text-text">{t('освобождено {n} МБ', { n: mb.toLocaleString(dateLocale()) })}</span>
+      <span className={clsx('tnum text-[12px]', cleanup.lowDisk ? 'font-medium text-warning' : 'text-dim')}>
+        {dateTime(cleanup.at)}
+        {free !== null && ` · ${t('свободно {n} ГБ', { n: free })}`}
+      </span>
+    </span>
+  );
+}
+
 /** Severity of a problem: amber when it is serious (act now), muted otherwise; never red. */
 function Dot({ severity }: { severity: 'high' | 'medium' }): JSX.Element {
   return <StatusDot tone={severity === 'high' ? 'warn' : 'muted'} />;
@@ -318,6 +339,8 @@ export default function HealthPage({ isOwner }: { isOwner?: boolean }): JSX.Elem
   const settings = data?.settings;
   // A club whose PCs keep their games on their own disks has nothing to show in a games disk column.
   const disks = pcs.some((p) => gamesDisk(p.gamesVolume, p.status) !== null);
+  // No column until a PC has cleaned up once (D-122: agents from 1.0.34).
+  const cleanups = pcs.some((p) => p.cleanup);
 
   return (
     <div className="flex flex-col gap-5">
@@ -404,6 +427,9 @@ export default function HealthPage({ isOwner }: { isOwner?: boolean }): JSX.Elem
                 ]
               : []),
             { key: 'link', title: t('Связь за сутки'), render: (p) => <Link link={p.link} /> },
+            ...(cleanups
+              ? [{ key: 'cleanup', title: t('Автоочистка'), render: (p: PcHealth) => <Cleanup cleanup={p.cleanup} /> }]
+              : []),
             {
               key: 'issues',
               title: t('Проблемы'),

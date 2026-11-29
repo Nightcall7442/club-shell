@@ -83,6 +83,7 @@ builder.Services.AddSingleton(corsOptions);
 builder.Services.AddSingleton(maintenanceOptions);
 builder.Services.AddSingleton(updateOptions);
 builder.Services.AddSingleton<Releases>();
+builder.Services.AddSingleton<ReleaseStorageCleanup>();
 builder.Services.AddSingleton(trailerOptions);
 builder.Services.AddSingleton<TrailerStore>();
 builder.Services.AddSingleton<ITrailerWeb, TrailerWeb>();

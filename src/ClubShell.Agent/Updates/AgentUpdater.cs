@@ -53,6 +53,13 @@ public sealed class UpdateBlockers
     }
 }
 
+/// <summary>Asks for the automatic cleanup (D-122) after an update; implemented by <see cref="UpdateCleanupService"/>.</summary>
+public interface IUpdateCleanupTrigger
+{
+    /// <summary>Runs the cleanup shortly.</summary>
+    void Request(string reason);
+}
+
 /// <summary>Delivers update events to the Shell (<c>update.available</c>, <c>update.progress</c>, <c>update.ready</c>); implemented by the IPC server.</summary>
 public interface IUpdateEventSink
 {
@@ -88,7 +95,6 @@ public sealed class AgentUpdater : BackgroundService
         !sessionOpen && (mandatory || requested || inApplyWindow);
 
     private static readonly TimeSpan EvaluateInterval = TimeSpan.FromMinutes(1);
-    private static readonly TimeSpan StalePackageAge = TimeSpan.FromDays(7);
 
     private readonly UpdateChecker _checker;
     private readonly UpdateDownloader _downloader;
@@ -102,13 +108,15 @@ public sealed class AgentUpdater : BackgroundService
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly SemaphoreSlim _work = new(1, 1);
     private readonly UpdateBlockers? _blockers;
+    private readonly IUpdateCleanupTrigger? _cleanup;
     private RSA? _publicKey;
     private bool _disposed;
 
     /// <summary>Creates the updater.</summary>
-    public AgentUpdater(UpdateChecker checker, UpdateDownloader downloader, IUpdateApplier applier, ShellUpdater shell, ISessionService sessions, IUpdateEventSink events, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<AgentUpdater> logger, UpdateBlockers? blockers = null)
+    public AgentUpdater(UpdateChecker checker, UpdateDownloader downloader, IUpdateApplier applier, ShellUpdater shell, ISessionService sessions, IUpdateEventSink events, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<AgentUpdater> logger, UpdateBlockers? blockers = null, IUpdateCleanupTrigger? cleanup = null)
     {
         _blockers = blockers;
+        _cleanup = cleanup;
         ArgumentNullException.ThrowIfNull(checker);
         ArgumentNullException.ThrowIfNull(downloader);
         ArgumentNullException.ThrowIfNull(applier);
@@ -411,21 +419,16 @@ public sealed class AgentUpdater : BackgroundService
         await ReconcileRollbackAsync(UpdateComponent.Agent, cancellationToken).ConfigureAwait(false);
         await ReconcileRollbackAsync(UpdateComponent.Shell, cancellationToken).ConfigureAwait(false);
 
-        var keep = new List<string>();
         foreach (var component in new[] { UpdateComponent.Agent, UpdateComponent.Shell })
         {
             if (await _applier.GetPendingAsync(component, cancellationToken).ConfigureAwait(false) is { } pending)
             {
-                keep.Add(pending.PackagePath);
                 await PublishReadyAsync(pending, cancellationToken).ConfigureAwait(false);
             }
         }
 
-        var removed = _downloader.CleanStale(StalePackageAge, keep);
-        if (removed > 0)
-        {
-            _logger.LogInformation("Removed {Count} stale update files", removed);
-        }
+        // D-122: stale packages (and the rest of what old versions left) go with the automatic cleanup, which runs a little
+        // after this start and only while the owner's «Автоочистка» is on.
     }
 
     private async Task ReconcileRollbackAsync(UpdateComponent component, CancellationToken cancellationToken)
@@ -548,7 +551,14 @@ public sealed class AgentUpdater : BackgroundService
         {
             if (component == UpdateComponent.Shell)
             {
-                return await _shell.ApplyAsync(cancellationToken).ConfigureAwait(false);
+                var applied = await _shell.ApplyAsync(cancellationToken).ConfigureAwait(false);
+                if (applied.Scheduled)
+                {
+                    // D-122: what the previous Shell left (its processes, its package) goes a minute after the new one starts.
+                    _cleanup?.Request("shellUpdate");
+                }
+
+                return applied;
             }
 
             if (_blockers?.Blocked == true)

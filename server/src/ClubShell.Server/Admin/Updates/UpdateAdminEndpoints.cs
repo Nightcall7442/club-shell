@@ -17,8 +17,10 @@ namespace ClubShell.Server.Admin;
 /// <list type="bullet">
 /// <item><c>GET /admin/updates</c> — the releases published to this server, whether the club's PCs update by themselves at
 /// night, and each PC's Agent and Shell versions, online and busy;</item>
-/// <item><c>PATCH /admin/updates {auto}</c> — «Обновлять автоматически»: <c>getUpdateManifest</c> then offers the release to
-/// the club's PCs, which install it in their apply window (04:00–07:00 by default) with nobody on them;</item>
+/// <item><c>PATCH /admin/updates {auto?, autoCleanup?}</c> — «Обновлять автоматически»: <c>getUpdateManifest</c> then offers
+/// the release to the club's PCs, which install it in their apply window (04:00–07:00 by default) with nobody on them;
+/// «Автоочистка» (D-122, on by default): the PCs delete what old versions left behind (<c>storage.cleanup.enabled</c> of
+/// their config);</item>
 /// <item><c>POST /admin/updates/apply {channel?, pcIds?}</c> — «Обновить ClubShell» now: to every connected PC of the club
 /// (or the ones named) whose Agent or Shell is older than the channel's release, an <c>update</c> command per such
 /// component with the release's manifest (Shell first: an Agent update restarts the service). A free PC installs at once,
@@ -68,7 +70,7 @@ public static class UpdateAdminEndpoints
     {
         var staff = context.Features.GetRequiredFeature<StaffContext>();
         await using var c = await db.OpenConnectionAsync();
-        var auto = await c.ExecuteScalarAsync<bool>("SELECT auto_update FROM clubs WHERE id = @ClubId", new { staff.ClubId });
+        var (auto, autoCleanup) = await c.QuerySingleAsync<(bool, bool)>("SELECT auto_update, auto_cleanup FROM clubs WHERE id = @ClubId", new { staff.ClubId });
         var published = new List<object>();
         foreach (var channel in Releases.Channels)
         {
@@ -100,37 +102,64 @@ public static class UpdateAdminEndpoints
             shellVersion = p.ShellVersion,
         });
         // canCheck/check (UPDATES.md §8.3): «Проверить обновления» takes the newest GitHub release to this server.
-        return AdminJson.Ok(new { auto, releases = published, pcs = items, canCheck = import.Enabled, check = CheckView(import.State) });
+        return AdminJson.Ok(new { auto, autoCleanup, releases = published, pcs = items, canCheck = import.Enabled, check = CheckView(import.State) });
     }
 
     private static async Task<IResult> SetAutoAsync(
         HttpContext context, [FromBody] JsonElement body, NpgsqlDataSource db, PcRepository pcs, AgentSocketHub hub, CommandDispatcher dispatcher, TimeProvider clock)
     {
         var staff = context.Features.GetRequiredFeature<StaffContext>();
-        if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("auto", out var value) || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        bool? Flag(string name) =>
+            body.ValueKind == JsonValueKind.Object && body.TryGetProperty(name, out var value)
+                ? value.ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    _ => throw ApiException.Validation(name, "type", "true or false"),
+                }
+                : null;
+
+        var auto = Flag("auto");
+        var autoCleanup = Flag("autoCleanup");
+        if (auto is null && autoCleanup is null)
         {
             throw ApiException.Validation("auto", "required");
         }
 
-        var auto = value.GetBoolean();
         await using var c = await db.OpenConnectionAsync();
         await using var tx = await c.BeginTransactionAsync();
-        var changed = await c.ExecuteAsync(
-            "UPDATE clubs SET auto_update = @auto, config_version = config_version + 1, updated_at = @now WHERE id = @ClubId AND auto_update <> @auto",
-            new { auto, staff.ClubId, now = clock.GetUtcNow() }, tx) > 0;
-        await Audit.WriteAsync(c, tx, staff, clock.GetUtcNow(), "settingsSave", detail: auto ? "Автообновление ClubShell включено" : "Автообновление ClubShell выключено",
-            meta: new { autoUpdate = auto });
+        var now = clock.GetUtcNow();
+        var changed = false;
+        if (auto is { } a)
+        {
+            changed |= await c.ExecuteAsync(
+                "UPDATE clubs SET auto_update = @a, config_version = config_version + 1, updated_at = @now WHERE id = @ClubId AND auto_update <> @a",
+                new { a, staff.ClubId, now }, tx) > 0;
+            await Audit.WriteAsync(c, tx, staff, now, "settingsSave", detail: a ? "Автообновление ClubShell включено" : "Автообновление ClubShell выключено",
+                meta: new { autoUpdate = a });
+        }
+
+        if (autoCleanup is { } clean)
+        {
+            changed |= await c.ExecuteAsync(
+                "UPDATE clubs SET auto_cleanup = @clean, config_version = config_version + 1, updated_at = @now WHERE id = @ClubId AND auto_cleanup <> @clean",
+                new { clean, staff.ClubId, now }, tx) > 0;
+            await Audit.WriteAsync(c, tx, staff, now, "settingsSave", detail: clean ? "Автоочистка ClubShell включена" : "Автоочистка ClubShell выключена",
+                meta: new { autoCleanup = clean });
+        }
+
+        var (savedAuto, savedCleanup) = await c.QuerySingleAsync<(bool, bool)>("SELECT auto_update, auto_cleanup FROM clubs WHERE id = @ClubId", new { staff.ClubId }, tx);
         await tx.CommitAsync();
         if (changed)
         {
-            // updates.enabled of the agent config follows the switch: the connected PCs fetch it now.
+            // updates.enabled and storage.cleanup.enabled of the agent config follow the switches: the connected PCs fetch it now.
             foreach (var pc in (await pcs.ListAsync(staff.ClubId)).Where(p => p.Approved && hub.IsConnected(p.Id)))
             {
                 await dispatcher.EnqueueAsync(pc.ClubId, pc.Id, NewCommand.RefreshConfig(new RefreshConfigCommand(Config: true)));
             }
         }
 
-        return AdminJson.Ok(new { ok = true, auto });
+        return AdminJson.Ok(new { ok = true, auto = savedAuto, autoCleanup = savedCleanup });
     }
 
     /// <summary>The first Agent whose self-update runs outside its own service and always starts it again (D-119); its pre-releases count.</summary>

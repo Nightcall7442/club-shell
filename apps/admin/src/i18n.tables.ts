@@ -253,6 +253,14 @@ export const UZ: Record<string, string> = {
   'Обновления ClubShell': 'ClubShell yangilanishlari',
   'Обновлять автоматически ночью (04:00–07:00), когда за ПК никого нет':
     'Kompyuterda hech kim boʻlmaganda tunda (04:00–07:00) avtomatik yangilash',
+  Автоочистка: 'Avtotozalash',
+  'После обновления и при каждом запуске ПК удаляют остатки старых версий: их процессы, скачанные пакеты, журналы старше двух недель. Запущенные игры и текущая оболочка не трогаются.':
+    'Yangilanishdan keyin va har safar ishga tushganda kompyuterlar eski versiyalar qoldiqlarini oʻchiradi: ularning jarayonlari, yuklab olingan paketlar, ikki haftadan eski jurnallar. Ishlayotgan oʻyinlar va joriy qobiqqa tegilmaydi.',
+  'Автоочистка включена: ПК удаляют остатки старых версий после обновления и при каждом запуске':
+    'Avtotozalash yoqildi: kompyuterlar eski versiyalar qoldiqlarini yangilanishdan keyin va har safar ishga tushganda oʻchiradi',
+  'Автоочистка выключена: ПК ничего не удаляют сами':
+    'Avtotozalash oʻchirildi: kompyuterlar oʻzi hech narsani oʻchirmaydi',
+  'освобождено {n} МБ': '{n} MB boʻshatildi',
   Оболочка: 'Qobiq',
   'Опубликовано {date}': '{date} da chiqarilgan',
   Состояние: 'Holat',
@@ -2180,6 +2188,13 @@ export const EN: Record<string, string> = {
   'Обновления ClubShell': 'ClubShell updates',
   'Обновлять автоматически ночью (04:00–07:00), когда за ПК никого нет':
     'Update automatically at night (04:00–07:00) when nobody is at the PC',
+  Автоочистка: 'Auto cleanup',
+  'После обновления и при каждом запуске ПК удаляют остатки старых версий: их процессы, скачанные пакеты, журналы старше двух недель. Запущенные игры и текущая оболочка не трогаются.':
+    'After an update and at every start the PCs delete what old versions left behind: their processes, downloaded packages, logs older than two weeks. Running games and the current shell are never touched.',
+  'Автоочистка включена: ПК удаляют остатки старых версий после обновления и при каждом запуске':
+    'Auto cleanup is on: the PCs delete what old versions left behind after an update and at every start',
+  'Автоочистка выключена: ПК ничего не удаляют сами': 'Auto cleanup is off: the PCs delete nothing by themselves',
+  'освобождено {n} МБ': '{n} MB freed',
   Оболочка: 'Shell',
   'Опубликовано {date}': 'Published {date}',
   Состояние: 'State',

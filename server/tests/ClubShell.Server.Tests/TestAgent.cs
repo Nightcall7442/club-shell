@@ -115,9 +115,10 @@ public sealed class TestAgent(ServerFixture server, JsonElement registration, st
     /// </summary>
     public static string Heartbeat(
         int offlineQueue = 0, Guid? currentSessionId = null, IEnumerable<(Guid GameId, DateTimeOffset StartedAt)>? runningGames = null,
-        object? gamesVolume = null, object? antiCheat = null, object? kioskUser = null)
+        object? gamesVolume = null, object? antiCheat = null, object? kioskUser = null, object? cleanup = null)
     {
         var kiosk = kioskUser is null ? "" : $",\"kioskUser\":{JsonSerializer.Serialize(kioskUser)}";
+        kiosk += cleanup is null ? "" : $",\"cleanup\":{JsonSerializer.Serialize(cleanup)}";
         var session = currentSessionId is { } id ? $"\"currentSessionId\":\"{id}\"," : "";
         var games = string.Join(',', (runningGames ?? []).Select((g, i) => JsonSerializer.Serialize(new { gameId = g.GameId, pid = 1000 + i, startedAt = g.StartedAt })));
         var volume = gamesVolume is null ? "" : $",\"gamesVolume\":{JsonSerializer.Serialize(gamesVolume)}";
@@ -210,8 +211,8 @@ public sealed class TestAgent(ServerFixture server, JsonElement registration, st
 
     public Task<HttpResponseMessage> HeartbeatAsync(
         int offlineQueue = 0, Guid? currentSessionId = null, IEnumerable<(Guid GameId, DateTimeOffset StartedAt)>? runningGames = null,
-        object? gamesVolume = null, object? antiCheat = null, object? kioskUser = null) =>
-        SendAsync(HttpMethod.Post, Path("heartbeat"), Heartbeat(offlineQueue, currentSessionId, runningGames, gamesVolume, antiCheat, kioskUser));
+        object? gamesVolume = null, object? antiCheat = null, object? kioskUser = null, object? cleanup = null) =>
+        SendAsync(HttpMethod.Post, Path("heartbeat"), Heartbeat(offlineQueue, currentSessionId, runningGames, gamesVolume, antiCheat, kioskUser, cleanup));
 
     /// <summary><c>/api/v1/agents/{pcId}/…</c> of this PC.</summary>
     public string Path(string rest) => $"/api/v1/agents/{PcId}/{rest}";

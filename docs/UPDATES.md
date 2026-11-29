@@ -290,8 +290,51 @@ did to every PC on 1.0.32 going to 1.0.33. The server therefore sends no Agent p
    or the new Shell crash-looped and the watchdog's `CrashRecovery` entered safe mode before any
    `auth.hello`). The version is marked failed + suppressed and `ShellUpdater.RollbackAsync` restores
    `shell-backup\` and relaunches.
-4. Any still-pending package publishes `update.ready` again so the UI banner survives an Agent restart;
-   `CleanStale(7 d)` prunes the download directory.
+4. Any still-pending package publishes `update.ready` again so the UI banner survives an Agent restart. What old
+   versions left behind goes with the automatic cleanup two minutes later (§5.6); until 1.0.33 `CleanStale(7 d)`
+   pruned the download directory here.
+
+### 5.6 Automatic cleanup of old versions (`UpdateCleanup`, `UpdateCleanupService`, D-122)
+
+The owner's «Автоочистка» on the «Обновления ClubShell» page (on by default; `clubs.auto_cleanup`,
+`PATCH /api/v1/admin/updates {autoCleanup}`) reaches the PCs as `storage.cleanup.enabled` of their config
+(`agent.json → storage.cleanup`, the other keys local: `logRetainDays` 14, `lowDiskLogRetainDays` 7, `logsMaxMb` 500,
+`keepNewestLogs` 5, `lowDiskFreeGb` 5). Off — the Agent deletes nothing at all, not even stale downloads.
+
+**When.** Two minutes after every Agent start (so also right after an Agent update: the runner's result has been read
+by then), a minute after a Shell update was applied, when a session ends if the last run had to leave the processes
+for later, and once a day. Idempotent; one line in the Agent log:
+`Cleanup (start): 412.3 MB freed, 7 files, 1 folders, 1 processes, 1 tasks, 0 failed, 48.2 GB free`.
+
+**What.**
+
+| | Goes | Stays |
+|---|---|---|
+| Processes (not while a session is open) | `ClubShellAgent.exe` / `clubshell-shell.exe` / `ClubShell.Updater.exe` running from another path inside ClubShell's folders than the installed one; the runner's copy (`pending-update\runner\`) or the helper updater an hour after it started with no update under way; the installed Shell in a session other than the kiosk's active one, 10 min after it started; `msedgewebview2.exe` with `--webview-exe-name=clubshell-shell.exe` whose parent is gone, 2 min after it started, with its WebView2 children | this Agent; the installed Agent at its own path (a command-line run); the Shell the watchdog tracks and the installed Shell in the kiosk's session; the running games and everything in their jobs or started by them; any process without a readable image path or start time; anything else (`ClubDisklessHelper.exe` included) |
+| Scheduled task `\ClubShell\AgentUpdate` | once no update is under way and no runner runs | while a job younger than 2 h or an Agent rollback marker exists |
+| `pending-update\` | `runner\` and a job no runner will finish (same condition); staged files other than the pending package, the rollback marker's or the job's — of a version up to the running one at once, others an hour after they were written; a result nobody read after 7 days | `agent.json`/`shell.json`, `rollback-*.json`, `failed-*.json` (state) |
+| `cache\updates\` | packages and `.tmp` of versions up to the running one; newer packages that are not staged after 7 days, `.tmp` after 2 days; other files after 7 days; `shell-backup\` once it holds the running Shell's version; with the system drive under `lowDiskFreeGb` also the download copy of a staged package | the previous Shell in `shell-backup\` (the one rollback `ShellUpdater` has); a newer download in progress |
+| `logs\` (`.log .txt .json .clef .gz .zip .dmp .old .bak`, top level) | older than `logRetainDays` (`lowDiskLogRetainDays` with low disk), then the oldest above `logsMaxMb` | the `keepNewestLogs` newest and anything written in the last hour |
+
+**Safety.** Every deletion goes through `CleanupGuard`: only inside `ProgramData\ClubShell`, the install folder and
+the Shell's folder, each a full path, not a drive root, with a `ClubShell` segment and not itself a link; paths are
+normalised first (no `..` out of a root) and refused when any folder between them and their root is a junction or
+symbolic link; folders are deleted entry by entry, a link inside removed as a link and never followed. A configured
+path outside those folders (`logging.directory`, `updates.downloadDir`) is left alone. A process is ended only while its
+id still names the listed process (same start time). Windows Installer's own cache (`C:\Windows\Installer`) is not
+ClubShell's and is never touched. The last run rides on the heartbeat (`cleanup`: `at`, `freedBytes`, `files`,
+`processes`, `lowDisk`, `freeBytes`) and «Состояние ПК» shows «освобождено N МБ».
+
+`tools/scripts/recover-agent.ps1` runs the same rules in PowerShell (for a PC whose Agent is too old or not running;
+`-NoCleanup` skips it, an owner's «Автоочистка» off is respected); `prepare-image.ps1` ends the runner, deletes the task
+and empties the update and log folders link-safely; `uninstall.ps1` deletes the task.
+
+**Server side.** The update storage (`Updates:StoragePath`, `<channel>/<version>/`) keeps the newest
+`Updates:KeepReleases` (3) versions up to each channel's current release; never deleted: the current release and
+anything newer (a publisher uploads before it posts the manifest), a version any PC reports running, a folder a current
+manifest points into, a folder written in the last day, anything that is not a version folder or is a link. `*.part`
+of an interrupted import goes after a day. Hourly, in the maintenance pass under its lock (`ReleaseStorageCleanup`);
+`update_releases` holds one row per channel, so there are no update rows to prune.
 
 ---
 
@@ -363,6 +406,7 @@ The club server hosts the releases itself (`server/src/ClubShell.Server/Updates`
 | Download | PC | `GET /<channel>/<version>/<file>` with the Agent's access token alone (no request signature; `Range`) |
 | Update now | owner, admin console «Обновления ClubShell» | `POST /api/v1/admin/updates/apply {channel?, pcIds?}`: to every connected PC that is behind, an `update` command per component (Shell first, then Agent) with the manifest and `applyNow: true` (§8): a free PC installs at once, a busy one when the session ends (`afterSession`), an offline PC gets nothing (`offline`); journalled as `pcCommand` · `update` |
 | Automatic | owner | `PATCH /api/v1/admin/updates {auto}`: «Обновлять автоматически ночью» — PCs check every `checkIntervalSec` and install in their apply window (`04:00–07:00`) with nobody on them |
+| Cleanup | owner | `PATCH /api/v1/admin/updates {autoCleanup}`: «Автоочистка» (on by default) — the PCs delete what old versions left behind (§5.6) |
 
 The publisher token is the server's `Updates:PublishToken` (environment `Updates__PublishToken`, at least 24
 characters) and CI's `CLUBSHELL_PUBLISH_TOKEN`; without it the server hosts no releases (`501`). Package the release

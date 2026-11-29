@@ -428,8 +428,13 @@ via the `tracing-subscriber` JSON layer; the frontend forwards `console.error` t
   `pending-update\rollback-<component>.json` are reconciled at the next start: a Shell that never sent
   `auth.hello` with the new version is restored from `cache\updates\shell-backup\`, a failed Agent install is
   left at the previous (Windows Installer rolled back) version; the version is suppressed for 6 h.
+- Automatic cleanup (D-122, the owner's «Автоочистка», `storage.cleanup`): at every Agent start, after a Shell update
+  and daily the Agent ends ClubShell processes of an old path, a stuck runner copy and orphaned WebView2 processes of the
+  Shell (never the current Agent or Shell, never a game), deletes the runner's copy and task once done, packages of
+  versions up to the running one and logs past 14 days / 500 MB — only inside ClubShell's own folders, never through a
+  link. The server keeps the last 3 releases per channel in `Updates:StoragePath`.
 
-See `UPDATES.md` for the detailed state machine.
+See `UPDATES.md` for the detailed state machine (§5.6 for the cleanup).
 
 ---
 
@@ -552,6 +557,14 @@ unless the key ends with `Ms`.
       "enabled": true,
       "videos": false,                            // trailers too: tens of MB per game from every PC
       "maxMb": 4096                               // 64..65536, least recently used first
+    },
+    "cleanup": {                                  // D-122: what old versions left behind (UPDATES.md §5.6)
+      "enabled": true,                            // the owner's «Автоочистка» (server config); false = nothing deleted
+      "logRetainDays": 14,
+      "lowDiskLogRetainDays": 7,                  // while the system drive has less than lowDiskFreeGb free
+      "logsMaxMb": 500,                           // the oldest logs go above it
+      "keepNewestLogs": 5,                        // never deleted
+      "lowDiskFreeGb": 5
     }
   },
   "updates": {

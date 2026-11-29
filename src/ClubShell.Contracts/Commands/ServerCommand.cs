@@ -819,6 +819,10 @@ public sealed record HeartbeatRunningGame(
 /// Whether the PC lets a player in yet (SHELL_CHANGES 86): the cash desk shows "preparing" / "not ready" and does not
 /// seat anyone on it meanwhile (omitted by older agents).
 /// </param>
+/// <param name="Cleanup">
+/// The Agent's last automatic cleanup (D-122, beyond the contract): what it freed, for «Состояние ПК» (omitted by older
+/// agents and before the first run).
+/// </param>
 public sealed record HeartbeatRequest(
     PcStatus Status,
     Guid? CurrentSessionId,
@@ -833,7 +837,23 @@ public sealed record HeartbeatRequest(
     HeartbeatGamesVolume? GamesVolume = null,
     HeartbeatAntiCheat? AntiCheat = null,
     HeartbeatKioskUser? KioskUser = null,
-    Ipc.PcReadiness? Readiness = null);
+    Ipc.PcReadiness? Readiness = null,
+    HeartbeatCleanup? Cleanup = null);
+
+/// <summary>The Agent's last automatic cleanup in a heartbeat (D-122, <c>storage.cleanup</c>).</summary>
+/// <param name="At">When it ran.</param>
+/// <param name="FreedBytes">Bytes it freed.</param>
+/// <param name="Files">Files and folders it deleted.</param>
+/// <param name="Processes">Old ClubShell processes it ended.</param>
+/// <param name="LowDisk">The system drive was low on space (it cleaned harder).</param>
+/// <param name="FreeBytes">Free space on the system drive after it, when known.</param>
+public sealed record HeartbeatCleanup(
+    DateTimeOffset At,
+    long FreedBytes,
+    int Files,
+    int Processes,
+    bool LowDisk,
+    long? FreeBytes = null);
 
 /// <summary>Well-known values of <see cref="HeartbeatKioskUser.Problem"/>.</summary>
 public static class KioskUserProblems

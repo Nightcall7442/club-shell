@@ -25,15 +25,18 @@ public sealed class MaintenanceOptions
 /// deliveries and old automation firings, admin calls left open for 12 h (resolved by «auto») and older than the telemetry
 /// retention (deleted), wrong staff PINs past every limit's window and browsers no longer trusted (D-76); once a day the ledger check — every wallet's cached balance against the sum of
 /// its ledger rows (§4.3), an error in the log for each mismatch (the balance is never "fixed": corrections are
-/// <c>adjustment</c> rows). Tests call <see cref="RunOnceAsync"/>.
+/// <c>adjustment</c> rows); hourly the old release folders of the update storage (D-122, <see cref="Updates.ReleaseStorageCleanup"/>).
+/// Tests call <see cref="RunOnceAsync"/>.
 /// </summary>
 public sealed class MaintenanceWorker(
-    NpgsqlDataSource db, MaintenanceOptions options, AuthOptions auth, TimeProvider clock, Realtime.WorkerLocks locks, ILogger<MaintenanceWorker> logger)
+    NpgsqlDataSource db, MaintenanceOptions options, AuthOptions auth, TimeProvider clock, Realtime.WorkerLocks locks, ILogger<MaintenanceWorker> logger,
+    Updates.ReleaseStorageCleanup? releaseStorage = null)
     : BackgroundService
 {
     public static readonly long LockKey = AdvisoryLocks.Key("CSMant");
 
     private DateTimeOffset _nextLedgerCheck = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextReleasePrune = DateTimeOffset.MinValue;
 
     /// <summary>One pass; returns the wallets whose balance does not match the ledger (checked at most once a day).</summary>
     public async Task<IReadOnlyList<Guid>> RunOnceAsync(CancellationToken cancellationToken = default)
@@ -71,6 +74,20 @@ public sealed class MaintenanceWorker(
 
         await TryAsync(c, "admin_calls", "UPDATE admin_calls SET status = 'resolved', resolved_at = @now, resolved_by_name = 'auto' WHERE status <> 'resolved' AND received_at < @calls", args, cancellationToken);
         logger.LogDebug("Maintenance removed {Rows} rows", removed);
+
+        // D-122: old release folders of the update storage, hourly (a read of the PCs' versions and a walk of the folders).
+        if (releaseStorage is not null && now >= _nextReleasePrune)
+        {
+            _nextReleasePrune = now + TimeSpan.FromHours(1);
+            try
+            {
+                await releaseStorage.RunAsync(cancellationToken);
+            }
+            catch (Exception ex) when (ex is NpgsqlException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            {
+                logger.LogWarning("Update storage cleanup skipped this pass: {Error}", ex.Message);
+            }
+        }
 
         if (now < _nextLedgerCheck)
         {

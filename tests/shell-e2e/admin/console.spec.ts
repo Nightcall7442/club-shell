@@ -3957,6 +3957,17 @@ test('the owner sees the ClubShell release and the PCs behind it, turns on autom
   await auto.click();
   await expect(auto).toHaveAttribute('aria-checked', 'false');
 
+  // D-122: «Автоочистка» is on by default; off and back on, the switch follows the server.
+  const cleanup = page.getByRole('switch', { name: 'Автоочистка' });
+  await expect(cleanup).toHaveAttribute('aria-checked', 'true');
+  await cleanup.click();
+  await expect(page.getByText('Автоочистка выключена', { exact: false })).toBeVisible();
+  await expect(cleanup).toHaveAttribute('aria-checked', 'false');
+  await cleanup.click();
+  await expect(page.getByText('Автоочистка включена', { exact: false })).toBeVisible();
+  await expect(cleanup).toHaveAttribute('aria-checked', 'true');
+  await expect(auto).toHaveAttribute('aria-checked', 'false');
+
   if (REAL) {
     // The e2e server has no publisher token: nothing published.
     await expect(

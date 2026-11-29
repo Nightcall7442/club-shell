@@ -93,6 +93,14 @@
       "enabled": true,
       "videos": false,
       "maxMb": 4096
+    },
+    "cleanup": {
+      "enabled": true,
+      "logRetainDays": 14,
+      "lowDiskLogRetainDays": 7,
+      "logsMaxMb": 500,
+      "keepNewestLogs": 5,
+      "lowDiskFreeGb": 5
     }
   },
   "updates": {
