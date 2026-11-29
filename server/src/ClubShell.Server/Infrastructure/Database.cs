@@ -82,7 +82,9 @@ public static class Database
             builder.ApplicationName = InstanceName;
         }
 
-        builder.Options = WithSetting(WithSetting(builder.Options, "lock_timeout", options.LockTimeoutMs), "statement_timeout", options.StatementTimeoutMs);
+        builder.Options = WithSetting(
+            WithSetting(WithSetting(builder.Options, "lock_timeout", options.LockTimeoutMs), "statement_timeout", options.StatementTimeoutMs),
+            "idle_in_transaction_session_timeout", options.IdleInTransactionTimeoutMs);
         return builder.ConnectionString;
     }
 
@@ -183,4 +185,12 @@ public sealed class DatabaseOptions
 
     /// <summary>A migration's lock wait; the migration is retried a few times after it.</summary>
     public int MigrationLockTimeoutMs { get; set; } = 15000;
+
+    /// <summary>
+    /// A transaction left open with nothing running (a connection whose client went away mid-transaction) is ended by the
+    /// database after this long, releasing its row locks. Production 2026-11-28 23:27–23:31 UTC: one such transaction held
+    /// a <c>staff_tokens</c> row, <c>pcs</c> rows and a <c>sessions</c> row for ~4 minutes and every heartbeat, console request
+    /// and metrics insert queued behind it. Advisory locks of the hub and the workers are session locks, not touched by it.
+    /// </summary>
+    public int IdleInTransactionTimeoutMs { get; set; } = 60000;
 }

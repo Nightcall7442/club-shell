@@ -116,12 +116,12 @@ public sealed class LockStallTests(CatalogServerFixture server) : IClassFixture<
     public void Pooled_connections_get_lock_and_statement_timeouts_and_an_instance_name()
     {
         var pooled = new NpgsqlConnectionStringBuilder(Database.WithPoolDefaults("Host=db;Username=u"));
-        Assert.Equal("-c lock_timeout=5000 -c statement_timeout=25000", pooled.Options);
+        Assert.Equal("-c lock_timeout=5000 -c statement_timeout=25000 -c idle_in_transaction_session_timeout=60000", pooled.Options);
         Assert.StartsWith("clubshell/", pooled.ApplicationName, StringComparison.Ordinal);
 
         // What the connection string says wins.
         var given = new NpgsqlConnectionStringBuilder(Database.WithPoolDefaults("Host=db;Options=-c lock_timeout=1000;Application Name=mine"));
-        Assert.Equal("-c lock_timeout=1000 -c statement_timeout=25000", given.Options);
+        Assert.Equal("-c lock_timeout=1000 -c statement_timeout=25000 -c idle_in_transaction_session_timeout=60000", given.Options);
         Assert.Equal("mine", given.ApplicationName);
 
         var migrate = new NpgsqlConnectionStringBuilder(Database.ForMigrations("Host=db"));
@@ -134,6 +134,7 @@ public sealed class LockStallTests(CatalogServerFixture server) : IClassFixture<
         await using var c = await server.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
         Assert.Equal("5s", await c.ExecuteScalarAsync<string>("SHOW lock_timeout"));
         Assert.Equal("25s", await c.ExecuteScalarAsync<string>("SHOW statement_timeout"));
+        Assert.Equal("1min", await c.ExecuteScalarAsync<string>("SHOW idle_in_transaction_session_timeout"));
     }
 
     /// <summary>
