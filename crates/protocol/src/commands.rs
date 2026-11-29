@@ -1895,6 +1895,26 @@ pub struct HeartbeatAntiCheat {
     pub faceit_installed: Option<bool>,
 }
 
+/// The Agent's last automatic cleanup in a heartbeat (D-122, `storage.cleanup`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartbeatCleanup {
+    /// When it ran.
+    #[serde(with = "crate::wire::ts")]
+    pub at: DateTime<Utc>,
+    /// Bytes it freed.
+    pub freed_bytes: i64,
+    /// Files and folders it deleted.
+    pub files: i32,
+    /// Old ClubShell processes it ended.
+    pub processes: i32,
+    /// The system drive was low on space (it cleaned harder).
+    pub low_disk: bool,
+    /// Free space on the system drive after it, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<i64>,
+}
+
 /// Games library volume in a heartbeat.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -2057,6 +2077,10 @@ pub struct HeartbeatRequest {
     /// "not ready" and does not seat anyone on it meanwhile (omitted by older agents).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readiness: Option<PcReadiness>,
+    /// The Agent's last automatic cleanup (D-122, beyond the contract): what it freed, for
+    /// «Состояние ПК» (omitted by older agents and before the first run).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup: Option<HeartbeatCleanup>,
 }
 
 wire_enum! {
@@ -4085,6 +4109,7 @@ mod tests {
                 profile_reset_failed: None,
             }),
             readiness: None,
+            cleanup: None,
         };
         let json = serde_json::to_string(&hb).unwrap();
         assert_eq!(

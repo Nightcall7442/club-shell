@@ -1791,6 +1791,22 @@ export interface HeartbeatAntiCheat {
   faceitInstalled?: boolean | null;
 }
 
+/** The Agent's last automatic cleanup in a heartbeat (D-122, `storage.cleanup`). */
+export interface HeartbeatCleanup {
+  /** When it ran. */
+  at: string;
+  /** Bytes it freed. */
+  freedBytes: number;
+  /** Files and folders it deleted. */
+  files: number;
+  /** Old ClubShell processes it ended. */
+  processes: number;
+  /** The system drive was low on space (it cleaned harder). */
+  lowDisk: boolean;
+  /** Free space on the system drive after it, when known. */
+  freeBytes?: number | null;
+}
+
 /** Games library volume in a heartbeat. */
 export interface HeartbeatGamesVolume {
   /** Who mounts it. */
@@ -1921,6 +1937,11 @@ export interface HeartbeatRequest {
    * seat anyone on it meanwhile (omitted by older agents).
    */
   readiness?: PcReadiness | null;
+  /**
+   * The Agent's last automatic cleanup (D-122, beyond the contract): what it freed, for «Состояние ПК» (omitted by
+   * older agents and before the first run).
+   */
+  cleanup?: HeartbeatCleanup | null;
 }
 
 /** Authentication level an IPC request requires (IPC_PROTOCOL.md §7 "auth" column). */
