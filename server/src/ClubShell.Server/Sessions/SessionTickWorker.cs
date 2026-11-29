@@ -23,7 +23,7 @@ namespace ClubShell.Server.Sessions;
 /// </summary>
 public sealed class SessionTickWorker(
     NpgsqlDataSource db, SessionService sessions, AgentSocketHub hub, SessionsOptions options, AgentOptions agents, TimeProvider clock,
-    ILogger<SessionTickWorker> logger) : BackgroundService
+    WorkerLocks locks, DbDiagnostics diagnostics, ILogger<SessionTickWorker> logger) : BackgroundService
 {
     /// <summary>Session id → last resync push.</summary>
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _resynced = new();
@@ -35,6 +35,10 @@ public sealed class SessionTickWorker(
         await using (c)
         await using (tx)
         {
+            // D-121: the tick holds up to 100 session rows; a wallet or shift another transaction holds is not waited for
+            // long (the next tick is a second away), so the desk's and the players' actions on those sessions do not wait
+            // behind it.
+            await c.ExecuteAsync("SET LOCAL lock_timeout = '2s'", transaction: tx);
             var now = clock.GetUtcNow();
 
             // The tick acts only for a PC whose fresh heartbeat reports an empty outbox: a PC back from offline first
@@ -133,18 +137,24 @@ public sealed class SessionTickWorker(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Held for the worker's life on its own connection: a second instance waits here (DESIGN §8).
-        await using var held = await db.OpenConnectionAsync(stoppingToken);
-        await held.ExecuteAsync(new CommandDefinition("SELECT pg_advisory_lock(@key)", new { key = AdvisoryLocks.Sessions }, cancellationToken: stoppingToken));
+        // Held on its own connection, only by the instance that holds CSHub: a second instance waits (DESIGN §8, D-121).
+        await using var held = locks.For(AdvisoryLocks.Sessions, "Session tick");
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await RunOnceAsync(stoppingToken);
+                if (await held.HoldAsync(stoppingToken))
+                {
+                    await RunOnceAsync(stoppingToken);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger.LogWarning(ex, "Session tick failed");
+                if (DbStall.Is(ex))
+                {
+                    diagnostics.Report("session tick", ex);
+                }
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(options.TickMs), clock, stoppingToken);

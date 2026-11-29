@@ -62,17 +62,23 @@ public sealed class UserTokens(NpgsqlDataSource db, AuthOptions options, TimePro
     /// lose its player at the 12th hour. An expired token is not revived, and one whose player has no open session there
     /// expires as issued.
     /// </summary>
+    /// <remarks>
+    /// D-121: written at most once a minute (a token whose expiry is already within a minute of the new one is left), and
+    /// never waiting for the row: one locked by a sign-in of that PC is left to the next heartbeat.
+    /// </remarks>
     public async Task SlideAsync(Guid pcId)
     {
         var now = clock.GetUtcNow();
+        var expires = now.AddHours(options.UserTokenHours);
         await using var c = await db.OpenConnectionAsync();
         await c.ExecuteAsync(
             """
             UPDATE user_tokens t SET expires_at = @expires
-            WHERE t.pc_id = @pcId AND t.expires_at > @now AND t.expires_at < @expires
+            FROM (SELECT pc_id FROM user_tokens WHERE pc_id = @pcId AND expires_at > @now AND expires_at < @slideBefore FOR NO KEY UPDATE SKIP LOCKED) due
+            WHERE t.pc_id = due.pc_id
               AND EXISTS (SELECT 1 FROM sessions s WHERE s.pc_id = t.pc_id AND s.user_id = t.user_id AND s.state <> 'ended')
             """,
-            new { pcId, now, expires = now.AddHours(options.UserTokenHours) });
+            new { pcId, now, expires, slideBefore = expires - TimeSpan.FromMinutes(1) });
     }
 
     /// <summary>

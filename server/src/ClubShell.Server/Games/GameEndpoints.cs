@@ -184,6 +184,12 @@ public static class GameEndpoints
             "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = @SessionId AND pc_id = @pcId AND user_id = @UserId)",
             new { report.SessionId, pcId = pc.Id, report.UserId });
         var now = clock.GetUtcNow();
+
+        // D-121: telemetry, written best effort — a short lock wait and statement limit, and no wait for the WAL flush. A
+        // stalled write answers 503 serverUnavailable at once; the agent keeps the report in its outbox and sends it again
+        // (the dedup key makes the repeat harmless) instead of the request holding a pooled connection for 30 s.
+        await using var tx = await c.BeginTransactionAsync();
+        await c.ExecuteAsync("SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '5s'; SET LOCAL synchronous_commit = off", transaction: tx);
         await c.ExecuteAsync(
             """
             INSERT INTO launch_reports (id, club_id, pc_id, game_id, user_id, session_id, phase, started_at, data, created_at)
@@ -196,7 +202,9 @@ public static class GameEndpoints
                 sessionId = own ? report.SessionId : (Guid?)null,
                 phase = report.Phase == LaunchReportPhase.Exit ? "exit" : "launch", startedAt = report.Result.StartedAt,
                 data = ServerJson.Jsonb(body.GetRawText()), now,
-            });
+            },
+            tx);
+        await tx.CommitAsync();
         return Results.NoContent();
     }
 

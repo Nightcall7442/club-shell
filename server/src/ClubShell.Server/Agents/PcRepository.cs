@@ -555,6 +555,10 @@ public sealed class PcRepository(NpgsqlDataSource db, ILogger<PcRepository> logg
     {
         await using var c = await db.OpenConnectionAsync();
         await using var tx = await c.BeginTransactionAsync();
+
+        // D-121: telemetry is written best effort — a stall answers 503 soon (the agent sends the batch again) rather than
+        // holding a pooled connection.
+        await c.ExecuteAsync("SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '10s'", transaction: tx);
         await c.ExecuteAsync(
             """
             INSERT INTO pc_metrics (pc_id, at, data)

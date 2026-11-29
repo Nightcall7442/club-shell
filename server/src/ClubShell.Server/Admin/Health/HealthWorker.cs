@@ -18,7 +18,8 @@ namespace ClubShell.Server.Admin;
 /// mock plays PCs of its own). Tests call <see cref="RunOnceAsync"/> with the fixture's clock.
 /// </summary>
 public sealed class HealthWorker(
-    NpgsqlDataSource db, PcRepository pcs, AgentSocketHub hub, AgentOptions agents, TimeProvider clock, ILogger<HealthWorker> logger) : BackgroundService
+    NpgsqlDataSource db, PcRepository pcs, AgentSocketHub hub, AgentOptions agents, TimeProvider clock, WorkerLocks locks, ILogger<HealthWorker> logger)
+    : BackgroundService
 {
     public static readonly long LockKey = AdvisoryLocks.Key("CSHlth");
 
@@ -135,13 +136,15 @@ public sealed class HealthWorker(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await using var held = await db.OpenConnectionAsync(stoppingToken);
-        await held.ExecuteAsync(new CommandDefinition("SELECT pg_advisory_lock(@key)", new { key = LockKey }, cancellationToken: stoppingToken));
+        await using var held = locks.For(LockKey, "Health worker");
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await RunOnceAsync(stoppingToken);
+                if (await held.HoldAsync(stoppingToken))
+                {
+                    await RunOnceAsync(stoppingToken);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

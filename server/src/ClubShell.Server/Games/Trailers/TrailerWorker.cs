@@ -21,7 +21,7 @@ namespace ClubShell.Server.Games;
 /// </summary>
 public sealed class TrailerWorker(
     NpgsqlDataSource db, TrailerStore store, ITrailerFinder finder, ITrailerWeb web, CommandDispatcher commands, AgentSocketHub hub, TimeProvider clock,
-    ILogger<TrailerWorker> logger) : BackgroundService
+    HubLock leader, ILogger<TrailerWorker> logger) : BackgroundService
 {
     public static readonly TimeSpan[] RetryDelays = [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(60)];
 
@@ -247,7 +247,11 @@ public sealed class TrailerWorker(
             var handled = 0;
             try
             {
-                handled = await RunOnceAsync(stoppingToken);
+                // D-121: only the instance that holds CSHub works the queue.
+                if (!leader.Enabled || leader.IsHeld)
+                {
+                    handled = await RunOnceAsync(stoppingToken);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

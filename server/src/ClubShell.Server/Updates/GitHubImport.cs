@@ -38,7 +38,7 @@ public sealed record ImportState(string State, string? Version, string? Error, D
 /// download from the club server, never from GitHub. A release not newer than the channel's is left alone.
 /// </summary>
 public sealed class GitHubImport(
-    GitHubReleaseOptions options, Releases releases, NpgsqlDataSource db, TimeProvider clock, ILogger<GitHubImport> logger)
+    GitHubReleaseOptions options, Releases releases, NpgsqlDataSource db, TimeProvider clock, Realtime.HubLock leader, ILogger<GitHubImport> logger)
     : BackgroundService
 {
     private readonly HttpClient _http = CreateClient(options);
@@ -166,7 +166,8 @@ public sealed class GitHubImport(
                     }
                 }
 
-                if (await _gate.WaitAsync(0, stoppingToken))
+                // D-121: only the instance that holds CSHub imports.
+                if ((!leader.Enabled || leader.IsHeld) && await _gate.WaitAsync(0, stoppingToken))
                 {
                     try
                     {
