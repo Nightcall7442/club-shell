@@ -198,7 +198,7 @@ bundled (`@fontsource-variable/unbounded`, `jetbrains-mono`, `doto`), so they re
 | primary | `#A855F7` | purple actions (dark text: white would be 3.96:1) |
 | accent | `#F0ABFC` | pink highlight |
 | text | `#FAF5FF` | lavender-white |
-| muted | `#9A92BE` | dusty violet |
+| muted | `#B2ABD6` | dusty violet |
 | danger | `#FB7185` | rose |
 | success | `#34D399` | mint |
 

@@ -62,7 +62,7 @@ export const NEON_THEME: Theme = {
     primary: '#A855F7',
     accent: '#F0ABFC',
     text: '#FAF5FF',
-    muted: '#9A92BE',
+    muted: '#B2ABD6',
     danger: '#FB7185',
     success: '#34D399',
   },
