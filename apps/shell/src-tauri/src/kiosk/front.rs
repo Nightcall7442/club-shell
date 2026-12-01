@@ -171,7 +171,7 @@ pub(crate) fn judge(scene: &Scene<'_>, family: &HashSet<u32>) -> Verdict {
         .windows
         .iter()
         .position(|w| w.hwnd == scene.shell_hwnd);
-    let game = scene.windows.iter().enumerate().find(|(_, w)| {
+    let shown = |w: &&WindowDescriptor| {
         family.contains(&w.pid)
             && w.visible
             && !w.cloaked
@@ -179,7 +179,15 @@ pub(crate) fn judge(scene: &Scene<'_>, family: &HashSet<u32>) -> Verdict {
             && !w.minimized
             && !w.no_activate
             && !w.tool_window
-    });
+    };
+    // D-126: a launcher that stays open (the iCCup Launcher's window above war3.exe) is not the game on the screen: a
+    // window of the family that covers the primary monitor wins over the front-most one.
+    let game = scene
+        .windows
+        .iter()
+        .enumerate()
+        .find(|(_, w)| shown(w) && covers(w.rect, scene.primary))
+        .or_else(|| scene.windows.iter().enumerate().find(|(_, w)| shown(w)));
     match game {
         None => Verdict::NoWindow,
         Some((z, w)) => Verdict::Behind {
@@ -1171,6 +1179,23 @@ mod tests {
                 hwnd: 20,
                 pid: WAR3,
                 covers: true
+            }
+        );
+        // D-126: the launcher's window above the full-screen game (the iCCup Launcher stays open): the game wins.
+        let launcher_on_top = [
+            window(21, LAUNCHER, Rect::new(200, 200, 400, 300)),
+            shell(),
+            WindowDescriptor {
+                topmost: true,
+                ..window(20, WAR3, SCREEN)
+            },
+        ];
+        assert_eq!(
+            judge(&scene(&launcher_on_top, SHELL, OWN), &family()),
+            Verdict::Behind {
+                hwnd: 20,
+                pid: WAR3,
+                covers: false
             }
         );
         // Without the child in the family only the launcher's window counts.

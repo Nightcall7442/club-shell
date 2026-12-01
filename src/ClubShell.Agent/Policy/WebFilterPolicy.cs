@@ -18,7 +18,7 @@ namespace ClubShell.Agent.Policy;
 /// Section <c>webFilter</c>: <see cref="DnsFilter"/> sink-holes <c>blockedDomains</c> in the hosts file and enforces
 /// <c>dnsServers</c> on every physical adapter; with <c>blockResolvedIps</c> the public IPv4 addresses the blocked
 /// domains resolve to (resolved before the sink-hole lands, cached per process) are also blocked outbound with
-/// <see cref="FirewallRules"/> so typing the IP does not bypass the filter. Protected domains
+/// <see cref="FirewallRules"/> (web ports only, <see cref="BlockedPorts"/>) so typing the IP does not bypass the filter. Protected domains
 /// (<see cref="ProtectedDomainsFor"/>) and, for the firewall, every address they resolve to are exempt.
 /// <c>allowedDomains</c> needs a filtering resolver and is only logged.
 /// </summary>
@@ -30,6 +30,13 @@ public sealed class WebFilterPolicyModule : IPolicyModule, IDisposable
 
     /// <summary>Firewall rule name stem; chunks are <c>ClubShell-WebFilter-Block-1</c>, <c>-2</c>, ...</summary>
     public const string RuleName = "WebFilter-Block";
+
+    /// <summary>
+    /// D-126: the remote ports the address rules block (TCP, HTTP and HTTPS). The rules stop a player reaching a blocked
+    /// site by its address; they never block what else runs on an address a blocked site shares — a game server, the
+    /// iCCup gateways (Warcraft III's 6112–6119), a launcher's back-end.
+    /// </summary>
+    public static IReadOnlyList<int> BlockedPorts { get; } = [80, 443];
 
     private const int IpsPerRule = 200;
     private const string RulePrefix = FirewallRules.Prefix + RuleName + "-";
@@ -290,6 +297,8 @@ public sealed class WebFilterPolicyModule : IPolicyModule, IDisposable
                 FirewallDirection.Outbound,
                 FirewallAction.Block,
                 remoteIps: chunk,
+                ports: BlockedPorts,
+                protocol: FirewallProtocol.Tcp,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
         }
 

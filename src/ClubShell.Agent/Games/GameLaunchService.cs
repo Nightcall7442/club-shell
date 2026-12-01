@@ -98,6 +98,9 @@ public sealed class GameLaunchService : IDisposable
     private readonly IClock _clock;
     private readonly ILogger<GameLaunchService> _logger;
     private readonly IGameCloseRequester? _closer;
+    private readonly Warcraft3Support? _warcraft3;
+    private readonly GameFirewall? _firewall;
+    private readonly ElevatedGameGuard? _elevatedGuard;
     private bool _disposed;
 
     /// <summary>Creates the service and subscribes to lease expiry.</summary>
@@ -120,10 +123,16 @@ public sealed class GameLaunchService : IDisposable
         ILogger<GameLaunchService> logger,
         PlayerSettingsSync? playerSettings = null,
         GameRegistryDefaults? registryDefaults = null,
-        IGameCloseRequester? closer = null)
+        IGameCloseRequester? closer = null,
+        Warcraft3Support? warcraft3 = null,
+        GameFirewall? firewall = null,
+        ElevatedGameGuard? elevatedGuard = null)
     {
         ArgumentNullException.ThrowIfNull(launchers);
         _closer = closer;
+        _warcraft3 = warcraft3;
+        _firewall = firewall;
+        _elevatedGuard = elevatedGuard;
         _playerSettings = playerSettings;
         _registryDefaults = registryDefaults;
         _library = library;
@@ -312,6 +321,19 @@ public sealed class GameLaunchService : IDisposable
             _ = _registryDefaults?.Apply();
             _ = _registryDefaults?.ApplyCatalogue(game);
 
+            // D-126: the game's executables may listen (Warcraft III hosting on 6112) without Windows asking the player for
+            // an administrator's «allow access»; Warcraft III's gateways and plan go to the log.
+            if (_firewall is not null)
+            {
+                _ = await _firewall.EnsureAsync(game, token).ConfigureAwait(false);
+            }
+
+            _warcraft3?.BeforeLaunch(game);
+            if (GameImages.ElevationOf(game) == GameElevationMode.Administrator)
+            {
+                _elevatedGuard?.Watch();
+            }
+
             var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (injection is not null)
             {
@@ -445,6 +467,8 @@ public sealed class GameLaunchService : IDisposable
             lease = null;
             await ReportAsync(game, effective, result, durationMs, antiCheat, injectionError, cancellationToken).ConfigureAwait(false);
             _logger.LogInformation("{Title} running as pid {Pid} after {Duration} ms", game.Title, pid, durationMs);
+            Guid gameId = game.Id;
+            _warcraft3?.Started(game, pid, () => _tracker.FindByGame(gameId).Count > 0);
             return result;
         }
         catch (IpcException ex)

@@ -1686,6 +1686,11 @@ export interface AdminGame {
   earlyExit?: { pc: string; at: string; playedSec: number; exitCode: number | null } | null;
   /** D-114: `settingsPaths` are the preset of the game (the owner never set their own); absent from an older server. */
   settingsPathsPreset?: boolean;
+  /**
+   * D-126: a setup known to fail (Warcraft III / iCCup: `iccupBypassed`, `iccupNotElevated`, `iccupNoGameProcess`);
+   * absent from an older server or the mock.
+   */
+  advice?: string[];
 }
 
 /**

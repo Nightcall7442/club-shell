@@ -137,6 +137,9 @@ public sealed class DnsFilter
         "epicgames.com", "epicgames.dev", "unrealengine.com",
         // EA, Ubisoft, Blizzard
         "ea.com", "origin.com", "ubi.com", "ubisoft.com", "battle.net", "blizzard.com",
+        // iCCup (D-126): Warcraft III 1.26a / DotA plays online only through it — its site, launcher updates, anti-hack
+        // and gateways under iccup.com
+        "iccup.com",
         // Anti-cheat vendors
         "easyanticheat.net", "kamu.gg", "battleye.com", "faceit.com", "faceit-cdn.net",
     };
