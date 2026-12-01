@@ -111,7 +111,7 @@ export function readableOn(hex: string, panels: readonly string[], min: number):
 }
 
 /** Contrast a theme colour keeps as text (`text-accent`, `text-danger` …): AA with a little room for anti-aliasing. */
-export const INK_CONTRAST = 4.6;
+export const INK_CONTRAST = 5;
 
 /** Strength of the translucent tints the UI puts behind coloured text (`bg-accent/15` badges, chips, alerts). */
 export const INK_TINT = 0.2;

@@ -119,7 +119,7 @@ describe('text shades and the accent in every theme (themePalette)', () => {
     assert.equal(readableOn('#9ADFFF', ['#07090C', '#0D1117'], UI_CONTRAST), '#9adfff');
     assert.equal(ink('#22C55E', '#07090C', '#0D1117'), '#22c55e');
     // Obsidian's red on a `bg-danger/15` alert was 4.1:1: a lighter red, not another hue.
-    assert.equal(ink('#EF4444', '#07090C', '#0D1117'), '#f15a5a');
+    assert.equal(ink('#EF4444', '#07090C', '#0D1117'), '#f26666');
     assert.equal(veilFloor('#07090C', '#9AA6B2'), 0);
     assert.ok(veilFloor('#EEF2F6', '#465363') > 0.5);
   });
