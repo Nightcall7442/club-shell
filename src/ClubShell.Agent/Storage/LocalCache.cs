@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
 using ClubShell.Core.Http;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using Microsoft.Extensions.Options;
 
@@ -287,7 +288,8 @@ public sealed class LocalCache : IDisposable
 
         try
         {
-            var document = JsonSerializer.Deserialize<IndexDocument>(File.ReadAllBytes(path), JsonOptions);
+            // D-124: an index zeroed by a power cut is moved aside; the files themselves are re-indexed as they are fetched.
+            var document = StateFile.Read(path, static bytes => JsonSerializer.Deserialize<IndexDocument>(bytes, JsonOptions), _logger);
             if (document is null)
             {
                 return;
@@ -303,7 +305,7 @@ public sealed class LocalCache : IDisposable
 
             _logger.LogInformation("Media cache index loaded: {Count} files", _entries.Count);
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Media cache index {Path} is unreadable; starting empty", path);
         }
@@ -316,9 +318,7 @@ public sealed class LocalCache : IDisposable
         {
             Directory.CreateDirectory(RootDirectory);
             var document = new IndexDocument(IndexVersion, _entries.Values.ToArray());
-            var temp = IndexPath + TempExtension;
-            await File.WriteAllBytesAsync(temp, JsonSerializer.SerializeToUtf8Bytes(document, JsonOptions), cancellationToken).ConfigureAwait(false);
-            File.Move(temp, IndexPath, overwrite: true);
+            await AtomicFile.WriteAllBytesAsync(IndexPath, JsonSerializer.SerializeToUtf8Bytes(document, JsonOptions), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -377,6 +377,7 @@ public sealed class LocalCache : IDisposable
                     }
 
                     await target.FlushAsync(token).ConfigureAwait(false);
+                    target.Flush(flushToDisk: true);
                 }
             }
 
@@ -387,7 +388,7 @@ public sealed class LocalCache : IDisposable
                 throw new InvalidDataException($"SHA-256 of {url} does not match the expected hash");
             }
 
-            File.Move(temp, final, overwrite: true);
+            AtomicFile.Commit(temp, final);
             _entries[key] = new CacheEntry(key, url, key, size, sha256, _clock.UtcNow);
             _logger.LogDebug("Cached {Url} as {File} ({Bytes} bytes)", url, key, size);
             Evict();

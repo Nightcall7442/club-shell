@@ -386,6 +386,15 @@ jobs:
           Set-Content -LiteralPath "$release/clubshell-shell.exe" -Value 'placeholder: pull requests do not run tauri build'
           Set-Content -LiteralPath "$release/bundle/msi/placeholder.msi" -Value 'placeholder'
 
+      # D-125: the setup bundle embeds the WebView2 Evergreen bootstrapper. package.ps1 downloads it when missing and
+      # accepts it only with Microsoft's Authenticode signature; the cache keeps one copy, so Microsoft re-publishing
+      # the file under the same link changes nothing here (bump the key to take a newer bootstrapper).
+      - name: Cache the WebView2 bootstrapper
+        uses: actions/cache@v4
+        with:
+          path: installer/assets/MicrosoftEdgeWebView2Setup.exe
+          key: webview2-bootstrapper-v1
+
       # Agent publish, WiX MSI, the bundle chaining it, release layout, unsigned manifest.json. No secret reaches this
       # job: with CODESIGN_PFX_PATH empty nothing is Authenticode-signed, and the update manifest key is only used by
       # sign.ps1 -ManifestPath, which is not run here.

@@ -9,6 +9,7 @@ using ClubShell.Contracts.Sessions;
 using ClubShell.Contracts.Users;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using Microsoft.Extensions.Options;
 
@@ -153,9 +154,7 @@ public sealed class SignedInUserStore : IDisposable
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                string temp = path + ".tmp";
-                File.WriteAllBytes(temp, _protector.Protect(plaintext));
-                File.Move(temp, path, overwrite: true);
+                AtomicFile.WriteAllBytes(path, _protector.Protect(plaintext));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
             {

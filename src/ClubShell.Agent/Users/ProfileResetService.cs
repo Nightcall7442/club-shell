@@ -14,6 +14,7 @@ using ClubShell.Agent.Server;
 using ClubShell.Agent.Session;
 using ClubShell.Agent.Watchdog;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Windows.Hardware;
 using ClubShell.Windows.Power;
 using ClubShell.Windows.Sessions;
@@ -852,7 +853,7 @@ public sealed class ProfileResetService : IProfileResetTrigger, IHostedService, 
         {
             string path = DebtRebootMarker();
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, _clock.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            AtomicFile.WriteAllText(path, _clock.UtcNow.ToString("O", CultureInfo.InvariantCulture));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using ClubShell.Core.IO;
 
 namespace ClubShell.Core.Updates;
 
@@ -53,7 +54,11 @@ public interface IAgentServiceControl
 /// <param name="LogPath">Verbose installer log (<c>logs\update-agent-&lt;version&gt;.log</c>).</param>
 /// <param name="ResultPath">Where the outcome is written for the next Agent start.</param>
 /// <param name="TaskName">Scheduled task that runs the runner, deleted at the end; <see langword="null"/> when started directly.</param>
-public sealed record AgentUpdateJob(string PackagePath, string Version, string LogPath, string ResultPath, string? TaskName = null);
+/// <param name="InstalledDirectories">
+/// D-124: where the package installs (<c>C:\Program Files\ClubShell</c>, <c>C:\ProgramData\ClubShell\themes</c>): flushed to
+/// the disk and checked after the install; <see langword="null"/> (a job written by 1.0.34 or older) skips that.
+/// </param>
+public sealed record AgentUpdateJob(string PackagePath, string Version, string LogPath, string ResultPath, string? TaskName = null, IReadOnlyList<string>? InstalledDirectories = null);
 
 /// <summary>Outcome of one Agent install (<c>pending-update\agent-update-result.json</c>), read by the Agent at its next start.</summary>
 /// <param name="Version">Version that was installed.</param>
@@ -80,8 +85,10 @@ public sealed record AgentUpdateResult(
 /// Shell showed «Служба клуба отключена» until someone came to the PC. Now: (1) the service is stopped first, with a
 /// generous wait (the MSI's own stop waits only 30 s, which a busy Agent can outlast: error 1921 and a rollback), and a
 /// stop that hangs is ended; (2) the installer runs with Restart Manager off (it must not close the player's Shell) and
-/// is retried while another install holds the Windows Installer (1618); (3) whatever happened, the service is registered
-/// if missing, set to start automatically and started; (4) the outcome is written for the Agent's next start.
+/// is retried while another install holds the Windows Installer (1618); (3) D-124: the installed files are flushed to
+/// the disk (Windows Installer leaves them in the file cache, and a power cut seconds later left them zeroed) and read
+/// back; damaged ones get a repair install (<c>msiexec /fvamus</c>) once; (4) whatever happened, the service is
+/// registered if missing, set to start automatically and started; (5) the outcome is written for the Agent's next start.
 /// </summary>
 public sealed class AgentUpdateRunner
 {
@@ -105,9 +112,16 @@ public sealed class AgentUpdateRunner
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Func<DateTimeOffset> _now;
     private readonly Action<string> _log;
+    private readonly Func<AgentUpdateJob, IInstalledFiles?> _installedFiles;
 
     /// <summary>Creates the runner.</summary>
-    public AgentUpdateRunner(IAgentServiceControl service, IProcessStarter processes, Func<TimeSpan, CancellationToken, Task>? delay = null, Func<DateTimeOffset>? now = null, Action<string>? log = null)
+    /// <param name="service">Service control.</param>
+    /// <param name="processes">Starts the installer.</param>
+    /// <param name="delay">Delay (tests).</param>
+    /// <param name="now">Clock (tests).</param>
+    /// <param name="log">Step log.</param>
+    /// <param name="installedFiles">The installed files of a job (default: <see cref="InstalledFiles"/> over <see cref="AgentUpdateJob.InstalledDirectories"/>).</param>
+    public AgentUpdateRunner(IAgentServiceControl service, IProcessStarter processes, Func<TimeSpan, CancellationToken, Task>? delay = null, Func<DateTimeOffset>? now = null, Action<string>? log = null, Func<AgentUpdateJob, IInstalledFiles?>? installedFiles = null)
     {
         ArgumentNullException.ThrowIfNull(service);
         ArgumentNullException.ThrowIfNull(processes);
@@ -116,6 +130,7 @@ public sealed class AgentUpdateRunner
         _delay = delay ?? Task.Delay;
         _now = now ?? (() => DateTimeOffset.UtcNow);
         _log = log ?? (_ => { });
+        _installedFiles = installedFiles ?? (static job => job.InstalledDirectories is { Count: > 0 } directories ? new InstalledFiles(directories) : null);
     }
 
     /// <summary>Pause before the stop, so the Agent can acknowledge the server's command first.</summary>
@@ -162,14 +177,30 @@ public sealed class AgentUpdateRunner
         return (fileName, arguments);
     }
 
-    /// <summary>Reads a job file; <see langword="null"/> when it is missing or unreadable.</summary>
+    /// <summary>
+    /// The repair command of an MSI: <c>msiexec /fvamus &lt;msi&gt; /qn /norestart /l*v &lt;log&gt;.repair.log
+    /// MSIRESTARTMANAGERCONTROL=Disable</c> (every file rewritten from the package, the package re-cached);
+    /// an EXE package is simply run again.
+    /// </summary>
+    public static (string FileName, IReadOnlyList<string> Arguments) RepairCommand(AgentUpdateJob job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        if (job.PackagePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return InstallerCommand(job);
+        }
+
+        return (UpdateApplier.MsiExec, ["/fvamus", job.PackagePath, "/qn", "/norestart", "/l*v", job.LogPath + ".repair.log", "MSIRESTARTMANAGERCONTROL=Disable"]);
+    }
+
+    /// <summary>Reads a job file; <see langword="null"/> when it is missing or unreadable (a damaged one is moved aside).</summary>
     public static AgentUpdateJob? ReadJob(string path)
     {
         try
         {
-            return File.Exists(path) ? JsonSerializer.Deserialize<AgentUpdateJob>(File.ReadAllBytes(path), JsonOptions) : null;
+            return StateFile.ReadJson<AgentUpdateJob>(path, JsonOptions);
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             return null;
         }
@@ -196,14 +227,14 @@ public sealed class AgentUpdateRunner
         WriteAtomically(path, JsonSerializer.SerializeToUtf8Bytes(job, JsonOptions));
     }
 
-    /// <summary>Reads a result file; <see langword="null"/> when it is missing or unreadable.</summary>
+    /// <summary>Reads a result file; <see langword="null"/> when it is missing or unreadable (a damaged one is moved aside).</summary>
     public static AgentUpdateResult? ReadResult(string path)
     {
         try
         {
-            return File.Exists(path) ? JsonSerializer.Deserialize<AgentUpdateResult>(File.ReadAllBytes(path), JsonOptions) : null;
+            return StateFile.ReadJson<AgentUpdateResult>(path, JsonOptions);
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             return null;
         }
@@ -231,6 +262,10 @@ public sealed class AgentUpdateRunner
                 if (!IsSuccess(exitCode.Value))
                 {
                     error = $"Installer exited with {exitCode.Value} (log {job.LogPath})";
+                }
+                else
+                {
+                    error = await SettleInstalledFilesAsync(job, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -306,9 +341,45 @@ public sealed class AgentUpdateRunner
         _log("The service is still not stopped; installing anyway");
     }
 
-    private async Task<int> InstallAsync(AgentUpdateJob job, CancellationToken cancellationToken)
+    /// <summary>
+    /// D-124: flushes the installed files and reads them back; damaged ones get one repair install, then the same again.
+    /// Returns the error to report, or <see langword="null"/> when everything reads back.
+    /// </summary>
+    private async Task<string?> SettleInstalledFilesAsync(AgentUpdateJob job, CancellationToken cancellationToken)
     {
-        var (fileName, arguments) = InstallerCommand(job);
+        if (_installedFiles(job) is not { } files)
+        {
+            return null;
+        }
+
+        try
+        {
+            _log($"Flushed {files.Flush()} installed file(s) to the disk");
+            var damaged = files.FindDamaged();
+            if (damaged.Count == 0)
+            {
+                return null;
+            }
+
+            _log($"Damaged after the install: {string.Join(", ", damaged)}; repairing");
+            var exitCode = await RunInstallerAsync(RepairCommand(job), cancellationToken).ConfigureAwait(false);
+            _log($"Repair exited with {exitCode}; flushed {files.Flush()} installed file(s)");
+            damaged = files.FindDamaged();
+            return damaged.Count == 0 ? null : $"Installed files still damaged after a repair (exit code {exitCode}): {string.Join(", ", damaged)}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log($"Checking the installed files failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private Task<int> InstallAsync(AgentUpdateJob job, CancellationToken cancellationToken) =>
+        RunInstallerAsync(InstallerCommand(job), cancellationToken);
+
+    private async Task<int> RunInstallerAsync((string FileName, IReadOnlyList<string> Arguments) command, CancellationToken cancellationToken)
+    {
+        var (fileName, arguments) = command;
         for (var attempt = 1; ; attempt++)
         {
             _log($"Running {fileName} {string.Join(' ', arguments)} (attempt {attempt})");
@@ -383,16 +454,5 @@ public sealed class AgentUpdateRunner
         }
     }
 
-    private static void WriteAtomically(string path, byte[] bytes)
-    {
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var temp = path + ".tmp";
-        File.WriteAllBytes(temp, bytes);
-        File.Move(temp, path, overwrite: true);
-    }
+    private static void WriteAtomically(string path, byte[] bytes) => AtomicFile.WriteAllBytes(path, bytes);
 }

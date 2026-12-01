@@ -8,6 +8,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using System.Text;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Windows.Native;
 using Microsoft.Extensions.Options;
 using Microsoft.Win32.SafeHandles;
@@ -340,7 +341,7 @@ public sealed class ShellTokenStore
         lock (_gate)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllBytes(path, Encoding.ASCII.GetBytes(hex));
+            AtomicFile.WriteAllBytes(path, Encoding.ASCII.GetBytes(hex));
             ApplyAcl(path, kioskSid);
             _token = Encoding.ASCII.GetBytes(hex);
             _aclSid = string.IsNullOrWhiteSpace(kioskSid) ? null : kioskSid;

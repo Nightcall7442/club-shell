@@ -43,6 +43,8 @@ blob-report/
 *.wixmst
 *.wixmsp
 installer/out/
+# The WebView2 bootstrapper the bundle embeds: fetched by tools/scripts/package.ps1, never committed (D-125).
+installer/assets/MicrosoftEdgeWebView2Setup.exe
 
 # ---- Environment / secrets ----
 # Central server runtime state (JWT signing key, PIN pepper, seed JSON; server/README.md). Source code must never

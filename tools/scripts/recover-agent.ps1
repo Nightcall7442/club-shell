@@ -14,6 +14,11 @@
     2. With -MsiPath: stops the service and waits for it (up to 3 minutes; a stop that hangs is ended), runs
        msiexec /i <msi> /qn /norestart /l*v C:\ProgramData\ClubShell\logs\manual-install-<time>.log
        MSIRESTARTMANAGERCONTROL=Disable, and reports the exit code (0 or 3010 = installed).
+    2c. Files a power cut zeroed (D-124, ClubShell 1.0.33 PCs switched off during an update): what the MSI installed
+       (appsettings.json, config\*.json, update-public.pem, the executables, the themes) is repaired through Windows
+       Installer (from -MsiPath, copied under the package name Windows Installer recorded, else from the cached source),
+       appsettings.json if still damaged from the built-in defaults; the Agent's state files in ProgramData are moved
+       to <name>.corrupt-<time> and agent.json comes back from agent.json.lastgood.
     3. Always: registers the service again if a rolled-back install left none, sets it to start automatically and starts
        it, then waits until it runs. Before that, unless -NoCleanup or the owner's «Автоочистка» is off, what old versions
        left behind goes (D-122, the Agent's own rules): the update runner's copy and its scheduled task once no update is
@@ -158,6 +163,145 @@ if ($MsiPath) {
         } else {
             Say "Установка не удалась: код $exitCode. Пришлите $log и архив диагностики." Red
         }
+    }
+}
+
+# ---- 2c. Files a power cut zeroed (D-124) ---------------------------------------------------------------------------
+# A PC switched off seconds after an update came back with files of the right length and no data (all zero bytes):
+# appsettings.json in Program Files (the 1.0.33 Agent then cannot start: SCM 1053 / 7009 / 7000, "'0x00' is an invalid
+# start of a value"), the themes, policies.json, crash-history.json, pending-update\shell.json, cache\media\index.json.
+# What the MSI installed comes back through a Windows Installer repair (the release MSI with -MsiPath, else the cached
+# source); appsettings.json, if still damaged, from the defaults below. The Agent's own state files are moved aside to
+# <name>.corrupt-<time> (it starts without them and writes them again); agent.json comes back from agent.json.lastgood.
+$damagedStamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+$defaultAppSettings = @'
+{
+  "Serilog": {
+    "MinimumLevel": {
+      "Default": "Information",
+      "Override": {
+        "Microsoft": "Warning",
+        "System": "Warning"
+      }
+    }
+  },
+  "ClubShell": {
+    "Dev": false
+  }
+}
+'@
+function Test-DamagedFile([string] $path) {
+    $ext = [IO.Path]::GetExtension($path).ToLowerInvariant()
+    try {
+        if ($ext -eq '.exe' -or $ext -eq '.dll') {
+            $stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+            try { $a = $stream.ReadByte(); $b = $stream.ReadByte() } finally { $stream.Dispose() }
+            return -not ($a -eq 0x4D -and $b -eq 0x5A)
+        }
+        $bytes = [IO.File]::ReadAllBytes($path)
+    } catch { return $false }   # locked or unreadable is not evidence of damage
+    if ($bytes.Length -eq 0) { return $true }
+    if ($ext -eq '.json' -or $ext -eq '.pem' -or $ext -eq '.txt' -or $ext -eq '.etag') {
+        if ([Array]::IndexOf($bytes, [byte]0) -ge 0) { return $true }
+        $text = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF)
+        if ($text.Trim().Length -eq 0) { return $true }
+        if ($ext -eq '.json') {
+            try { [void]($text | ConvertFrom-Json -ErrorAction Stop); return $false } catch { return $true }
+        }
+        return $false
+    }
+    foreach ($x in $bytes) { if ($x -ne 0) { return $false } }   # binary (DPAPI): damaged only when all zero
+    return $true
+}
+function Move-Damaged([string] $path) {
+    $target = "$path.corrupt-$damagedStamp"
+    try { Move-Item -LiteralPath $path -Destination $target -Force -ErrorAction Stop; return $target } catch { return $null }
+}
+$installRoot = 'C:\Program Files\ClubShell'
+$agentDirReg = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\ClubShell' -Name AgentDir -ErrorAction SilentlyContinue).AgentDir
+$agentDir = if ($agentDirReg) { $agentDirReg.TrimEnd('\') } else { Join-Path $installRoot 'Agent' }
+function Get-DamagedInstalled {
+    $list = New-Object System.Collections.Generic.List[string]
+    $candidates = @((Join-Path $agentDir 'appsettings.json'), (Join-Path $agentDir 'update-public.pem'),
+        (Join-Path $agentDir 'ClubShellAgent.exe'), (Join-Path $agentDir 'e_sqlite3.dll'),
+        (Join-Path (Split-Path -Parent $agentDir) 'Shell\clubshell-shell.exe'))
+    $candidates += @(Get-ChildItem -LiteralPath (Join-Path $agentDir 'config') -File -Filter '*.json' -ErrorAction SilentlyContinue | ForEach-Object FullName)
+    $candidates += @(Get-ChildItem -LiteralPath (Join-Path $data 'themes') -File -Filter '*.json' -ErrorAction SilentlyContinue | ForEach-Object FullName)
+    foreach ($file in $candidates) {
+        if ($file -and (Test-Path -LiteralPath $file) -and (Test-DamagedFile $file)) { $list.Add($file) }
+    }
+    return ,$list
+}
+$damagedInstalled = Get-DamagedInstalled
+if ($damagedInstalled.Count -gt 0) {
+    Say "Повреждены (нули) установленные файлы: $($damagedInstalled -join ', ')" Yellow
+    $wi = $null; $productCode = $null; $packageName = $null
+    try {
+        $wi = New-Object -ComObject WindowsInstaller.Installer
+        foreach ($code in $wi.Products) {
+            $name = $wi.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $wi, @($code, 'ProductName'))
+            if ($name -eq 'ClubShell') {
+                $productCode = $code
+                $packageName = $wi.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $wi, @($code, 'PackageName'))
+            }
+        }
+    } catch { }
+    $repairLog = Join-Path $logs "repair-$stamp.log"
+    New-Item -ItemType Directory -Path $logs -Force | Out-Null
+    if ($productCode) {
+        $repairArgs = $null
+        if ($msi) {
+            # The repair source must carry the name Windows Installer recorded (agent-1.0.33.msi for a PC the Agent
+            # updated up to 1.0.33): otherwise 1603 "SECREPAIR: Error determining package source type".
+            $source = $msi
+            if ($packageName -and ([IO.Path]::GetFileName($msi) -ne $packageName)) {
+                $repairDir = Join-Path $env:TEMP "ClubShell-repair-$stamp"
+                New-Item -ItemType Directory -Path $repairDir -Force | Out-Null
+                $source = Join-Path $repairDir $packageName
+                Copy-Item -LiteralPath $msi -Destination $source -Force
+            }
+            $repairArgs = @('/fvamus', "`"$source`"", '/qn', '/norestart', '/l*v', "`"$repairLog`"", 'MSIRESTARTMANAGERCONTROL=Disable')
+        } else {
+            $repairArgs = @('/famus', $productCode, '/qn', '/norestart', '/l*v', "`"$repairLog`"", 'MSIRESTARTMANAGERCONTROL=Disable')
+        }
+        Say "Восстанавливаю файлы ClubShell через Windows Installer (журнал $repairLog)…"
+        $p = Start-Process -FilePath "$env:windir\System32\msiexec.exe" -Wait -PassThru -ArgumentList $repairArgs
+        Say "Восстановление завершилось с кодом $($p.ExitCode)." $(if ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) { 'Green' } else { 'Yellow' })
+    } else {
+        Say 'ClubShell не найден среди установленных продуктов Windows Installer; восстанавливаю что могу сам.' Yellow
+    }
+    foreach ($file in (Get-DamagedInstalled)) {
+        $moved = Move-Damaged $file
+        if ([IO.Path]::GetFileName($file) -eq 'appsettings.json') {
+            [IO.File]::WriteAllText($file, $defaultAppSettings, (New-Object System.Text.UTF8Encoding($false)))
+            Say "  appsettings.json записан из значений по умолчанию (повреждённый: $moved)" Green
+        } elseif ($file -like (Join-Path $data 'themes\*')) {
+            Say "  тема $([IO.Path]::GetFileName($file)) убрана в $moved (служба 1.0.34+ запишет её заново)" Yellow
+        } else {
+            Say "  $file по-прежнему повреждён — установите ClubShell заново: recover-agent.ps1 -MsiPath <ClubShell-x.y.z.msi>" Red
+        }
+    }
+}
+# The Agent's own state files under C:\ProgramData\ClubShell (not the logs, not the themes handled above).
+$stateFiles = @(Get-ChildItem -LiteralPath $data -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {
+    $_.FullName -notlike (Join-Path $data 'logs\*') -and $_.FullName -notlike (Join-Path $data 'themes\*') -and
+    $_.Name -notlike '*.corrupt-*' -and $_.Name -notlike '*.tmp' -and
+    ($_.Extension -eq '.json' -or $_.FullName -like (Join-Path $data 'secure\*')) -and
+    -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+foreach ($file in $stateFiles) {
+    if (-not (Test-DamagedFile $file.FullName)) { continue }
+    $moved = Move-Damaged $file.FullName
+    if (-not $moved) { Say "  $($file.FullName) повреждён, но убрать его не удалось" Red; continue }
+    if ($file.Name -eq 'agent.json') {
+        $lastGood = "$($file.FullName).lastgood"
+        if ((Test-Path -LiteralPath $lastGood) -and -not (Test-DamagedFile $lastGood)) {
+            Copy-Item -LiteralPath $lastGood -Destination $file.FullName -Force
+            Say "  agent.json был повреждён ($moved) — восстановлен из agent.json.lastgood" Green
+        } else {
+            Say "  agent.json был повреждён ($moved), копии нет — служба создаст его заново; адрес сервера задайте снова (ClubShellSetup.exe SERVERURL=…)" Red
+        }
+    } else {
+        Say "  $($file.FullName) был повреждён — убран в $moved, служба начнёт без него" Green
     }
 }
 

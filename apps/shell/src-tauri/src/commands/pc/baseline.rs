@@ -245,7 +245,7 @@ impl Tracker {
                 std::fs::create_dir_all(dir)?;
             }
             let json = serde_json::to_vec_pretty(baseline).map_err(std::io::Error::other)?;
-            std::fs::write(path, json)
+            crate::atomic_file::write(path, &json)
         };
         if let Err(e) = write() {
             tracing::warn!(path = %path.display(), error = %e, "cannot write the baseline file");

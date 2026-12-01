@@ -187,6 +187,15 @@ jobs:
           pnpm tauri build --ci --config $merged
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # D-125: the setup bundle embeds the WebView2 Evergreen bootstrapper. package.ps1 downloads it when missing and
+      # accepts it only with Microsoft's Authenticode signature; the cache keeps one copy, so Microsoft re-publishing
+      # the file under the same link changes nothing here (bump the key to take a newer bootstrapper).
+      - name: Cache the WebView2 bootstrapper
+        uses: actions/cache@v4
+        with:
+          path: installer/assets/MicrosoftEdgeWebView2Setup.exe
+          key: webview2-bootstrapper-v1
+
       # package.ps1: dotnet publish of the Agent (artifacts/publish/agent), Authenticode signing of
       # ClubShellAgent.exe and of every *.msi / *.exe (when CODESIGN_PFX_PATH is set), WiX MSI + bundle,
       # artifacts/release/<version> with manifest.json (unsigned) and SHA256SUMS.txt.

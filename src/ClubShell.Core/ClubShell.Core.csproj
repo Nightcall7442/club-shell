@@ -1,12 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Platform-neutral core: abstractions, configuration, HTTP, logging, realtime, security, updates. No Win32. -->
+  <!-- Platform-neutral core: abstractions, configuration, HTTP, logging, realtime, security, updates. No Win32 beyond
+       the one MoveFileExW call of IO/AtomicFile (write-through rename, D-124), taken only on Windows. -->
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>ClubShell.Core</RootNamespace>
     <AssemblyName>ClubShell.Core</AssemblyName>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- D-124: the shipped defaults built in, for when the MSI's copy in Program Files is missing or zeroed. -->
+    <EmbeddedResource Include="../../config/agent.default.json" LogicalName="ClubShell.Core.agent.default.json" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../ClubShell.Contracts/ClubShell.Contracts.csproj" />

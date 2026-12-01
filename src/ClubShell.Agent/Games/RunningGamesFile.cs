@@ -1,5 +1,6 @@
 using System.Text.Json;
 using ClubShell.Contracts.Games;
+using ClubShell.Core.IO;
 
 namespace ClubShell.Agent.Games;
 
@@ -86,14 +87,9 @@ public sealed class RunningGamesFile
             string path = _path();
             try
             {
-                if (!File.Exists(path))
-                {
-                    return [];
-                }
-
-                return JsonSerializer.Deserialize<List<RunningGameEntry>>(File.ReadAllText(path), Json) ?? [];
+                return StateFile.Read(path, static bytes => JsonSerializer.Deserialize<List<RunningGameEntry>>(bytes, Json), _logger) ?? [];
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogWarning(ex, "Running games file {Path} unreadable; no game is taken back", path);
                 return [];
@@ -117,9 +113,7 @@ public sealed class RunningGamesFile
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                string temp = path + ".tmp";
-                File.WriteAllText(temp, JsonSerializer.Serialize(entries, Json));
-                File.Move(temp, path, overwrite: true);
+                AtomicFile.WriteAllText(path, JsonSerializer.Serialize(entries, Json));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
             {

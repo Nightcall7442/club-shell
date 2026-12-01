@@ -4,6 +4,7 @@ using ClubShell.Contracts.Ipc;
 using ClubShell.Contracts.Serialization;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 
 using Microsoft.Extensions.Options;
@@ -192,6 +193,11 @@ public sealed class PolicyStore : IDisposable
                 return (shipped, PolicySource.File);
             }
 
+            if (LoadEmbeddedDefaults() is { } embedded)
+            {
+                return (embedded, PolicySource.File);
+            }
+
             throw new InvalidOperationException($"No policy available: server unreachable, no cache at '{CachePath}' and no shipped defaults at '{ShippedDefaultsPath}'.");
         }
         finally
@@ -337,6 +343,22 @@ public sealed class PolicyStore : IDisposable
         try
         {
             byte[] bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+            if (StateFile.LooksDamaged(bytes))
+            {
+                // D-124: zeroed by a power cut (policies.json on club PCs). The cache is the Agent's own and is moved
+                // aside; the shipped defaults belong to the MSI and are only skipped (the built-in copy follows).
+                if (source == PolicySource.Cache)
+                {
+                    _ = StateFile.Quarantine(path, "empty or zero bytes", _logger);
+                }
+                else
+                {
+                    _logger.LogWarning("Policy file {Path} is damaged (empty or zero bytes); ignored", path);
+                }
+
+                return null;
+            }
+
             PcPolicy? policy = JsonDefaults.Deserialize<PcPolicy>(bytes);
             IReadOnlyList<string> problems = Validate(policy);
             if (problems.Count > 0 || policy is null)
@@ -363,6 +385,43 @@ public sealed class PolicyStore : IDisposable
         }
     }
 
+    /// <summary>Manifest resource name of the built-in <c>config/policies.example.json</c> (ClubShell.Agent.csproj).</summary>
+    public const string EmbeddedDefaultsResource = "config/policies.example.json";
+
+    /// <summary>
+    /// D-124: the built-in copy of the shipped policy, the last resort when the server is unreachable and both the cache and
+    /// the MSI's <c>config\policies.example.json</c> are missing or damaged. Caller holds the gate.
+    /// </summary>
+    private PcPolicy? LoadEmbeddedDefaults()
+    {
+        try
+        {
+            using Stream? stream = typeof(PolicyStore).Assembly.GetManifestResourceStream(EmbeddedDefaultsResource);
+            if (stream is null)
+            {
+                return null;
+            }
+
+            using var buffer = new MemoryStream();
+            stream.CopyTo(buffer);
+            PcPolicy? policy = JsonDefaults.Deserialize<PcPolicy>(buffer.ToArray());
+            if (policy is null || Validate(policy).Count > 0)
+            {
+                return null;
+            }
+
+            _last = policy;
+            _lastSource = PolicySource.File;
+            _logger.LogWarning("Policy v{Version} taken from the built-in defaults: no server, no cache and no usable shipped file", policy.Version);
+            return policy;
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogError(ex, "The built-in policy defaults do not parse");
+            return null;
+        }
+    }
+
     private async Task WriteCacheAsync(PcPolicy policy, CancellationToken cancellationToken)
     {
         string path = CachePath;
@@ -372,10 +431,8 @@ public sealed class PolicyStore : IDisposable
             Directory.CreateDirectory(directory);
         }
 
-        string temp = path + ".tmp";
         Volatile.Write(ref _selfWriteUntil, Environment.TickCount64 + SelfWriteGraceMs);
-        await File.WriteAllBytesAsync(temp, JsonDefaults.SerializeToUtf8Bytes(policy), cancellationToken).ConfigureAwait(false);
-        File.Move(temp, path, overwrite: true);
+        await AtomicFile.WriteAllBytesAsync(path, JsonDefaults.SerializeToUtf8Bytes(policy), cancellationToken).ConfigureAwait(false);
         Volatile.Write(ref _selfWriteUntil, Environment.TickCount64 + SelfWriteGraceMs);
         _logger.LogDebug("Policy v{Version} written to {Path}", policy.Version, path);
     }

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using Microsoft.Extensions.Options;
 
 namespace ClubShell.Agent.Watchdog;
@@ -281,7 +282,7 @@ public sealed class AdminMaintenance : IDisposable
 
         try
         {
-            State? state = JsonSerializer.Deserialize<State>(File.ReadAllText(path));
+            State? state = StateFile.Read(path, static bytes => JsonSerializer.Deserialize<State>(bytes), _logger);
             DateTimeOffset now = _clock.UtcNow;
             if (state is null || (state.BootedAt - BootedAt()).Duration() > SameBootTolerance || state.Until <= now)
             {
@@ -292,7 +293,7 @@ public sealed class AdminMaintenance : IDisposable
             _ = Open(state.Until, state.Session, state.WindowsSignIn, state.Staff);
             _logger.LogWarning("Administrator maintenance restored after an Agent restart, until {Until}", state.Until);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Maintenance state {Path} unreadable; the kiosk stays sealed", path);
             Delete();
@@ -319,8 +320,7 @@ public sealed class AdminMaintenance : IDisposable
 
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(state));
+            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(state));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

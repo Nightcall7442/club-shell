@@ -7,6 +7,7 @@ using ClubShell.Contracts.Ipc;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
 using ClubShell.Core.Http;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -124,7 +125,7 @@ public sealed class UpdateDownloader
             throw;
         }
 
-        File.Move(tempPath, finalPath, overwrite: true);
+        AtomicFile.Commit(tempPath, finalPath);
         Report(progress, manifest, UpdatePhase.Verifying, manifest.Size, manifest.Size);
         _logger.LogInformation("{Component} {Version} downloaded and verified at {Path}", manifest.Component, manifest.Version, finalPath);
         return finalPath;
@@ -356,6 +357,7 @@ public sealed class UpdateDownloader
                 }
 
                 await target.FlushAsync(cancellationToken).ConfigureAwait(false);
+                target.Flush(flushToDisk: true);
             }
         }
 

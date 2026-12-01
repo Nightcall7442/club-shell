@@ -7,6 +7,7 @@ using ClubShell.Agent.Watchdog;
 using ClubShell.Contracts.Commands;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Windows.Power;
 using ClubShell.Windows.Registry;
 using ClubShell.Windows.Sessions;
@@ -236,7 +237,7 @@ public sealed class KioskLogonGuard
         {
             string path = MarkerPath();
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, at.ToString("O", CultureInfo.InvariantCulture));
+            AtomicFile.WriteAllText(path, at.ToString("O", CultureInfo.InvariantCulture));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

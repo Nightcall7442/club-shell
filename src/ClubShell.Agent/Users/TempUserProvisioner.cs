@@ -7,6 +7,7 @@ using ClubShell.Agent.Policy;
 using ClubShell.Contracts.Commands;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using ClubShell.Windows.Hardware;
 using ClubShell.Windows.Registry;
@@ -586,8 +587,10 @@ public sealed class TempUserProvisioner : IKioskCredentials, IHostedService, IDi
         try
         {
             var ciphertext = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-            if (ciphertext.Length == 0)
+            if (ciphertext.AsSpan().IndexOfAnyExcept((byte)0) < 0)
             {
+                // D-124: empty or zeroed by a power cut.
+                _ = StateFile.Quarantine(path, "empty or zero bytes", _logger);
                 return null;
             }
 
@@ -615,9 +618,7 @@ public sealed class TempUserProvisioner : IKioskCredentials, IHostedService, IDi
         var plaintext = JsonSerializer.SerializeToUtf8Bytes(record, JsonOptions);
         var ciphertext = _protector.Protect(plaintext);
         CryptographicOperations.ZeroMemory(plaintext);
-        var temp = path + ".tmp";
-        await File.WriteAllBytesAsync(temp, ciphertext, cancellationToken).ConfigureAwait(false);
-        File.Move(temp, path, overwrite: true);
+        await AtomicFile.WriteAllBytesAsync(path, ciphertext, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Persisted credential set (DPAPI-wrapped JSON).</summary>

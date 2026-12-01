@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using ClubShell.Contracts.Commands;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using ClubShell.Windows.Network;
 using ClubShell.Windows.Registry;
@@ -407,6 +408,13 @@ public sealed class GamesShareMounter : IHostedService, IDisposable
         try
         {
             var ciphertext = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+            if (ciphertext.AsSpan().IndexOfAnyExcept((byte)0) < 0)
+            {
+                // D-124: empty or zeroed by a power cut.
+                _ = StateFile.Quarantine(path, "empty or zero bytes", _logger);
+                return null;
+            }
+
             var plaintext = _protector.Unprotect(ciphertext);
             var credentials = JsonSerializer.Deserialize<ShareCredentials>(plaintext, JsonOptions);
             CryptographicOperations.ZeroMemory(plaintext);

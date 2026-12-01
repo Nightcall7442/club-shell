@@ -9,6 +9,7 @@ using ClubShell.Contracts.Users;
 using ClubShell.Contracts.Wallet;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using Microsoft.Extensions.Options;
 using PlaySession = ClubShell.Contracts.Sessions.Session;
@@ -1190,9 +1191,9 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
         var path = Path.Combine(_settings.CurrentValue.CacheDir, TariffsCacheFileName);
         try
         {
-            return File.Exists(path) && JsonDefaults.Deserialize<TariffsResponse>(File.ReadAllBytes(path)) is { } cached ? cached.Items : [];
+            return StateFile.Read(path, static bytes => JsonDefaults.Deserialize<TariffsResponse>(bytes), _logger) is { } cached ? cached.Items : [];
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogDebug(ex, "Cached tariffs at {Path} not read", path);
             return [];

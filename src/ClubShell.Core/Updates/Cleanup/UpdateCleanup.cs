@@ -441,7 +441,7 @@ public sealed class UpdateCleanup
         }
     }
 
-    /// <summary><c>agent-1.0.34.msi</c>, <c>shell-1.0.34.zip</c>, <c>agent-1.0.35-beta.1.tmp</c>: the component, the version and whether it is a partial download.</summary>
+    /// <summary><c>agent-1.0.34.msi</c>, <c>ClubShell-1.0.34.msi</c> (a staged Agent MSI under its release name, D-125), <c>shell-1.0.34.zip</c>, <c>agent-1.0.35-beta.1.tmp</c>: the component, the version and whether it is a partial download.</summary>
     public static bool TryParsePackage(string path, out UpdateComponent component, out SemanticVersion version, out bool partial)
     {
         component = UpdateComponent.Unknown;
@@ -463,7 +463,7 @@ public sealed class UpdateCleanup
 
         component = stem[..dash].ToLowerInvariant() switch
         {
-            "agent" => UpdateComponent.Agent,
+            "agent" or "clubshell" or "clubshellsetup" => UpdateComponent.Agent,
             "shell" => UpdateComponent.Shell,
             _ => UpdateComponent.Unknown,
         };
