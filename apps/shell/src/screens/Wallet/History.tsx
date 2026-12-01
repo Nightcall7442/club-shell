@@ -308,7 +308,7 @@ export function History({ className }: HistoryProps): JSX.Element {
               onClick={() => void loadHistory(1, historyType, r)}
               className={clsx(
                 'focus-ring h-9 rounded-full px-3 font-semibold transition-colors duration-[var(--dur-fast)]',
-                historyRange === r ? 'bg-accent/20 text-accent' : 'text-muted hover:bg-text/10 hover:text-text',
+                historyRange === r ? 'bg-accent text-on-accent' : 'text-muted hover:bg-text/10 hover:text-text',
               )}
             >
               {t(`wallet.range.${r}`)}
