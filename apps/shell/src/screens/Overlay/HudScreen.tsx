@@ -237,7 +237,7 @@ export function HudScreen({ onClose }: { onClose: () => void }): JSX.Element {
         aria-modal="true"
         aria-label={t('kiosk.hudTitle')}
         onPointerDown={(e) => e.stopPropagation()}
-        className="anim-toast-in glass-strong relative flex w-[min(62rem,86vw)] items-center gap-6 rounded-xl py-4 pl-6 pr-4 text-text"
+        className="anim-toast-in glass-strong relative flex w-max min-w-[min(62rem,86vw)] max-w-[96vw] items-center gap-6 rounded-xl py-4 pl-6 pr-4 text-text"
       >
         <div className="flex items-center gap-4">
           <Ring
@@ -330,7 +330,7 @@ export function HudScreen({ onClose }: { onClose: () => void }): JSX.Element {
               >
                 {t('kiosk.hudExtend')}
                 {price && (
-                  <span className={clsx('tnum ml-2 text-sm font-medium opacity-80', price.loading && 'opacity-50')}>
+                  <span className={clsx('tnum ml-2 text-sm font-medium opacity-90', price.loading && 'opacity-50')}>
                     {formatPrice(price, locale)}
                   </span>
                 )}
@@ -367,7 +367,7 @@ export function HudScreen({ onClose }: { onClose: () => void }): JSX.Element {
           onSwitched={onClose}
           className="glass-strong absolute bottom-[calc(100%+3rem)] left-0 right-0 rounded-xl p-3"
         />
-        <div className="hud-label pointer-events-none absolute -top-8 left-6 flex items-center gap-3">
+        <div className="hud-label pointer-events-none absolute -top-9 left-6 flex items-center gap-3 rounded-full bg-bg/80 px-3 py-1">
           <span>{t('kiosk.hudHint')}</span>
           {note && <span className={note.tone === 'ok' ? 'text-success' : 'text-danger'}>{note.text}</span>}
         </div>

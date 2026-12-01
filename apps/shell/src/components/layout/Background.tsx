@@ -4,7 +4,7 @@ import { useResolvedAsset } from '@/components/media/GameArtwork';
 import { VideoBackground } from '@/components/media/VideoBackground';
 import { useThemeStore } from '@/store/theme';
 import { useScreenLook } from '@/hooks/useClub';
-import { blurFilter, veil } from '@/lib/look';
+import { blurFilter, DESKTOP_MIN_DIM, veil } from '@/lib/look';
 
 export interface BackgroundProps {
   /** Wallpaper override (game hero on details screens); falls back to the screen's picture, then `theme.wallpaper`. */
@@ -69,7 +69,8 @@ export function Background({ image, video, dim = 0.55, screen = 'desktop', class
         style={{
           // The owner's dimming keeps the header and footer readable (`veil`); without it, the screen's own.
           background: veil(
-            look.dim,
+            // The desktop has text all over the picture: the owner's dimming of it goes no lower than DESKTOP_MIN_DIM.
+            look.dim !== null && screen === 'desktop' ? Math.max(look.dim, DESKTOP_MIN_DIM) : look.dim,
             `linear-gradient(180deg, rgb(var(--c-bg) / ${dim * 0.6}) 0%, rgb(var(--c-bg) / ${dim}) 55%, rgb(var(--c-bg) / ${Math.min(1, dim + 0.35)}) 100%)`,
           ),
           backdropFilter: blur,

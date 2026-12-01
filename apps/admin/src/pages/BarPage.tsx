@@ -125,7 +125,7 @@ const GUEST: Buyer = { kind: 'guest' };
 
 /** A cart line's − / + (32 px, quiet). */
 const STEPPER =
-  'focus-ring btn-tertiary inline-flex h-8 w-8 items-center justify-center rounded-md text-sm font-medium leading-none disabled:cursor-not-allowed disabled:opacity-55';
+  'focus-ring btn-tertiary inline-flex h-8 w-8 items-center justify-center rounded-md text-sm font-medium leading-none disabled:cursor-not-allowed disabled:opacity-70';
 
 /** The buyer of a seat or a client found, with what their PC's session holds back. */
 async function buyerOf(id: string, fallback: ClientHit | null): Promise<Buyer | null> {
@@ -238,7 +238,10 @@ function ProductTile({
         zoom={!disabled}
         className={clsx(!can && 'opacity-35 grayscale')}
         fallback={
-          <span className="absolute inset-0 bg-[linear-gradient(180deg,rgb(var(--c-accent)/0.06),rgb(var(--c-accent)/0)_70%)]">
+          <span
+            aria-hidden="true"
+            className="absolute inset-0 bg-[linear-gradient(180deg,rgb(var(--c-accent)/0.06),rgb(var(--c-accent)/0)_70%)]"
+          >
             <span className="absolute -right-1 top-1/2 -translate-y-1/2 font-display text-[64px] font-medium leading-none text-accent/[0.09]">
               {p.title.trim().charAt(0).toUpperCase()}
             </span>
@@ -262,7 +265,7 @@ function ProductTile({
       </span>
       <span className="relative flex flex-col items-start gap-1.5">
         {!can ? (
-          <span className="label-sm rounded-sm bg-danger/90 px-1.5 py-0.5 font-semibold text-white">
+          <span className="label-sm rounded-sm bg-danger-solid px-1.5 py-0.5 font-semibold text-white">
             {t('нет на складе')}
           </span>
         ) : p.stockQty != null ? (
@@ -853,7 +856,7 @@ export default function BarPage(): JSX.Element {
                       aria-label={t('Убрать: {title}', { title })}
                       disabled={locked}
                       onClick={() => setQty(l.productId, 0)}
-                      className="focus-ring btn-ghost -mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted disabled:cursor-not-allowed disabled:opacity-55"
+                      className="focus-ring btn-ghost -mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted disabled:cursor-not-allowed disabled:opacity-70"
                     >
                       <CloseIcon size={13} />
                     </button>
@@ -929,7 +932,7 @@ export default function BarPage(): JSX.Element {
                   aria-label={t('Сменить клиента')}
                   title={t('Сменить клиента')}
                   disabled={locked}
-                  className="focus-ring btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted disabled:cursor-not-allowed disabled:opacity-55"
+                  className="focus-ring btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted disabled:cursor-not-allowed disabled:opacity-70"
                   onClick={() => {
                     setBuyer(GUEST);
                     setShort(null);

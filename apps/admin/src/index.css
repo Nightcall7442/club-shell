@@ -32,6 +32,8 @@
     --c-muted: 125 138 150;
     --c-danger: 239 68 68;
     --c-danger-ink: 240 98 98;
+    /* Fill for white text on red (solid badges): danger darkened until white reads at 4.6:1 (danger itself: 3.8:1). */
+    --c-danger-solid: 210 60 60;
     --c-warning: 245 165 36;
     --c-success: 34 197 94;
 

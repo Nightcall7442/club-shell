@@ -2,7 +2,18 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { contrastRatio, onColor, shade, solidFill } from './colors.ts';
+import {
+  contrastRatio,
+  ink,
+  INK_TINT,
+  mix,
+  onColor,
+  readableOn,
+  shade,
+  solidFill,
+  UI_CONTRAST,
+  veilFloor,
+} from './colors.ts';
 
 const WHITE = '#FFFFFF';
 
@@ -69,4 +80,53 @@ describe('bundled themes', () => {
       assert.ok(contrastRatio(WHITE, solidFill(c.danger)) >= 4.6, `${name} danger-solid`);
     });
   }
+});
+
+/** Club accents an owner might pick (`club.accent` wins over the theme's own). */
+const CLUB_ACCENTS = ['#FF8A3D', '#FACC15', '#22D3EE', '#1E3A8A', '#E11D48', '#FFFFFF'];
+
+describe('text shades and the accent in every theme (themePalette)', () => {
+  for (const { name, colors: c } of themes) {
+    it(`${name}: coloured text reads on the panels and on its own tint`, () => {
+      for (const key of ['primary', 'accent', 'danger', 'success'] as const) {
+        const shadeOf = ink(c[key], c.bg, c.surface);
+        for (const panel of [c.bg, c.surface, mix(c[key], c.surface, INK_TINT), mix(c[key], c.bg, INK_TINT)]) {
+          assert.ok(contrastRatio(shadeOf, panel) >= 4.5, `${name} ${key}-ink ${shadeOf} on ${panel}`);
+        }
+      }
+    });
+
+    it(`${name}: any club accent shows as a line, carries its label and reads as text`, () => {
+      for (const club of CLUB_ACCENTS) {
+        const accent = readableOn(club, [c.bg, c.surface], UI_CONTRAST);
+        for (const panel of [c.bg, c.surface]) {
+          assert.ok(contrastRatio(accent, panel) >= UI_CONTRAST, `${name} ${club} → ${accent} as a ring`);
+          assert.ok(contrastRatio(ink(accent, c.bg, c.surface), panel) >= 4.5, `${name} ${club} as text`);
+        }
+        assert.ok(contrastRatio(onColor(accent, c.bg, c.text), accent) >= 4.5, `${name} on ${club} → ${accent}`);
+      }
+    });
+
+    it(`${name}: grey text reads over the darkest picture behind the veil floor`, () => {
+      const floor = veilFloor(c.bg, c.muted);
+      if (floor > 0) {
+        assert.ok(contrastRatio(c.muted, mix(c.bg, '#000000', floor)) >= 4.5, `${name} floor ${floor}`);
+      }
+    });
+  }
+
+  it('leaves colours that already read alone and moves the others in lightness only', () => {
+    assert.equal(readableOn('#9ADFFF', ['#07090C', '#0D1117'], UI_CONTRAST), '#9adfff');
+    assert.equal(ink('#22C55E', '#07090C', '#0D1117'), '#22c55e');
+    // Obsidian's red on a `bg-danger/15` alert was 4.1:1: a lighter red, not another hue.
+    assert.equal(ink('#EF4444', '#07090C', '#0D1117'), '#f15a5a');
+    assert.equal(veilFloor('#07090C', '#9AA6B2'), 0);
+    assert.ok(veilFloor('#EEF2F6', '#465363') > 0.5);
+  });
+
+  it('a mid fill that neither the background nor white can label gets the theme text', () => {
+    // A pale orange club accent in the light theme: white 2.4:1, the pale background 2.2:1.
+    assert.equal(onColor('#FF8A3D', '#EEF2F6', '#0F172A'), '#0F172A');
+    assert.equal(onColor('#FF8A3D', '#EEF2F6'), WHITE);
+  });
 });

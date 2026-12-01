@@ -91,9 +91,10 @@ export function useScreenLook(screen: LookScreen): ScreenLook {
 export function useTintStyle(): CSSProperties | undefined {
   const tint = useSettingsStore((s) => s.settings.club?.look?.tint ?? null);
   const text = useThemeStore((s) => s.theme.colors.text);
+  const muted = useThemeStore((s) => s.theme.colors.muted);
   return useMemo(() => {
-    const safe = safeTint(tint, text);
+    const safe = safeTint(tint, text, muted);
     const rgb = safe ? hexToRgb(safe) : null;
     return rgb ? ({ '--c-bg': rgb } as CSSProperties) : undefined;
-  }, [tint, text]);
+  }, [tint, text, muted]);
 }
