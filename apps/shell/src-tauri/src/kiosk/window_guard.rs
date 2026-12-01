@@ -16,8 +16,8 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use clubshell_winutil::window::{
-    enumerate_windows, force_foreground, foreground_window, place_window,
-    set_window_display_affinity, window_pid,
+    enumerate_windows, force_foreground, foreground_window, place_window, root_window_at,
+    set_window_display_affinity, window_info, window_pid,
 };
 use clubshell_winutil::Rect;
 use parking_lot::{Mutex, RwLock};
@@ -28,6 +28,7 @@ use tauri::{
     WindowEvent,
 };
 
+use super::focus_policy::{log_title, Evidence};
 use crate::config::ShellConfig;
 use crate::state::{CmdResult, ShellError};
 
@@ -179,7 +180,11 @@ pub(crate) fn process_name_of(pid: u32) -> Option<String> {
 }
 
 fn process_name(pid: u32) -> Option<String> {
-    let path = process_path(pid)?;
+    file_name(&process_path(pid)?)
+}
+
+/// `C:\Games\hl.exe` → `hl.exe`, as spelled.
+fn file_name(path: &str) -> Option<String> {
     path.rsplit(['\\', '/'])
         .next()
         .filter(|s| !s.is_empty())
@@ -194,6 +199,26 @@ fn raw_hwnd(window: &WebviewWindow) -> isize {
 #[cfg(not(windows))]
 fn raw_hwnd(_window: &WebviewWindow) -> isize {
     0
+}
+
+/// The input the moment the Shell's window got the foreground (D-123): a mouse button held, the cursor over a window
+/// of the Shell's process (`own_pid`: the root of the window under it — WebView2's child belongs to the browser
+/// process), Alt held. Mouse moves and recent input in general are not in it on purpose.
+fn input_evidence(own_pid: u32) -> Evidence {
+    use clubshell_winutil::hooks::vk;
+    use clubshell_winutil::input::{get_cursor_pos, is_key_down};
+    let button_down = [vk::LBUTTON, vk::RBUTTON, vk::MBUTTON]
+        .into_iter()
+        .any(is_key_down);
+    let cursor_on_shell = get_cursor_pos().is_ok_and(|(x, y)| {
+        let root = root_window_at(x, y);
+        root != 0 && window_pid(root).is_ok_and(|pid| pid == own_pid)
+    });
+    Evidence {
+        button_down,
+        cursor_on_shell,
+        alt_down: is_key_down(vk::MENU),
+    }
 }
 
 /// Foreground window's process id (0 when none).
@@ -227,8 +252,9 @@ pub struct WindowGuard {
     hand_off_dir: RwLock<Option<String>>,
     /// Run when the Shell takes the foreground back from a hand-off (the kiosk re-arms its guard).
     on_return: OnceLock<Box<dyn Fn() + Send + Sync>>,
-    /// Run when the Shell's window gets the focus during a game (the kiosk may give it back to the game).
-    on_game_focus: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Run when the Shell's window gets the focus during a game (the kiosk may give it back to the game), with the
+    /// input at that moment (D-123).
+    on_game_focus: OnceLock<Box<dyn Fn(Evidence) + Send + Sync>>,
     refocus: Mutex<Option<JoinHandle<()>>>,
     sweep: Mutex<Option<JoinHandle<()>>>,
     hand_off_check: Mutex<Option<JoinHandle<()>>>,
@@ -493,8 +519,8 @@ impl WindowGuard {
         }
     }
 
-    /// Sets the handler run when the Shell's window gets the focus during a game (SHELL_CHANGES 81).
-    pub fn on_game_focus(&self, f: impl Fn() + Send + Sync + 'static) {
+    /// Sets the handler run when the Shell's window gets the focus during a game (SHELL_CHANGES 81, D-123).
+    pub fn on_game_focus(&self, f: impl Fn(Evidence) + Send + Sync + 'static) {
         if self.on_game_focus.set(Box::new(f)).is_err() {
             tracing::warn!("game focus handler already set");
         }
@@ -554,17 +580,49 @@ impl WindowGuard {
     }
 
     fn on_focus(self: &Arc<Self>, focused: bool) {
-        let pid = if focused { 0 } else { foreground_pid() };
-        let foreground_process = if focused || pid == 0 {
+        let game_mode = self.is_game_mode();
+        // Read at once: the button that activated the Shell is still down now, not a moment later.
+        let evidence = if focused && game_mode {
+            input_evidence(self.own_pid)
+        } else {
+            Evidence::default()
+        };
+        // 1.0.33 logged `pid 0` for every `has_focus=true` (a constant, not a window): the foreground is described
+        // now whichever way the focus went.
+        let hwnd = foreground_window();
+        let info = window_info(hwnd);
+        let pid = info.as_ref().map_or(0, |i| i.pid);
+        let path = if pid == 0 || pid == self.own_pid {
             None
         } else {
-            process_name(pid)
+            process_path(pid)
         };
-        if self.is_game_mode() {
-            // SHELL_CHANGES 83: who has the foreground during a game is worth the log.
-            tracing::info!(has_focus = focused, pid, process = ?foreground_process, "focus changed during the game");
+        let foreground_process = if focused {
+            None
         } else {
-            tracing::debug!(has_focus = focused, pid, process = ?foreground_process, "focus changed");
+            path.as_deref().and_then(file_name)
+        };
+        let (class, title) = info
+            .map(|i| (i.class, log_title(&i.title)))
+            .unwrap_or_default();
+        let shell = hwnd != 0 && hwnd == self.hwnd;
+        if game_mode {
+            // SHELL_CHANGES 83, D-123: who has the foreground during a game, and what the input was, is worth the log.
+            tracing::info!(
+                has_focus = focused,
+                hwnd,
+                pid,
+                process = ?path.as_deref().and_then(file_name),
+                class = %class,
+                title = %title,
+                shell,
+                button_down = evidence.button_down,
+                cursor_on_shell = evidence.cursor_on_shell,
+                alt_down = evidence.alt_down,
+                "focus changed during the game"
+            );
+        } else {
+            tracing::debug!(has_focus = focused, hwnd, pid, process = ?foreground_process, class = %class, "focus changed");
         }
         if let Err(e) = self.app.emit(
             FOCUS_EVENT,
@@ -575,11 +633,11 @@ impl WindowGuard {
         ) {
             tracing::warn!(error = %e, "cannot emit kiosk://focus");
         }
-        if focused && self.is_game_mode() && !self.is_locked() {
+        if focused && game_mode && !self.is_locked() {
             let me = Arc::clone(self);
             tauri::async_runtime::spawn(async move {
                 if let Some(f) = me.on_game_focus.get() {
-                    f();
+                    f(evidence);
                 }
             });
         }

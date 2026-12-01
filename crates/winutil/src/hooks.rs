@@ -21,6 +21,9 @@ use crate::{Rect, Result, WinUtilError};
 
 /// Virtual-key codes used by the combo parser (subset of `winuser.h`).
 pub mod vk {
+    pub const LBUTTON: u32 = 0x01;
+    pub const RBUTTON: u32 = 0x02;
+    pub const MBUTTON: u32 = 0x04;
     pub const BACK: u32 = 0x08;
     pub const TAB: u32 = 0x09;
     pub const RETURN: u32 = 0x0D;

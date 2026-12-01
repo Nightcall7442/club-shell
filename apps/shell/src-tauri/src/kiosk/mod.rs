@@ -16,6 +16,7 @@
 pub mod alert;
 pub mod alt_tab;
 pub mod commands;
+pub mod focus_policy;
 pub mod front;
 pub mod idle_detector;
 pub mod keyboard_hook;
@@ -69,8 +70,6 @@ pub const ADMIN_MODE_POLL: Duration = Duration::from_secs(5);
 pub const TOAST_TTL: Duration = Duration::from_secs(15);
 /// Overlay TTL of a low-time warning over a game (D-109): read at a glance, gone before it is in the way.
 pub const WARNING_TTL: Duration = Duration::from_secs(8);
-/// Player input this recent when the Shell gets the focus during a game means they came to the Shell on purpose.
-pub const GAME_REFOCUS_QUIET: Duration = Duration::from_secs(1);
 /// Path of the Windows touch keyboard host.
 pub const TABTIP_RELATIVE: &str = r"microsoft shared\ink\TabTip.exe";
 
@@ -228,31 +227,58 @@ impl Kiosk {
         );
         kiosk.tasks.lock().push(consumer);
         // The Shell's window took the foreground during a game. A game re-creating its window (a display-mode change,
-        // "Apply" in its video settings) leaves the Shell in front: give the foreground back unless the player came
-        // to the Shell themselves (input within the last second: Alt+Tab, a click) or the lock / HUD needs it. While
-        // the game settles (D-120: its start, a display change) input does not count: a player moving the mouse while
-        // the game loads did not choose the Shell; only Alt+Tab to the Shell or the HUD's "back" do (`chose_shell`).
+        // "Apply" in its video settings), a launcher's window closing (Steam's, GenTool's updater) leave the Shell in
+        // front: Windows activates the next window down, the Shell's. The foreground goes back to the game unless the
+        // player came to the Shell (D-123, `focus_policy`): Alt+Tab to the Shell or the HUD's "back", a click on the
+        // Shell's own window, Alt held (Windows' own switcher). Recent input alone never counts — 1.0.33 took any
+        // input in the last second (a mouse moving over the game, the Alt `force_foreground` injects) for the player
+        // and left Steam and Zero Hour behind the Shell over and over. Within a budget (`focus_policy::AUTO_FRONT_MAX`
+        // a minute, shared with the game watch).
         {
             let weak = Arc::downgrade(&kiosk);
-            kiosk.window.on_game_focus(move || {
+            kiosk.window.on_game_focus(move |mut evidence| {
                 let Some(kiosk) = weak.upgrade() else {
                     return;
                 };
-                if kiosk.is_locked() || kiosk.overlay.is_visible() || kiosk.front.is_recovering() {
-                    return;
+                if kiosk.keyboard.is_switcher() {
+                    // The kiosk's switcher owns Alt+Tab: Alt held is a game's key, not Windows' switcher.
+                    evidence.alt_down = false;
                 }
-                if kiosk.front.has_player_choice() {
-                    return;
+                let held = if kiosk.is_locked() {
+                    Some("lock")
+                } else if kiosk.overlay.is_visible() {
+                    Some("panel")
+                } else {
+                    None
+                };
+                let input_ms = clubshell_winutil::input::idle_duration()
+                    .map_or(u64::MAX, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+                match kiosk.front.shell_focused(evidence, held) {
+                    focus_policy::Action::PlayerCame(came) => {
+                        // A click or Alt+Tab is remembered as the player's choice (the watch leaves the Shell too).
+                        tracing::info!(
+                            how = came.as_str(),
+                            input_ms,
+                            ?evidence,
+                            "the player came to the shell during the game"
+                        );
+                    }
+                    focus_policy::Action::Reclaim => {
+                        tracing::info!(
+                            input_ms,
+                            ?evidence,
+                            "the shell got the foreground during the game without the player; the game gets it back"
+                        );
+                        kiosk.front.reclaim(kiosk.window.hwnd());
+                    }
+                    focus_policy::Action::Throttled(focus_policy::Gate::Limited { first: true }) => {
+                        tracing::warn!(
+                            input_ms,
+                            "the shell got the foreground during the game again; automatic switches paused for this minute"
+                        );
+                    }
+                    action => tracing::debug!(?action, input_ms, "shell focus during the game"),
                 }
-                let input = clubshell_winutil::input::idle_duration().unwrap_or(Duration::MAX);
-                if input < GAME_REFOCUS_QUIET && !kiosk.front.is_settling() {
-                    tracing::info!(
-                        input_ms = input.as_millis(),
-                        "the player came to the shell during the game"
-                    );
-                    return;
-                }
-                kiosk.front.reclaim();
             });
         }
         // D-120: the game watch (a game that covers the screen without the foreground gets it back).

@@ -34,21 +34,32 @@
 //! At most [`MAX_RECOVERIES`] attempts, [`RECOVER_GAP`] apart, until the game is in front again; `kiosk.gameFrontWatch:
 //! false` in shell.json turns the watch off. What it sees is logged ([`log_scene`]): the Shell's and the game's
 //! windows, visible, topmost, minimized, where, and whether a Direct3D game owns the display.
+//!
+//! D-123 puts the watch and the Shell's own focus handler under one policy ([`super::focus_policy`]): the game is its
+//! family, its folder and the launchers' helpers; a window of theirs in front is never taken over (the watch checks
+//! again right before it switches); a nobody's foreground must last two looks; every automatic bring-to-front, the
+//! watch's and [`GameFront::reclaim`]'s, comes out of one budget; and every foreground change during the game is
+//! logged with its window class, title, process and owner ([`log_foreground_change`]).
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use clubshell_winutil::process::{d3d_exclusive_fullscreen, descendants, parents};
-use clubshell_winutil::window::{force_foreground, foreground_window, window_pid};
+use clubshell_winutil::window::{force_foreground, foreground_window, window_info, window_pid};
 use clubshell_winutil::Rect;
 use parking_lot::Mutex;
 use tauri::async_runtime::JoinHandle;
 
+use super::focus_policy::{
+    classify, image_name, log_title, Action, Evidence, FocusPolicy, Foreground, GameProcesses,
+    Gate, Owner,
+};
 use super::open_windows::{
     all_windows, bring_to_front, is_minimized, program_windows, WindowDescriptor,
 };
+use super::window_guard::{own_folder, process_path};
 use super::{Kiosk, OverlayKind};
 use crate::state::KioskControl;
 
@@ -88,13 +99,15 @@ pub struct GameFront {
     /// Bumped by every new target and by the game's end: a wait whose generation is stale stops.
     generation: AtomicU64,
     pid: AtomicU32,
-    /// End of the settle period ([`SETTLE`]).
-    settle_until: Mutex<Option<Instant>>,
-    /// When the player went to the Shell on purpose; cleared once the game is in front again.
-    chose_shell: Mutex<Option<Instant>>,
+    /// The game's own folder ([`own_folder`] of the reported pid's image): its processes are the game's (D-123).
+    folder: Mutex<Option<String>>,
+    /// Settle period, the player's choice, the bring-to-front budget (D-123).
+    policy: Mutex<FocusPolicy>,
     /// The watch is putting the game in front: the Shell's own focus event must not start a second attempt.
     recovering: AtomicBool,
     episode: Mutex<Episode>,
+    /// The foreground window last logged during the game ([`log_foreground_change`]).
+    last_foreground: AtomicIsize,
 }
 
 /// One stretch of the game not being in front (D-120).
@@ -205,18 +218,27 @@ pub(crate) fn family_of(roots: &HashSet<u32>) -> HashSet<u32> {
 /// One poll of the foreground and the program windows.
 struct Poll {
     foreground_pid: u32,
+    /// Image path of the foreground's process; empty when unknown (or the Shell's own).
+    foreground_exe: String,
     windows: Vec<WindowDescriptor>,
 }
 
 impl Poll {
     fn take() -> Self {
         let fg = foreground_window();
+        let foreground_pid = if fg == 0 {
+            0
+        } else {
+            window_pid(fg).unwrap_or(0)
+        };
+        let foreground_exe = if foreground_pid == 0 || foreground_pid == std::process::id() {
+            String::new()
+        } else {
+            process_path(foreground_pid).unwrap_or_default()
+        };
         Self {
-            foreground_pid: if fg == 0 {
-                0
-            } else {
-                window_pid(fg).unwrap_or(0)
-            },
+            foreground_pid,
+            foreground_exe,
             windows: program_windows(),
         }
     }
@@ -228,11 +250,17 @@ impl Poll {
             && self.foreground_pid != target
     }
 
-    /// [`elsewhere`](Self::elsewhere) for a game: no process of its `family` owns the foreground.
-    fn elsewhere_from(&self, family: &HashSet<u32>) -> bool {
+    /// [`elsewhere`](Self::elsewhere) for a game: no process of the game or of a launcher's helper owns the
+    /// foreground.
+    fn elsewhere_from(&self, game: &GameProcesses) -> bool {
         self.foreground_pid != 0
             && self.foreground_pid != std::process::id()
-            && !family.contains(&self.foreground_pid)
+            && !game.is_game_side(self.foreground_pid, &self.foreground_exe)
+    }
+
+    /// A window of the game itself (not a helper's) owns the foreground.
+    fn game_in_front(&self, game: &GameProcesses) -> bool {
+        game.is_game(self.foreground_pid, &self.foreground_exe)
     }
 }
 
@@ -253,15 +281,17 @@ impl GameFront {
     pub fn clear(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.pid.store(0, Ordering::Release);
-        *self.settle_until.lock() = None;
-        *self.chose_shell.lock() = None;
+        *self.folder.lock() = None;
+        self.policy.lock().reset();
         *self.episode.lock() = Episode::default();
+        self.last_foreground.store(0, Ordering::Release);
     }
 
     /// `running` with `pid` (a successor replaces the target): waits for the game's window and brings it to the front.
     pub fn track(self: &Arc<Self>, pid: u32) {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.pid.store(pid, Ordering::Release);
+        *self.folder.lock() = process_path(pid).as_deref().and_then(own_folder);
         self.settle("running");
         let me = Arc::clone(self);
         tauri::async_runtime::spawn(async move { me.wait_game(generation, pid).await });
@@ -269,29 +299,44 @@ impl GameFront {
 
     /// (Re)starts the settle period ([`SETTLE`]): a game's start, its successor, a display change during it.
     pub fn settle(&self, why: &'static str) {
-        *self.settle_until.lock() = Some(Instant::now() + SETTLE);
+        self.policy.lock().settle(Instant::now(), SETTLE);
         *self.episode.lock() = Episode::default();
         tracing::debug!(why, "game watch: settle period");
     }
 
     /// Within the settle period.
     pub fn is_settling(&self) -> bool {
-        self.settle_until
-            .lock()
-            .is_some_and(|until| Instant::now() < until)
+        self.policy.lock().is_settling(Instant::now())
     }
 
     /// The player went to the Shell on purpose during the game (Alt+Tab to the Shell, the HUD's "back").
     pub fn player_chose_shell(&self) {
         if self.game_pid().is_some() {
-            *self.chose_shell.lock() = Some(Instant::now());
+            self.policy.lock().player_chose_shell(Instant::now());
             tracing::info!("game watch: the player chose the shell");
         }
     }
 
     /// The player chose the Shell and the game has not been in front since.
     pub fn has_player_choice(&self) -> bool {
-        self.chose_shell.lock().is_some()
+        self.policy.lock().has_player_choice()
+    }
+
+    /// The Shell's main window got the foreground during the game (D-123): what the policy makes of it, given the
+    /// input at that moment and what holds the Shell in front regardless (`held`: the lock, a panel).
+    pub fn shell_focused(&self, evidence: Evidence, held: Option<&'static str>) -> Action {
+        let held = held.or_else(|| self.is_recovering().then_some("watch"));
+        self.policy
+            .lock()
+            .shell_focused(Instant::now(), evidence, held)
+    }
+
+    /// The game's processes now: the family of `roots` (the reported pid with it) and the game's folder. Blocking.
+    pub(crate) fn processes(&self, roots: &HashSet<u32>) -> GameProcesses {
+        GameProcesses {
+            family: family_of(roots),
+            folder: self.folder.lock().clone(),
+        }
     }
 
     /// The watch is putting the game in front right now.
@@ -301,7 +346,7 @@ impl GameFront {
 
     /// The game owns the foreground again: the player's choice and the attempts are forgotten.
     fn back_in_front(&self, game: u32) {
-        *self.chose_shell.lock() = None;
+        self.policy.lock().game_in_front();
         let episode = std::mem::take(&mut *self.episode.lock());
         if episode.attempts > 0 {
             tracing::info!(
@@ -321,6 +366,7 @@ impl GameFront {
         let mut seen_others: HashSet<u32> = HashSet::new();
         let mut found = false;
         let mut reported = false;
+        let mut helper_logged = false;
         loop {
             if !self.current(generation) {
                 return;
@@ -340,15 +386,16 @@ impl GameFront {
                 }
                 return;
             }
-            let Ok((poll, family)) = tauri::async_runtime::spawn_blocking(move || {
-                (Poll::take(), family_of(&HashSet::from([pid])))
+            let me = Arc::clone(&self);
+            let Ok((poll, game)) = tauri::async_runtime::spawn_blocking(move || {
+                (Poll::take(), me.processes(&HashSet::from([pid])))
             })
             .await
             else {
                 return;
             };
-            log_new_windows(&poll.windows, &family, &mut seen_others);
-            if family.contains(&poll.foreground_pid) {
+            log_new_windows(&poll.windows, &game, &mut seen_others);
+            if poll.game_in_front(&game) {
                 tracing::info!(
                     pid,
                     foreground = poll.foreground_pid,
@@ -360,7 +407,23 @@ impl GameFront {
                 }
                 return;
             }
-            if poll.elsewhere_from(&family) {
+            if poll.foreground_pid != 0
+                && game.is_game_side(poll.foreground_pid, &poll.foreground_exe)
+            {
+                // A launcher's window (Steam's, Battle.net's) is in front: never taken over (D-123); the game comes
+                // up from there, or the Shell gets the foreground back and the wait goes on.
+                if !std::mem::replace(&mut helper_logged, true) {
+                    tracing::info!(
+                        pid,
+                        foreground = poll.foreground_pid,
+                        process = %image_name(&poll.foreground_exe),
+                        "a launcher's window is in front; the game is not pulled over it"
+                    );
+                }
+                tokio::time::sleep(POLL).await;
+                continue;
+            }
+            if poll.elsewhere_from(&game) {
                 tracing::info!(
                     pid,
                     foreground = poll.foreground_pid,
@@ -369,12 +432,13 @@ impl GameFront {
                 );
                 return;
             }
-            // The reported process's own window first, then one of the processes it started (a launcher's game).
-            let window = poll
-                .windows
-                .iter()
-                .find(|w| w.pid == pid)
-                .or_else(|| poll.windows.iter().find(|w| family.contains(&w.pid)));
+            // The reported process's own window first, then one of the processes it started (a launcher's game) or
+            // of the game's folder.
+            let window = poll.windows.iter().find(|w| w.pid == pid).or_else(|| {
+                poll.windows
+                    .iter()
+                    .find(|w| game.is_game(w.pid, &w.exe_path))
+            });
             if let Some(window) = window {
                 if !found {
                     found = true;
@@ -399,9 +463,12 @@ impl GameFront {
         }
     }
 
-    /// The Shell's own window got the foreground during a game, with no input from the player (a game re-creating
-    /// its window on a display-mode change, say): the game's window goes back in front (SHELL_CHANGES 81).
-    pub fn reclaim(self: &Arc<Self>) {
+    /// The Shell's own window got the foreground during a game without the player coming to it (a game re-creating
+    /// its window on a display-mode change, a launcher's window closing): the game's window goes back in front
+    /// (SHELL_CHANGES 81) — unless, by the time the window is found, the foreground is no longer the Shell's or
+    /// nobody's (a window of the game or of a helper took it: never taken over, D-123). The caller asked the budget
+    /// ([`FocusPolicy::shell_focused`]).
+    pub fn reclaim(self: &Arc<Self>, shell_hwnd: isize) {
         let Some(pid) = self.game_pid() else {
             return;
         };
@@ -410,24 +477,34 @@ impl GameFront {
         }
         let me = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
-            let raised = tauri::async_runtime::spawn_blocking(move || {
+            let worker = Arc::clone(&me);
+            let outcome = tauri::async_runtime::spawn_blocking(move || {
+                let game = worker.processes(&HashSet::from([pid]));
+                let (_, owner) = current_foreground(shell_hwnd, &game);
+                if !matches!(owner, Owner::Shell | Owner::Nobody | Owner::System) {
+                    return Err(owner);
+                }
                 let poll = Poll::take();
-                let family = family_of(&HashSet::from([pid]));
-                poll.windows
+                Ok(poll
+                    .windows
                     .iter()
                     .find(|w| w.pid == pid)
-                    .or_else(|| poll.windows.iter().find(|w| family.contains(&w.pid)))
-                    .map(|w| (w.hwnd, bring_to_front(w.hwnd, w.pid)))
+                    .or_else(|| {
+                        poll.windows
+                            .iter()
+                            .find(|w| game.is_game(w.pid, &w.exe_path))
+                    })
+                    .map(|w| (w.hwnd, w.pid, bring_to_front(w.hwnd, w.pid))))
             })
-            .await
-            .ok()
-            .flatten();
+            .await;
             if me.game_pid() != Some(pid) {
                 return;
             }
-            match raised {
-                Some((hwnd, ok)) => tracing::info!(pid, hwnd, ok, "shell got the foreground during the game; game window brought back"),
-                None => tracing::info!(pid, "shell got the foreground during the game; the game has no window to bring back"),
+            match outcome {
+                Ok(Ok(Some((hwnd, owner, ok)))) => tracing::info!(pid, owner, hwnd, ok, "shell got the foreground during the game; game window brought back"),
+                Ok(Ok(None)) => tracing::info!(pid, "shell got the foreground during the game; the game has no window to bring back"),
+                Ok(Err(owner)) => tracing::info!(pid, owner = owner.as_str(), "shell got the foreground during the game; the foreground moved on, nothing brought back"),
+                Err(_) => {}
             }
         });
     }
@@ -457,6 +534,15 @@ async fn watch_once(kiosk: &Arc<Kiosk>) {
     let Some(game) = front.game_pid() else {
         return;
     };
+    // D-123: every foreground change during the game, whoever owns it, goes to the log.
+    {
+        let front = Arc::clone(&front);
+        let shell_hwnd = kiosk.window.hwnd();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            log_foreground_change(&front, game, shell_hwnd);
+        })
+        .await;
+    }
     if !kiosk.config.kiosk.game_front_watch
         || !kiosk.is_game_mode()
         || kiosk.is_locked()
@@ -473,11 +559,20 @@ async fn watch_once(kiosk: &Arc<Kiosk>) {
     roots.insert(game);
     let shell_hwnd = kiosk.window.hwnd();
     let fallback = kiosk.monitors.primary_rect();
-    let Ok((verdict, member)) =
-        tauri::async_runtime::spawn_blocking(move || observe(&roots, shell_hwnd, fallback)).await
+    let worker = Arc::clone(&front);
+    let Ok(look) = tauri::async_runtime::spawn_blocking(move || {
+        let processes = worker.processes(&roots);
+        observe(&roots, &processes, shell_hwnd, fallback)
+    })
+    .await
     else {
         return;
     };
+    let Look {
+        verdict,
+        member,
+        nobody,
+    } = look;
     if let Some(pid) = member {
         // A process of the game the Agent has not reported (a launcher's child): allowed like the game itself.
         kiosk.allow_game_pid(pid);
@@ -486,10 +581,11 @@ async fn watch_once(kiosk: &Arc<Kiosk>) {
         if verdict == Verdict::InFront {
             front.back_in_front(game);
         }
+        front.policy.lock().watch_saw_someone();
         return;
     };
     let settling = front.is_settling();
-    let chose = front.chose_shell.lock().map(|at| at.elapsed());
+    let chose = front.policy.lock().chose_shell_ago(Instant::now());
     let first = !std::mem::replace(&mut front.episode.lock().reported, true);
     if first {
         tracing::info!(
@@ -522,14 +618,32 @@ async fn watch_once(kiosk: &Arc<Kiosk>) {
         if episode.last.is_some_and(|at| at.elapsed() < RECOVER_GAP) {
             return;
         }
+        // D-123: one budget with the focus handler's reclaim, a backoff after the player's choice, and a second look
+        // at a nobody's foreground (a launcher handing over to the game, a window being re-created).
+        match front.policy.lock().watch_attempt(Instant::now(), nobody) {
+            Gate::Go => {}
+            Gate::Limited { first: true } => {
+                tracing::warn!(
+                    game,
+                    owner = pid,
+                    "game watch: too many automatic switches this minute; paused"
+                );
+                return;
+            }
+            _ => return,
+        }
         episode.attempts += 1;
         episode.last = Some(Instant::now());
         episode.attempts
     };
     front.recovering.store(true, Ordering::Release);
-    let ok = tauri::async_runtime::spawn_blocking(move || recover(shell_hwnd, hwnd, pid, covers))
-        .await
-        .unwrap_or(false);
+    let worker = Arc::clone(&front);
+    let ok = tauri::async_runtime::spawn_blocking(move || {
+        let processes = worker.processes(&HashSet::from([game, pid]));
+        recover(shell_hwnd, hwnd, pid, covers, &processes)
+    })
+    .await
+    .unwrap_or(false);
     front.recovering.store(false, Ordering::Release);
     tracing::info!(
         game,
@@ -543,9 +657,17 @@ async fn watch_once(kiosk: &Arc<Kiosk>) {
     log_scene_async("after the game watch's attempt", game);
 }
 
-/// The watch's look (blocking): the verdict, and a process of the game's family outside `roots` that is in front or
-/// has the game's window. Enumerates the windows only when the foreground is the Shell's, nobody's or minimized.
-fn observe(roots: &HashSet<u32>, shell_hwnd: isize, fallback: Rect) -> (Verdict, Option<u32>) {
+/// The watch's look: the verdict, a process of the game outside `roots` that is in front or has the game's window,
+/// and whether the foreground was nobody's.
+struct Look {
+    verdict: Verdict,
+    member: Option<u32>,
+    nobody: bool,
+}
+
+/// The watch's look (blocking). Enumerates the windows only when the foreground is the Shell's, nobody's or
+/// minimized. A launcher helper's window in front counts as the game in front (D-123): it is never taken over.
+fn observe(roots: &HashSet<u32>, game: &GameProcesses, shell_hwnd: isize, fallback: Rect) -> Look {
     let own_pid = std::process::id();
     let foreground = foreground_window();
     let foreground_pid = if foreground == 0 {
@@ -553,19 +675,38 @@ fn observe(roots: &HashSet<u32>, shell_hwnd: isize, fallback: Rect) -> (Verdict,
     } else {
         window_pid(foreground).unwrap_or(0)
     };
+    let look = |verdict, member| Look {
+        verdict,
+        member,
+        nobody: foreground == 0 || foreground_pid == 0,
+    };
     if foreground != 0 && roots.contains(&foreground_pid) {
-        return (Verdict::InFront, None);
+        return look(Verdict::InFront, None);
     }
-    let family = family_of(roots);
     let new_member = |pid: u32| (!roots.contains(&pid)).then_some(pid);
-    if foreground != 0 && foreground_pid != own_pid && !is_minimized(foreground) {
-        return if family.contains(&foreground_pid) {
-            (Verdict::InFront, new_member(foreground_pid))
+    if foreground != 0
+        && foreground_pid != 0
+        && foreground_pid != own_pid
+        && !is_minimized(foreground)
+    {
+        let exe = process_path(foreground_pid).unwrap_or_default();
+        return if game.is_game(foreground_pid, &exe) {
+            look(Verdict::InFront, new_member(foreground_pid))
+        } else if game.is_game_side(foreground_pid, &exe) {
+            look(Verdict::InFront, None)
         } else {
-            (Verdict::Elsewhere, None)
+            look(Verdict::Elsewhere, None)
         };
     }
     let windows = all_windows();
+    // The family, and the processes of the game's folder that show a window.
+    let mut family = game.family.clone();
+    family.extend(
+        windows
+            .iter()
+            .filter(|w| game.is_game(w.pid, &w.exe_path))
+            .map(|w| w.pid),
+    );
     let primary = clubshell_winutil::monitor::primary().map_or(fallback, |m| m.rect);
     let verdict = judge(
         &Scene {
@@ -583,14 +724,82 @@ fn observe(roots: &HashSet<u32>, shell_hwnd: isize, fallback: Rect) -> (Verdict,
         Verdict::Behind { pid, .. } => new_member(pid),
         _ => None,
     };
-    (verdict, member)
+    look(verdict, member)
+}
+
+/// The foreground window now, described, and who owns it (D-123). Blocking.
+pub(crate) fn current_foreground(shell_hwnd: isize, game: &GameProcesses) -> (Foreground, Owner) {
+    let fg = describe_foreground(foreground_window());
+    let owner = classify(&fg, std::process::id(), shell_hwnd, game);
+    (fg, owner)
+}
+
+/// `hwnd` (the foreground) as the focus policy sees it; pid 0 when it is gone. Blocking.
+pub(crate) fn describe_foreground(hwnd: isize) -> Foreground {
+    let info = window_info(hwnd);
+    let pid = info.as_ref().map_or(0, |i| i.pid);
+    let exe_path = if pid == 0 {
+        String::new()
+    } else {
+        process_path(pid).unwrap_or_default()
+    };
+    let (class, title) = info.map(|i| (i.class, i.title)).unwrap_or_default();
+    Foreground {
+        hwnd,
+        pid,
+        exe_path,
+        class,
+        title,
+        minimized: hwnd != 0 && is_minimized(hwnd),
+    }
+}
+
+/// Logs the foreground when it changed since the last look during `game` (D-123): window class, title, process and
+/// owner, so a "pid 0" foreground is identifiable. Blocking.
+fn log_foreground_change(front: &GameFront, game: u32, shell_hwnd: isize) {
+    let hwnd = foreground_window();
+    if front.last_foreground.swap(hwnd, Ordering::AcqRel) == hwnd {
+        return;
+    }
+    let processes = front.processes(&HashSet::from([game]));
+    let (fg, owner) = current_foreground(shell_hwnd, &processes);
+    if owner.is_game_side() {
+        front.policy.lock().game_in_front();
+    }
+    tracing::info!(
+        game,
+        hwnd,
+        pid = fg.pid,
+        process = %image_name(&fg.exe_path),
+        class = %fg.class,
+        title = %log_title(&fg.title),
+        minimized = fg.minimized,
+        owner = owner.as_str(),
+        "foreground during the game"
+    );
 }
 
 /// What Alt+Tab twice did for the player (D-120). Blocking. A window that does not cover the screen is first just
 /// brought to the front. One that does — a Direct3D game in exclusive fullscreen whose device was lost — goes the way
 /// the player's two Alt+Tabs went: the Shell takes the foreground (the game sees itself deactivated and minimizes
-/// itself), then the game is restored and activated, resets its device and draws.
-pub(crate) fn recover(shell_hwnd: isize, hwnd: isize, pid: u32, covers: bool) -> bool {
+/// itself), then the game is restored and activated, resets its device and draws. Right before, the foreground is
+/// looked at again: a window of the game or of a helper that took it meanwhile is never taken over (D-123).
+pub(crate) fn recover(
+    shell_hwnd: isize,
+    hwnd: isize,
+    pid: u32,
+    covers: bool,
+    game: &GameProcesses,
+) -> bool {
+    let (fg, owner) = current_foreground(shell_hwnd, game);
+    if owner.is_game_side() && !fg.minimized {
+        tracing::info!(
+            pid = fg.pid,
+            owner = owner.as_str(),
+            "game watch: a window of the game is in front already; nothing switched"
+        );
+        return true;
+    }
     if !covers && bring_to_front(hwnd, pid) {
         return true;
     }
@@ -775,8 +984,8 @@ pub async fn current_windows() -> HashSet<isize> {
         .unwrap_or_default()
 }
 
-fn log_new_windows(windows: &[WindowDescriptor], family: &HashSet<u32>, seen: &mut HashSet<u32>) {
-    for w in windows.iter().filter(|w| !family.contains(&w.pid)) {
+fn log_new_windows(windows: &[WindowDescriptor], game: &GameProcesses, seen: &mut HashSet<u32>) {
+    for w in windows.iter().filter(|w| !game.is_game(w.pid, &w.exe_path)) {
         if seen.insert(w.pid) {
             tracing::info!(pid = w.pid, exe = %w.exe_path, title = %w.title, "other program window while waiting for the game");
         }
@@ -994,15 +1203,15 @@ mod tests {
         front.settle("test");
         assert!(front.is_settling());
         front.player_chose_shell();
-        assert!(front.chose_shell.lock().is_some());
+        assert!(front.has_player_choice());
         front.back_in_front(WAR3);
-        assert!(front.chose_shell.lock().is_none());
+        assert!(!front.has_player_choice());
         front.player_chose_shell();
         front.clear();
-        assert!(!front.is_settling() && front.chose_shell.lock().is_none());
+        assert!(!front.is_settling() && !front.has_player_choice());
         assert_eq!(front.game_pid(), None);
         // No game: the choice is not remembered.
         front.player_chose_shell();
-        assert!(front.chose_shell.lock().is_none());
+        assert!(!front.has_player_choice());
     }
 }
