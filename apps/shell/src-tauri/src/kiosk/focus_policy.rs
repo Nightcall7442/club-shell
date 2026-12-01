@@ -7,8 +7,9 @@
 //! - **The game** is the process the Agent reported, every process it started (its family, D-120), every process
 //!   running from the game's own folder (GenTool's `GenToolUpdater.exe` next to `generals.exe`), and the launchers'
 //!   known helpers by image name ([`LAUNCHER_HELPERS`]: `steamwebhelper.exe`, Battle.net, EA, Epic, Riot, Ubisoft,
-//!   GOG, Easy Anti-Cheat), which a running launcher starts long before the game and never as its child. The
-//!   foreground moving among them is "still in the game": nothing is done.
+//!   GOG, Easy Anti-Cheat; anything named iCCup, [`LAUNCHER_HELPER_FRAGMENTS`]), which a running launcher starts
+//!   long before the game and never as its child. The foreground moving among them is "still in the game": nothing
+//!   is done.
 //! - **The player came to the Shell** only on an explicit act — Alt+Tab to the Shell, the HUD's "back" (both
 //!   [`FocusPolicy::player_chose_shell`]) — or when the Shell's window got the foreground under a mouse button held on
 //!   the Shell's own window ([`Evidence::click_on_shell`]), or with Alt held (Windows' own switcher, when the kiosk's
@@ -88,10 +89,16 @@ pub fn image_name(exe_path: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// A launcher's client or helper ([`LAUNCHER_HELPERS`]).
+/// Image-name fragments (lower case) of a launcher whose programs all carry its name (D-126): the iCCup Launcher, its
+/// anti-hack and updater (`iCCup Launcher.exe`, …), wherever they are installed and whoever started them.
+pub const LAUNCHER_HELPER_FRAGMENTS: &[&str] = &["iccup"];
+
+/// A launcher's client or helper ([`LAUNCHER_HELPERS`], [`LAUNCHER_HELPER_FRAGMENTS`]).
 pub fn is_launcher_helper(exe_path: &str) -> bool {
     let name = image_name(exe_path);
-    !name.is_empty() && LAUNCHER_HELPERS.contains(&name.as_str())
+    !name.is_empty()
+        && (LAUNCHER_HELPERS.contains(&name.as_str())
+            || LAUNCHER_HELPER_FRAGMENTS.iter().any(|f| name.contains(f)))
 }
 
 /// The game's processes as far as the focus is concerned (see the module docs).
@@ -599,6 +606,12 @@ mod tests {
             assert!(is_launcher_helper(helper), "{helper}");
         }
         assert!(!is_launcher_helper(r"C:\Windows\notepad.exe"));
+        // D-126: the iCCup Launcher and its helpers, wherever they are.
+        assert!(is_launcher_helper(r"G:\Warcraft III\iCCup Launcher.exe"));
+        assert!(is_launcher_helper(
+            r"C:\ProgramData\iCCup\iccup_antihack.exe"
+        ));
+        assert!(!is_launcher_helper(r"G:\Warcraft III\war3.exe"));
         assert!(!is_launcher_helper(""));
         assert_eq!(image_name(r"G:\Steam\Steam.EXE"), "steam.exe");
     }

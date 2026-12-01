@@ -1279,6 +1279,69 @@ test('a game refused for want of administrator rights is flagged, and the owner 
   expect(games.items.find((g) => g.id === id)?.runAsInvoker).toBe(true);
 });
 
+test('an iCCup card known to fail online is flagged, and the recommended settings fix it (D-126)', async ({
+  page,
+  request,
+}) => {
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/catalog');
+  await page.getByRole('button', { name: 'Добавить игру' }).click();
+  const editor = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Новая игра' }) });
+  const title = `E2E DotA iCCup ${Date.now()}`;
+  await editor.getByLabel('Название').fill(title);
+  const advice = editor.getByTestId('iccup-advice');
+
+  // war3.exe itself: past the iCCup Launcher, to Blizzard's servers.
+  await editor.getByLabel('Путь к .exe на игровых ПК').fill('G:\\Warcraft III\\war3.exe');
+  await expect(advice).toContainText('а не к iCCup Launcher.exe');
+  await expect(advice.getByRole('button', { name: 'Применить рекомендованные настройки' })).toHaveCount(0);
+
+  // The launcher without administrator rights and without war3.exe: both said, one button fixes both.
+  await editor.getByLabel('Путь к .exe на игровых ПК').fill('G:\\Warcraft III\\iCCup Launcher.exe');
+  await expect(advice).toContainText('iCCup Launcher просит права администратора');
+  await expect(advice).toContainText('Впишите war3.exe');
+  await advice.getByRole('button', { name: 'Применить рекомендованные настройки' }).click();
+  await expect(advice).toHaveCount(0);
+  await expect(editor.getByRole('switch', { name: 'Запускать с правами администратора' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(editor.getByRole('switch', { name: 'Запускать без прав администратора' })).toHaveAttribute(
+    'aria-checked',
+    'false',
+  );
+  await expect(editor.getByLabel('Процессы игры')).toHaveValue('war3.exe');
+  if (!REAL) return; // the mock does not edit a game's card
+
+  await editor.getByRole('button', { name: 'Добавить', exact: true }).click();
+  const row = page.getByRole('row').filter({ hasText: title });
+  await expect(row).toBeVisible();
+  await expect(row).not.toContainText('онлайн не заработает');
+
+  // A card saved the failing way (an older console, the API) is flagged in the list.
+  const owner = auth(await tokenFor(request, OWNER_PIN));
+  const bad = `E2E DotA bad ${Date.now()}`;
+  const added = await request.post(`${API}/admin/games`, {
+    headers: owner,
+    data: {
+      title: bad,
+      launcher: 'exe',
+      exePath: 'G:\\Warcraft III\\iCCup Launcher.exe',
+      runAsInvoker: true,
+      category: [],
+    },
+  });
+  expect(added.ok(), await added.text()).toBeTruthy();
+  expect(((await added.json()) as { game: { advice: string[] } }).game.advice).toEqual([
+    'iccupNotElevated',
+    'iccupNoGameProcess',
+  ]);
+  await page.reload();
+  await expect(page.getByRole('row').filter({ hasText: bad })).toContainText(
+    'iCCup настроен так, что онлайн не заработает',
+  );
+});
+
 test('the owner uploads a trailer to the club server and sees its status and resolution (D-97)', async ({ page }) => {
   await signIn(page, OWNER_PIN);
   await page.goto('/#/catalog');

@@ -122,6 +122,60 @@ const EMPTY_FORM: GameForm = {
 
 const MAX_PROCESS_NAMES = 10;
 
+/** D-126: codes of `AdminGame.advice` (server GameAdvice.cs), worked out from the form as the owner edits it. */
+export type IccupAdvice = 'iccupBypassed' | 'iccupNotElevated' | 'iccupNoGameProcess';
+
+/** Bare image name of a path: `G:\\Warcraft III\\war3.exe` → `war3`. */
+function bareImage(path: string): string {
+  const file =
+    path
+      .trim()
+      .replace(/^"+|"+$/g, '')
+      .split(/[\\/]/)
+      .pop() ?? '';
+  return file.replace(/\.exe$/i, '').trim();
+}
+
+const WARCRAFT3_IMAGES = ['war3', 'frozen throne', 'warcraft iii', 'w3l'];
+
+/**
+ * D-126: what is known to make Warcraft III 1.26a / DotA fail online («Не удалось установить соединение с Battle.net»):
+ * the card starts war3.exe itself, not the iCCup Launcher; the launcher without administrator rights; war3.exe not
+ * among the game's processes. Mirrors the server's GameAdvice.For.
+ */
+export function iccupAdvice(
+  f: Pick<GameForm, 'title' | 'launcher' | 'exePath' | 'runAsAdmin' | 'gameProcessNames'>,
+): IccupAdvice[] {
+  const exe = bareImage(f.exePath);
+  if (f.launcher !== 'exe' || !exe) return [];
+  if (exe.toLowerCase().includes('iccup')) {
+    const advice: IccupAdvice[] = [];
+    if (!f.runAsAdmin) advice.push('iccupNotElevated');
+    if (!processNamesOf(f.gameProcessNames).some((n) => bareImage(n).toLowerCase() === 'war3'))
+      advice.push('iccupNoGameProcess');
+    return advice;
+  }
+  const title = f.title.toLowerCase();
+  return WARCRAFT3_IMAGES.includes(exe.toLowerCase()) && (title.includes('iccup') || title.includes('dota'))
+    ? ['iccupBypassed']
+    : [];
+}
+
+function iccupAdviceText(code: IccupAdvice): string {
+  switch (code) {
+    case 'iccupBypassed':
+      return t(
+        'Путь ведёт к самому Warcraft III, а не к iCCup Launcher.exe: игра пойдёт на старые серверы Battle.net и покажет «Не удалось установить соединение с Battle.net». Укажите путь к iCCup Launcher.exe в папке игры.',
+      );
+    case 'iccupNotElevated':
+      return t(
+        'iCCup Launcher просит права администратора: без «Запускать с правами администратора» он не запускается или не настраивает war3.exe, и в игре «Не удалось установить соединение с Battle.net».',
+      );
+    case 'iccupNoGameProcess':
+      return t('Впишите war3.exe в «Процессы игры»: лаунчер передаёт игру ему и может закрыться.');
+  }
+}
+
 /** The process names as typed: separated by commas or lines, `.exe` added where left out. */
 function processNamesOf(text: string): string[] {
   const names: string[] = [];
@@ -710,6 +764,32 @@ function GameEditor({
                   }}
                 />
               )}
+              {iccupAdvice(form).length > 0 && (
+                <div className="flex flex-col gap-2" data-testid="iccup-advice">
+                  {iccupAdvice(form).map((code) => (
+                    <Note key={code} note={{ text: iccupAdviceText(code), tone: 'warn' }} />
+                  ))}
+                  {!iccupAdvice(form).includes('iccupBypassed') && (
+                    <div>
+                      <Button
+                        onClick={() =>
+                          set({
+                            runAsAdmin: true,
+                            runAsInvoker: false,
+                            gameProcessNames: processNamesOf(form.gameProcessNames).some(
+                              (n) => bareImage(n).toLowerCase() === 'war3',
+                            )
+                              ? form.gameProcessNames
+                              : [...processNamesOf(form.gameProcessNames), 'war3.exe'].join(', '),
+                          })
+                        }
+                      >
+                        {t('Применить рекомендованные настройки')}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
               {game?.elevationFailure && !form.runAsInvoker && !form.runAsAdmin && (
                 <Note
                   note={{
@@ -1225,7 +1305,12 @@ export default function CatalogPage(): JSX.Element {
                       {t('Нужны права администратора — откройте и включите запуск без них')}
                     </span>
                   )}
-                  {g.earlyExit && !g.elevationFailure && (
+                  {(g.advice?.length ?? 0) > 0 && !g.elevationFailure && (
+                    <span className="mt-0.5 block text-[11.5px] font-normal text-warning">
+                      {t('iCCup настроен так, что онлайн не заработает — откройте, что исправить')}
+                    </span>
+                  )}
+                  {g.earlyExit && !g.elevationFailure && !(g.advice?.length ?? 0) && (
                     <span className="mt-0.5 block text-[11.5px] font-normal text-warning">
                       {t('Закрылась сразу после запуска — откройте, что делать')}
                     </span>

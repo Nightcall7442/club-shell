@@ -310,13 +310,14 @@ public sealed class GameSessionTracker : IAsyncDisposable, IDisposable
             tracked.Journal.Exited(pid, exitCode, _clock.UtcNow);
             _ = tracked.Journal.Started(successor, null, successorName, _clock.UtcNow);
             _logger.LogInformation(
-                "{Title}: pid {Pid} exited with code {ExitCode} after {RanSec}s and handed over to pid {Successor} ({Name}); following it",
+                "{Title}: pid {Pid} exited with code {ExitCode} after {RanSec}s and handed over to pid {Successor} ({Name}, runs as {Identity}); following it",
                 tracked.Record.Game.Title,
                 pid,
                 ExitCodes.Format(exitCode),
                 (int)Math.Max(0, (_clock.UtcNow - tracked.Record.Running.StartedAt).TotalSeconds),
                 successor,
-                successorName);
+                successorName,
+                ProcessIdentity.Describe(successor));
             await PublishAsync(new GameStateChanged(tracked.Record.Game.Id, tracked.Record.Game.Title, GameState.Running, _clock.UtcNow, successor), ct).ConfigureAwait(false);
             pid = successor;
         }
@@ -597,7 +598,7 @@ public sealed class GameSessionTracker : IAsyncDisposable, IDisposable
                         string? name = entry?.ExeName ?? ImageName(pid);
                         if (tracked.Journal.Started(pid, entry?.ParentPid, name, _clock.UtcNow))
                         {
-                            _logger.LogInformation("{Title}: {Name} pid {Pid} (parent {Parent}) started in the game's job", tracked.Record.Game.Title, name, pid, entry?.ParentPid);
+                            _logger.LogInformation("{Title}: {Name} pid {Pid} (parent {Parent}, runs as {Identity}) started in the game's job", tracked.Record.Game.Title, name, pid, entry?.ParentPid, ProcessIdentity.Describe(pid));
                             _ = Task.Run(() => WatchJobProcessAsync(tracked, pid, name, ct), CancellationToken.None);
                         }
                     }

@@ -167,6 +167,10 @@ public static class AgentServiceCollectionExtensions
         services.TryAddSingleton<IPlayerSettingsFlush>(sp => sp.GetRequiredService<PlayerSettingsSync>());
         services.TryAddSingleton<GameRegistryDefaults>();
         services.TryAddSingleton<GameSessionTracker>();
+        // D-126: Warcraft III / iCCup diagnostics and gateways, inbound firewall rules of exe games, the elevated-game guard.
+        services.TryAddSingleton<Warcraft3Support>();
+        services.TryAddSingleton<GameFirewall>();
+        services.TryAddSingleton<ElevatedGameGuard>();
         services.TryAddSingleton<IGameCloseRequester, TaskkillCloseRequester>();
         services.TryAddSingleton<GameLaunchService>();
         // The wait for the games disks before a player is let in (SHELL_CHANGES 86).

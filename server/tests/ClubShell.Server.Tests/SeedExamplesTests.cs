@@ -38,10 +38,12 @@ public sealed class SeedExamplesTests(ExampleCatalogFixture server) : IClassFixt
         Assert.Equal(17, body.GetProperty("total").GetInt32());
         var games = body.GetProperty("items").EnumerateArray().ToList();
 
-        // ICCup: a launcher that hands over to war3.exe. Administrator rights are the owner's choice per club (the seed
-        // leaves them off: an elevated game runs with far more power than the player).
+        // ICCup: a launcher that asks for administrator rights and hands over to war3.exe (D-126): started with them —
+        // without, it fails (error 740) or, as «без прав», cannot set war3 up and 1.26a reaches for Blizzard's servers.
         var iccup = games.Single(g => g.GetProperty("title").GetString() == "DotA (iCCup)");
-        Assert.False(iccup.GetProperty("runAsAdmin").GetBoolean());
+        Assert.True(iccup.GetProperty("runAsAdmin").GetBoolean());
+        Assert.False(iccup.TryGetProperty("runAsInvoker", out var invoker) && invoker.ValueKind == JsonValueKind.True);
+        Assert.EndsWith(@"\iCCup Launcher.exe", iccup.GetProperty("exePath").GetString());
         Assert.Equal(["war3.exe"], iccup.GetProperty("gameProcessNames").EnumerateArray().Select(x => x.GetString()));
         Assert.Contains(games, g => g.GetProperty("title").GetString() == "Counter-Strike 2" && g.GetProperty("coverUrl").GetString()!.StartsWith("https://", StringComparison.Ordinal));
         Assert.Contains(games, g => g.GetProperty("title").GetString() == "Minecraft" && g.GetProperty("launcher").GetString() == "exe");
@@ -59,6 +61,10 @@ public sealed class SeedExamplesTests(ExampleCatalogFixture server) : IClassFixt
         var console = await Staff.ExpectAsync(server, 200, HttpMethod.Get, "/games", owner);
         Assert.Equal(cs2, console.GetProperty("items").EnumerateArray()
             .Single(g => g.GetProperty("title").GetString() == "Counter-Strike 2").GetProperty("videoUrl").GetString());
+
+        // D-126: the seeded iCCup card is the recommended one — the console has no advice for it.
+        Assert.Empty(console.GetProperty("items").EnumerateArray()
+            .Single(g => g.GetProperty("title").GetString() == "DotA (iCCup)").GetProperty("advice").EnumerateArray());
     }
 
     [Fact]

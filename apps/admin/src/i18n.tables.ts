@@ -1588,6 +1588,16 @@ export const UZ: Record<string, string> = {
   'Процессы игры — только имена файлов, например war3.exe': 'Oʻyin jarayonlari — faqat fayl nomlari, masalan war3.exe',
   'Нужны права администратора — откройте и включите запуск без них':
     'Administrator huquqi kerak — oching va ularsiz ishga tushirishni yoqing',
+  // Warcraft III / iCCup setups known to fail online (D-126)
+  'Путь ведёт к самому Warcraft III, а не к iCCup Launcher.exe: игра пойдёт на старые серверы Battle.net и покажет «Не удалось установить соединение с Battle.net». Укажите путь к iCCup Launcher.exe в папке игры.':
+    'Yoʻl iCCup Launcher.exe ga emas, Warcraft III ning oʻziga olib boradi: oʻyin eski Battle.net serverlariga ulanadi va «Battle.net bilan ulanib boʻlmadi» xatosini chiqaradi. Oʻyin papkasidagi iCCup Launcher.exe yoʻlini kiriting.',
+  'iCCup Launcher просит права администратора: без «Запускать с правами администратора» он не запускается или не настраивает war3.exe, и в игре «Не удалось установить соединение с Battle.net».':
+    'iCCup Launcher administrator huquqini soʻraydi: «Administrator huquqi bilan ishga tushirish»siz u ishga tushmaydi yoki war3.exe ni sozlamaydi va oʻyinda «Battle.net bilan ulanib boʻlmadi» xatosi chiqadi.',
+  'Впишите war3.exe в «Процессы игры»: лаунчер передаёт игру ему и может закрыться.':
+    '«Oʻyin jarayonlari»ga war3.exe ni yozing: launcher oʻyinni unga topshiradi va yopilishi mumkin.',
+  'Применить рекомендованные настройки': 'Tavsiya etilgan sozlamalarni qoʻllash',
+  'iCCup настроен так, что онлайн не заработает — откройте, что исправить':
+    'iCCup onlayn ishlamaydigan qilib sozlangan — oching, nimani tuzatish kerakligini koʻring',
   // A game that quits right after its start (D-117)
   'На {pc} игра закрылась через {sec} с после запуска ({time}).':
     '{pc} da oʻyin ishga tushgandan {sec} soniyadan keyin yopildi ({time}).',
@@ -3517,6 +3527,16 @@ export const EN: Record<string, string> = {
   'Процессы игры — только имена файлов, например war3.exe': 'Game processes are file names only, for example war3.exe',
   'Нужны права администратора — откройте и включите запуск без них':
     'Needs administrator rights: open it and turn on running without them',
+  // Warcraft III / iCCup setups known to fail online (D-126)
+  'Путь ведёт к самому Warcraft III, а не к iCCup Launcher.exe: игра пойдёт на старые серверы Battle.net и покажет «Не удалось установить соединение с Battle.net». Укажите путь к iCCup Launcher.exe в папке игры.':
+    'The path leads to Warcraft III itself, not to iCCup Launcher.exe: the game will reach for the old Battle.net servers and show «Unable to connect to Battle.net». Enter the path to iCCup Launcher.exe in the game folder.',
+  'iCCup Launcher просит права администратора: без «Запускать с правами администратора» он не запускается или не настраивает war3.exe, и в игре «Не удалось установить соединение с Battle.net».':
+    'The iCCup Launcher asks for administrator rights: without «Run as administrator» it does not start or does not set war3.exe up, and the game shows «Unable to connect to Battle.net».',
+  'Впишите war3.exe в «Процессы игры»: лаунчер передаёт игру ему и может закрыться.':
+    'Add war3.exe to «Game processes»: the launcher hands the game over to it and may close.',
+  'Применить рекомендованные настройки': 'Apply the recommended settings',
+  'iCCup настроен так, что онлайн не заработает — откройте, что исправить':
+    'iCCup is set up so that online play will not work — open to see what to fix',
   // A game that quits right after its start (D-117)
   'На {pc} игра закрылась через {sec} с после запуска ({time}).':
     'On {pc} the game closed {sec} s after it started ({time}).',
