@@ -125,17 +125,19 @@ export function ink(hex: string, bg: string, surface: string): string {
   return readableOn(hex, [bg, surface, mix(hex, surface, INK_TINT), mix(hex, bg, INK_TINT)], INK_CONTRAST);
 }
 
+/** The bright picture pixel a dark theme's grey text must still read over (a neon frame of the video, a lit sky). */
+export const DARK_VEIL_PIXEL = '#A0A0A0';
+
 /**
  * The least opacity of the background colour laid over a picture (`--veil-floor`, under every wallpaper veil) for the
- * theme's grey text to read at 4.5:1 over the darkest picture. `0` in a dark theme, whose light text already has the
- * dark veils of each screen; a light theme's dark text over dark club art needs about 80 %.
+ * theme's grey text to read at 4.5:1 over the picture: a light theme's dark text over the darkest club art (about
+ * 80 %), a dark theme's light grey over a bright frame ({@link DARK_VEIL_PIXEL}, about 60–70 %: the Neon video and
+ * bright club wallpapers put 2.5:1 under the shop's labels without it).
  */
 export function veilFloor(bg: string, muted: string): number {
-  if (!isLight(bg)) {
-    return 0;
-  }
+  const worst = isLight(bg) ? '#000000' : DARK_VEIL_PIXEL;
   for (let i = 0; i <= 100; i += 1) {
-    if (contrastRatio(muted, mix(bg, '#000000', i / 100)) >= 4.5) {
+    if (contrastRatio(muted, mix(bg, worst, i / 100)) >= 4.5) {
       return i / 100;
     }
   }
