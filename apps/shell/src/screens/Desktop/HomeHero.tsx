@@ -114,7 +114,9 @@ function PosterTile({
         <GameArtwork src={game.coverUrl} title={game.title} kind="cover" priority className="rounded-lg" />
         {running && <span aria-hidden="true" className="absolute right-2 top-2 h-2 w-2 rounded-full bg-success" />}
       </span>
-      <span className={clsx('hud-label truncate', selected && 'text-accent')}>{game.title}</span>
+      {/* The shelf sits over the hero art: the theme's muted grey can dip under 4.5:1 there (Neon), so the title uses
+          the text colour; the selected one keeps the accent. */}
+      <span className={clsx('hud-label truncate', selected ? 'text-accent' : 'text-text')}>{game.title}</span>
     </button>
   );
 }
