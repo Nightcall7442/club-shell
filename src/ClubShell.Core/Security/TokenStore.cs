@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using ClubShell.Contracts.Serialization;
 using ClubShell.Core.Abstractions;
+using ClubShell.Core.IO;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -288,8 +289,10 @@ public sealed class TokenStore : ITokenStore, IDisposable
         try
         {
             var ciphertext = await File.ReadAllBytesAsync(_filePath, cancellationToken).ConfigureAwait(false);
-            if (ciphertext.Length == 0)
+            if (ciphertext.AsSpan().IndexOfAnyExcept((byte)0) < 0)
             {
+                // D-124: empty or zeroed by a power cut.
+                _ = StateFile.Quarantine(_filePath, "empty or zero bytes", _logger);
                 return empty;
             }
 
@@ -306,12 +309,6 @@ public sealed class TokenStore : ITokenStore, IDisposable
 
     private async Task WriteFileAsync(TokenFile file, CancellationToken cancellationToken)
     {
-        var directory = Path.GetDirectoryName(_filePath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
         var plaintext = JsonSerializer.SerializeToUtf8Bytes(file, JsonOptions);
         byte[] ciphertext;
         try
@@ -323,9 +320,7 @@ public sealed class TokenStore : ITokenStore, IDisposable
             CryptographicOperations.ZeroMemory(plaintext);
         }
 
-        var temp = _filePath + ".tmp";
-        await File.WriteAllBytesAsync(temp, ciphertext, cancellationToken).ConfigureAwait(false);
-        File.Move(temp, _filePath, overwrite: true);
+        await AtomicFile.WriteAllBytesAsync(_filePath, ciphertext, cancellationToken).ConfigureAwait(false);
     }
 
     private static JsonSerializerOptions CreateOptions()

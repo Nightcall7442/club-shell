@@ -2,6 +2,7 @@ using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using ClubShell.Core.IO;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -391,12 +392,7 @@ public sealed class Hwid
     {
         try
         {
-            if (!File.Exists(path))
-            {
-                return null;
-            }
-
-            var identity = JsonSerializer.Deserialize<HwidIdentity>(await File.ReadAllTextAsync(path).ConfigureAwait(false), IdentityJson);
+            var identity = await StateFile.ReadAsync(path, static bytes => JsonSerializer.Deserialize<HwidIdentity>(bytes, IdentityJson), _logger).ConfigureAwait(false);
             return identity is { Hwid: { Length: 64 } kept, Markers: not null } && kept.All(char.IsAsciiHexDigitLower) ? identity : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -410,15 +406,7 @@ public sealed class Hwid
     {
         try
         {
-            var directory = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            var temp = path + ".tmp";
-            await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(identity, IdentityJson)).ConfigureAwait(false);
-            File.Move(temp, path, overwrite: true);
+            await AtomicFile.WriteAllTextAsync(path, JsonSerializer.Serialize(identity, IdentityJson)).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -432,23 +420,13 @@ public sealed class Hwid
 
     private async Task<string> LoadOrCreateFallbackAsync()
     {
-        if (File.Exists(_fallbackFilePath))
+        if (StateFile.ReadText(_fallbackFilePath, _logger) is { } existing && Guid.TryParse(existing, out var parsed))
         {
-            var existing = (await File.ReadAllTextAsync(_fallbackFilePath).ConfigureAwait(false)).Trim();
-            if (Guid.TryParse(existing, out var parsed))
-            {
-                return parsed.ToString("N");
-            }
-        }
-
-        var directory = Path.GetDirectoryName(_fallbackFilePath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
+            return parsed.ToString("N");
         }
 
         var created = new Guid(RandomNumberGenerator.GetBytes(16));
-        await File.WriteAllTextAsync(_fallbackFilePath, created.ToString("D")).ConfigureAwait(false);
+        await AtomicFile.WriteAllTextAsync(_fallbackFilePath, created.ToString("D")).ConfigureAwait(false);
         return created.ToString("N");
     }
 }

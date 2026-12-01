@@ -7,6 +7,7 @@ using ClubShell.Contracts.Ipc;
 using ClubShell.Contracts.Serialization;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using Microsoft.Extensions.Options;
 
 namespace ClubShell.Agent.Games;
@@ -394,19 +395,15 @@ public sealed class GameLibrary : IDisposable, Readiness.IReadinessLibrary
 
         try
         {
-            GamesListResponse? cached;
-            await using (FileStream stream = File.OpenRead(path))
-            {
-                cached = await JsonDefaults.DeserializeAsync<GamesListResponse>(stream, cancellationToken).ConfigureAwait(false);
-            }
-
+            // D-124: a damaged cache (zeroed by a power cut) is moved aside and the catalogue comes from the server.
+            GamesListResponse? cached = await StateFile.ReadAsync(path, static bytes => JsonDefaults.Deserialize<GamesListResponse>(bytes), _logger, cancellationToken).ConfigureAwait(false);
             if (cached is null)
             {
                 return;
             }
 
             string etagPath = Path.Combine(Path.GetDirectoryName(path)!, EtagFileName);
-            string? etag = File.Exists(etagPath) ? (await File.ReadAllTextAsync(etagPath, cancellationToken).ConfigureAwait(false)).Trim() : null;
+            string? etag = StateFile.ReadText(etagPath, _logger);
             Swap(CatalogSnapshot.Create(cached.Items.ToImmutableArray(), cached.CatalogVersion, string.IsNullOrEmpty(etag) ? null : etag));
             _logger.LogInformation("Loaded {Count} games from cache (version {Version})", cached.Items.Count, cached.CatalogVersion);
         }
@@ -423,14 +420,15 @@ public sealed class GameLibrary : IDisposable, Readiness.IReadinessLibrary
         try
         {
             Directory.CreateDirectory(dir);
-            string tmp = path + ".tmp";
+            string tmp = AtomicFile.TempPathFor(path);
             var document = new GamesListResponse(snapshot.Games, snapshot.Games.Length, 1, Math.Max(1, snapshot.Games.Length), snapshot.Version);
             await using (FileStream stream = new(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.WriteThrough))
             {
                 await JsonDefaults.SerializeAsync(stream, document, cancellationToken).ConfigureAwait(false);
+                stream.Flush(flushToDisk: true);
             }
 
-            File.Move(tmp, path, overwrite: true);
+            AtomicFile.Commit(tmp, path);
             string etagPath = Path.Combine(dir, EtagFileName);
             if (snapshot.ETag is null)
             {
@@ -438,7 +436,7 @@ public sealed class GameLibrary : IDisposable, Readiness.IReadinessLibrary
             }
             else
             {
-                await File.WriteAllTextAsync(etagPath, snapshot.ETag, cancellationToken).ConfigureAwait(false);
+                await AtomicFile.WriteAllTextAsync(etagPath, snapshot.ETag, cancellationToken: cancellationToken).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

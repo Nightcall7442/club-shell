@@ -5,6 +5,7 @@ using ClubShell.Agent.Server;
 using ClubShell.Contracts.Commands;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -285,7 +286,7 @@ public sealed class CrashRecovery
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var history = await LoadHistoryAsync(path, cancellationToken).ConfigureAwait(false);
+            var history = await LoadHistoryAsync(path, _logger, cancellationToken).ConfigureAwait(false);
             history.Add(new HistoryEntry(report.At, report.ExitCode, (int)report.Uptime.TotalSeconds, report.Graceful, safeMode, report.DumpPath));
             if (history.Count > MaxHistoryEntries)
             {
@@ -293,7 +294,7 @@ public sealed class CrashRecovery
             }
 
             var json = JsonSerializer.Serialize(history, HistoryJson);
-            await File.WriteAllTextAsync(path, json, cancellationToken).ConfigureAwait(false);
+            await AtomicFile.WriteAllTextAsync(path, json, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -301,23 +302,10 @@ public sealed class CrashRecovery
         }
     }
 
-    private static async Task<List<HistoryEntry>> LoadHistoryAsync(string path, CancellationToken cancellationToken)
-    {
-        if (!File.Exists(path))
-        {
-            return new List<HistoryEntry>();
-        }
-
-        try
-        {
-            var text = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
-            return JsonSerializer.Deserialize<List<HistoryEntry>>(text, HistoryJson) ?? new List<HistoryEntry>();
-        }
-        catch (JsonException)
-        {
-            return new List<HistoryEntry>();
-        }
-    }
+    /// <summary>The crash history; D-124: one zeroed by a power cut (seen on club PCs) is moved aside and starts empty.</summary>
+    private static async Task<List<HistoryEntry>> LoadHistoryAsync(string path, ILogger logger, CancellationToken cancellationToken) =>
+        await StateFile.ReadAsync(path, static bytes => JsonSerializer.Deserialize<List<HistoryEntry>>(bytes, HistoryJson), logger, cancellationToken).ConfigureAwait(false)
+        ?? new List<HistoryEntry>();
 
     private static readonly JsonSerializerOptions HistoryJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 

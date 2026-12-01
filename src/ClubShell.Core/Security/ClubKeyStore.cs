@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using ClubShell.Core.IO;
 using Microsoft.Extensions.Logging;
 
 namespace ClubShell.Core.Security;
@@ -44,7 +45,15 @@ public sealed class ClubKeyStore
                 return null;
             }
 
-            byte[] plaintext = _protector.Unprotect(File.ReadAllBytes(_filePath));
+            byte[] ciphertext = File.ReadAllBytes(_filePath);
+            if (ciphertext.AsSpan().IndexOfAnyExcept((byte)0) < 0)
+            {
+                // D-124: empty or zeroed by a power cut; the key comes again from agent.json / CLUBAPIKEY.
+                _ = StateFile.Quarantine(_filePath, "empty or zero bytes", _logger);
+                return null;
+            }
+
+            byte[] plaintext = _protector.Unprotect(ciphertext);
             try
             {
                 string key = Encoding.UTF8.GetString(plaintext);
@@ -70,15 +79,7 @@ public sealed class ClubKeyStore
         byte[] plaintext = Encoding.UTF8.GetBytes(key);
         try
         {
-            string? directory = Path.GetDirectoryName(_filePath);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            string temp = _filePath + ".tmp";
-            File.WriteAllBytes(temp, _protector.Protect(plaintext));
-            File.Move(temp, _filePath, overwrite: true);
+            AtomicFile.WriteAllBytes(_filePath, _protector.Protect(plaintext));
             return true;
         }
         catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException)

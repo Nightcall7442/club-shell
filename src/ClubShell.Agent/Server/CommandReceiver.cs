@@ -19,6 +19,7 @@ using ClubShell.Contracts.Serialization;
 using ClubShell.Contracts.Sessions;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -764,9 +765,7 @@ public sealed class PowerAckStore
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-                var temp = _path + ".tmp";
-                File.WriteAllText(temp, root.ToJsonString());
-                File.Move(temp, _path, overwrite: true);
+                AtomicFile.WriteAllText(_path, root.ToJsonString());
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -785,7 +784,7 @@ public sealed class PowerAckStore
         _acks = new();
         try
         {
-            if (File.Exists(_path) && JsonNode.Parse(File.ReadAllText(_path)) is JsonObject root)
+            if (StateFile.Read(_path, static bytes => JsonNode.Parse(bytes), _logger) is JsonObject root)
             {
                 foreach (var (key, node) in root)
                 {

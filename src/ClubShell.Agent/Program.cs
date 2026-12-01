@@ -79,6 +79,7 @@ try
 
     builder.ConfigureAppConfiguration((_, configuration) =>
     {
+        AppSettingsFallback.Apply(configuration);
         var overrides = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         if (configPath is { Length: > 0 })
         {

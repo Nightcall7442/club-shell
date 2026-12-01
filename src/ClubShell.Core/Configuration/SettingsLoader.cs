@@ -7,6 +7,7 @@ using ClubShell.Contracts.Pcs;
 using ClubShell.Contracts.Serialization;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Http;
+using ClubShell.Core.IO;
 using ClubShell.Core.Realtime;
 using ClubShell.Core.Security;
 using ClubShell.Core.Updates;
@@ -284,6 +285,12 @@ public sealed class SettingsLoader : IOptionsMonitor<AgentSettings>, IOptions<Ag
     /// <summary>File in the cache directory holding the last applied server config.</summary>
     public const string ServerConfigCacheFileName = "server-config.json";
 
+    /// <summary>Suffix of the last <c>agent.json</c> that loaded (D-124).</summary>
+    public const string LastGoodSuffix = ".lastgood";
+
+    /// <summary>Manifest resource name of the built-in <c>config/agent.default.json</c> (ClubShell.Core.csproj).</summary>
+    public const string EmbeddedDefaultsResource = "ClubShell.Core.agent.default.json";
+
     private readonly SettingsLoaderOptions _loaderOptions;
     private readonly ILogger<SettingsLoader> _logger;
     private readonly SemaphoreSlim _loadLock = new(1, 1);
@@ -355,20 +362,18 @@ public sealed class SettingsLoader : IOptionsMonitor<AgentSettings>, IOptions<Ag
         {
             var layer = SettingsJson.ToNode(new AgentSettings());
 
-            if (await ReadDocumentAsync(_loaderOptions.DefaultsPath, cancellationToken).ConfigureAwait(false) is { } defaults)
+            if (ReadShippedDefaults() is { } defaults)
             {
                 SettingsJson.Merge(layer, defaults);
             }
-            else
-            {
-                _logger.LogDebug("Shipped defaults not found at {Path}; using code defaults", _loaderOptions.DefaultsPath);
-            }
 
+            await RecoverDamagedConfigAsync(firstLoad: Volatile.Read(ref _current) is null, cancellationToken).ConfigureAwait(false);
             await EnsureConfigFileAsync(layer, cancellationToken).ConfigureAwait(false);
 
             if (await ReadDocumentAsync(_loaderOptions.ConfigPath, cancellationToken).ConfigureAwait(false) is { } file)
             {
                 SettingsJson.Merge(layer, file);
+                KeepLastGood(file);
             }
 
             SettingsJson.Merge(layer, SettingsJson.FromEnvironment(EnumerateEnvironment(), _loaderOptions.EnvironmentPrefix));
@@ -534,9 +539,9 @@ public sealed class SettingsLoader : IOptionsMonitor<AgentSettings>, IOptions<Ag
         AgentServerConfig? cached;
         try
         {
-            cached = File.Exists(path) ? JsonDefaults.Deserialize<AgentServerConfig>(File.ReadAllBytes(path)) : null;
+            cached = StateFile.Read(path, static bytes => JsonDefaults.Deserialize<AgentServerConfig>(bytes), _logger);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Cached server config {Path} is unreadable; waiting for the server", path);
             return local;
@@ -569,9 +574,7 @@ public sealed class SettingsLoader : IOptionsMonitor<AgentSettings>, IOptions<Ag
         var path = Path.Combine(settings.CacheDir, ServerConfigCacheFileName);
         try
         {
-            Directory.CreateDirectory(settings.CacheDir);
-            File.WriteAllBytes(path + ".tmp", JsonDefaults.SerializeToUtf8Bytes(config));
-            File.Move(path + ".tmp", path, overwrite: true);
+            AtomicFile.WriteAllBytes(path, JsonDefaults.SerializeToUtf8Bytes(config));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -651,7 +654,7 @@ public sealed class SettingsLoader : IOptionsMonitor<AgentSettings>, IOptions<Ag
 
             if (File.Exists(_loaderOptions.DefaultsPath))
             {
-                File.Copy(_loaderOptions.DefaultsPath, _loaderOptions.ConfigPath, overwrite: false);
+                AtomicFile.Copy(_loaderOptions.DefaultsPath, _loaderOptions.ConfigPath);
             }
             else
             {
@@ -673,32 +676,163 @@ public sealed class SettingsLoader : IOptionsMonitor<AgentSettings>, IOptions<Ag
             return null;
         }
 
+        byte[] bytes;
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.Asynchronous);
         await using (stream.ConfigureAwait(false))
         {
-            var node = await JsonNode.ParseAsync(stream, null, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Disallow }, cancellationToken).ConfigureAwait(false);
-            return node switch
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+            bytes = buffer.ToArray();
+        }
+
+        return ParseDocument(path, bytes);
+    }
+
+    /// <summary>Parses a settings document; throws <see cref="JsonException"/> for anything but a JSON object.</summary>
+    private static JsonObject ParseDocument(string path, ReadOnlySpan<byte> bytes)
+    {
+        if (StateFile.LooksDamaged(bytes))
+        {
+            throw new JsonException($"{path}: {(bytes.Length == 0 ? "empty" : "not text (zero bytes)")}");
+        }
+
+        var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Disallow });
+        var node = JsonNode.Parse(ref reader);
+        return node switch
+        {
+            null => new JsonObject(),
+            JsonObject obj => obj,
+            _ => throw new JsonException($"{path}: root must be a JSON object"),
+        };
+    }
+
+    /// <summary>
+    /// The shipped <c>agent.default.json</c> (Program Files, installed by the MSI); when it is missing or damaged, the
+    /// copy built into this assembly (D-124: a power cut after an install can leave the MSI's files zeroed).
+    /// </summary>
+    private JsonObject? ReadShippedDefaults()
+    {
+        var path = _loaderOptions.DefaultsPath;
+        try
+        {
+            if (!string.IsNullOrEmpty(path) && File.Exists(path))
             {
-                null => new JsonObject(),
-                JsonObject obj => obj,
-                _ => throw new JsonException($"{path}: root must be a JSON object"),
-            };
+                return ParseDocument(path, File.ReadAllBytes(path));
+            }
+
+            _logger.LogDebug("Shipped defaults not found at {Path}; using the built-in copy", path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            _logger.LogWarning("Shipped defaults {Path} are unreadable ({Error}); using the built-in copy", path, ex.Message);
+        }
+
+        return EmbeddedDefaults();
+    }
+
+    /// <summary><c>config/agent.default.json</c> embedded at build time; <see langword="null"/> when not embedded.</summary>
+    public static JsonObject? EmbeddedDefaults()
+    {
+        using var stream = typeof(SettingsLoader).Assembly.GetManifestResourceStream(EmbeddedDefaultsResource);
+        if (stream is null)
+        {
+            return null;
+        }
+
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        return ParseDocument(EmbeddedDefaultsResource, buffer.ToArray());
+    }
+
+    /// <summary>
+    /// D-124: an <c>agent.json</c> that a power cut zeroed (or, at the first load, one that does not parse at all) is moved
+    /// to <c>agent.json.corrupt-&lt;time&gt;</c> and replaced by the last copy that loaded (<c>agent.json.lastgood</c>), or,
+    /// without one, recreated from the defaults by <see cref="EnsureConfigFileAsync"/>. A plain syntax error on a later
+    /// reload (an administrator still editing the file) keeps the previous settings as before.
+    /// </summary>
+    private async Task RecoverDamagedConfigAsync(bool firstLoad, CancellationToken cancellationToken)
+    {
+        // Only the service repairs (CreateConfigIfMissing); a read-only check (--check-config) reports the file as it is.
+        var path = _loaderOptions.ConfigPath;
+        if (!_loaderOptions.CreateConfigIfMissing || string.IsNullOrEmpty(path) || !File.Exists(path))
+        {
+            return;
+        }
+
+        byte[] bytes;
+        try
+        {
+            bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+
+        string reason;
+        try
+        {
+            _ = ParseDocument(path, bytes);
+            return;
+        }
+        catch (JsonException ex)
+        {
+            if (!firstLoad && !StateFile.LooksDamaged(bytes))
+            {
+                return;
+            }
+
+            reason = ex.Message;
+        }
+
+        _ = StateFile.Quarantine(path, reason, _logger);
+        var lastGood = LastGoodPath;
+        try
+        {
+            if (File.Exists(lastGood))
+            {
+                _ = ParseDocument(lastGood, await File.ReadAllBytesAsync(lastGood, cancellationToken).ConfigureAwait(false));
+                AtomicFile.Copy(lastGood, path);
+                _logger.LogWarning("Restored {Path} from {LastGood}", path, lastGood);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            _logger.LogWarning("The last good copy {LastGood} is unusable too ({Error}); {Path} is recreated from the defaults", lastGood, ex.Message, path);
+        }
+    }
+
+    /// <summary><c>agent.json.lastgood</c>: the last <c>agent.json</c> that loaded, the source of <see cref="RecoverDamagedConfigAsync"/>.</summary>
+    private string LastGoodPath => _loaderOptions.ConfigPath + LastGoodSuffix;
+
+    private void KeepLastGood(JsonObject document)
+    {
+        if (!_loaderOptions.CreateConfigIfMissing)
+        {
+            return;
+        }
+
+        try
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(document, SettingsJson.SerializerOptions);
+            var lastGood = LastGoodPath;
+            if (File.Exists(lastGood) && File.ReadAllBytes(lastGood).AsSpan().SequenceEqual(bytes))
+            {
+                return;
+            }
+
+            AtomicFile.WriteAllBytes(lastGood, bytes);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Could not keep a last good copy of {Path}", _loaderOptions.ConfigPath);
         }
     }
 
     private async Task WriteAtomicAsync(JsonObject document, CancellationToken cancellationToken)
     {
-        var path = _loaderOptions.ConfigPath;
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var temp = path + ".tmp";
         var bytes = JsonSerializer.SerializeToUtf8Bytes(document, SettingsJson.SerializerOptions);
-        await File.WriteAllBytesAsync(temp, bytes, cancellationToken).ConfigureAwait(false);
-        File.Move(temp, path, overwrite: true);
+        await AtomicFile.WriteAllBytesAsync(_loaderOptions.ConfigPath, bytes, cancellationToken).ConfigureAwait(false);
     }
 
     private IEnumerable<KeyValuePair<string, string?>> EnumerateEnvironment()
@@ -871,6 +1005,7 @@ public static class CoreServiceCollectionExtensions
         services.TryAddSingleton<UpdateDownloader>();
         services.TryAddSingleton<IProcessStarter, ProcessStarter>();
         services.TryAddSingleton<IUpdateApplier, UpdateApplier>();
+        services.TryAddSingleton<IUpdateInFlight>(static sp => sp.GetRequiredService<IUpdateApplier>() as IUpdateInFlight ?? NoUpdateInFlight.Instance);
         return services;
     }
 

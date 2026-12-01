@@ -6,6 +6,7 @@ using ClubShell.Contracts.Pcs;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
 using ClubShell.Core.Http;
+using ClubShell.Core.IO;
 using ClubShell.Core.Realtime;
 using ClubShell.Core.Security;
 using ClubShell.Windows.Hardware;
@@ -768,12 +769,7 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
         var path = IdentityPath();
         try
         {
-            if (!File.Exists(path))
-            {
-                return null;
-            }
-
-            var node = JsonNode.Parse(File.ReadAllText(path));
+            var node = StateFile.Read(path, static bytes => JsonNode.Parse(bytes), _logger);
             var value = node?["pcId"]?.GetValue<string>();
             return Guid.TryParse(value, out var pcId) ? pcId : null;
         }
@@ -796,9 +792,7 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
                 ["updatedAt"] = _clock.UtcNow.ToString("O"),
             };
             // Atomic (temp + move, D-110): a crash or power cut mid-write must not leave a torn file that reads as no PC id.
-            var temp = path + ".tmp";
-            await File.WriteAllTextAsync(temp, node.ToJsonString(), cancellationToken).ConfigureAwait(false);
-            File.Move(temp, path, overwrite: true);
+            await AtomicFile.WriteAllTextAsync(path, node.ToJsonString(), cancellationToken: cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

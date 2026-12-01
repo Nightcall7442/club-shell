@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using Microsoft.Extensions.Options;
 
 namespace ClubShell.Agent.Storage;
@@ -70,7 +71,7 @@ public sealed class PersistentStateDirectory : IHostedService
             }
 
             Protect(root);
-            File.WriteAllText(Path.Combine(root, MarkerFileName), "ClubShell Agent state (paths.persistent)\r\n");
+            AtomicFile.WriteAllText(Path.Combine(root, MarkerFileName), "ClubShell Agent state (paths.persistent)\r\n");
             _logger.LogInformation("Persistent state directory {Path} ready", root);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)

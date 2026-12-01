@@ -10,6 +10,7 @@ using ClubShell.Contracts.Errors;
 using ClubShell.Contracts.Games;
 using ClubShell.Contracts.Ipc;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Windows.Native;
 using ClubShell.Windows.Processes;
 using ClubShell.Windows.Registry;
@@ -411,8 +412,7 @@ public sealed class AccountInjector
                 }
                 else
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    await File.WriteAllBytesAsync(path, content, cancellationToken).ConfigureAwait(false);
+                    await AtomicFile.WriteAllBytesAsync(path, content, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -477,8 +477,7 @@ public sealed class AccountInjector
                 }
 
                 backups.Capture(target);
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                await File.WriteAllBytesAsync(target, content, cancellationToken).ConfigureAwait(false);
+                await AtomicFile.WriteAllBytesAsync(target, content, cancellationToken).ConfigureAwait(false);
                 written++;
             }
 
@@ -488,8 +487,7 @@ public sealed class AccountInjector
         public async Task WriteTextAsync(string path, string text, FileBackups backups, CancellationToken cancellationToken)
         {
             backups.Capture(path);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            await File.WriteAllTextAsync(path, text, new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
+            await AtomicFile.WriteAllTextAsync(path, text, AtomicFile.Utf8NoBom, cancellationToken).ConfigureAwait(false);
         }
 
         private bool IsInsideProfile(string fullPath)
@@ -633,7 +631,7 @@ public sealed class AccountInjector
                 }
 
                 backups.Capture(loginUsers);
-                await File.WriteAllTextAsync(loginUsers, root.Serialize(), new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
+                await AtomicFile.WriteAllTextAsync(loginUsers, root.Serialize(), AtomicFile.Utf8NoBom, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
             {
@@ -690,7 +688,7 @@ public sealed class AccountInjector
                         kept.Add(line);
                     }
 
-                    await File.WriteAllLinesAsync(ini, kept, cancellationToken).ConfigureAwait(false);
+                    await AtomicFile.WriteAllLinesAsync(ini, kept, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {

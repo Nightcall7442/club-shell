@@ -1,4 +1,5 @@
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using Microsoft.Extensions.Options;
 
 namespace ClubShell.Agent.Server;
@@ -62,7 +63,7 @@ public sealed class ServerPcFlags
             {
                 string path = PathOf();
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.WriteAllText(path, value ? "true" : "false");
+                AtomicFile.WriteAllText(path, value ? "true" : "false");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

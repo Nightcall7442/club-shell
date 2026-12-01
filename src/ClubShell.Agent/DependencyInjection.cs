@@ -393,6 +393,8 @@ public static class AgentServiceCollectionExtensions
         // grants that SID; without it a Shell launched by the watchdog could never connect. Hosted services start
         // sequentially in this order (ServicesStartConcurrently is off), so StartAsync completes before the next starts.
         // Before it, paths.persistent gets its ACL: the kiosk password and the agent tokens are written there.
+        // D-124: themes and the Agent's own shipped files a power cut zeroed are written back before anything reads them.
+        services.AddHostedService<ShippedFiles>();
         services.AddHostedService<PersistentStateDirectory>();
         // The club key leaves agent.json (readable by every account) for secure\ (SHELL_CHANGES 41), after the ACL above.
         services.AddHostedService<ClubKeyMigration>();

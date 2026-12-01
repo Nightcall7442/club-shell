@@ -6,6 +6,7 @@ using ClubShell.Contracts.Sessions;
 using ClubShell.Contracts.Users;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.Updates;
 using ClubShell.Windows.Power;
 using ClubShell.Windows.Sessions;
 using Microsoft.Extensions.Options;
@@ -37,12 +38,20 @@ public sealed class PowerCommands : IDisposable
     private readonly IOptionsMonitor<AgentSettings> _settings;
     private readonly IClock _clock;
     private readonly ILogger<PowerCommands> _logger;
+    private readonly IUpdateInFlight? _updates;
     private readonly object _gate = new();
     private DateTimeOffset? _pendingAt;
     private bool _pendingReboot;
 
+    /// <summary>
+    /// D-124: the shortest delay of a shutdown / reboot asked for while an update is not confirmed yet (installed, the new
+    /// version not started): Windows Installer returns before its files reach the disk, and a PC switched off right then
+    /// came back with them zeroed and its Agent unable to start (SHELL_CHANGES 98).
+    /// </summary>
+    public const int UpdateSettleDelaySec = 120;
+
     /// <summary>Creates the command surface and subscribes to session changes for the power profile.</summary>
-    public PowerCommands(PowerControl power, ISessionService sessions, IPowerNotifier notifier, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<PowerCommands> logger)
+    public PowerCommands(PowerControl power, ISessionService sessions, IPowerNotifier notifier, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<PowerCommands> logger, IUpdateInFlight? updates = null)
     {
         ArgumentNullException.ThrowIfNull(power);
         ArgumentNullException.ThrowIfNull(sessions);
@@ -56,6 +65,7 @@ public sealed class PowerCommands : IDisposable
         _settings = settings;
         _clock = clock;
         _logger = logger;
+        _updates = updates;
         _sessions.Changed += OnSessionChanged;
     }
 
@@ -193,6 +203,17 @@ public sealed class PowerCommands : IDisposable
         GC.SuppressFinalize(this);
     }
 
+    /// <summary>The delay a power action gets while an update is in flight (<see cref="UpdateSettleDelaySec"/>), or <see langword="null"/>.</summary>
+    internal (int Delay, string Reason)? SettleDelay(int requested)
+    {
+        if (requested >= UpdateSettleDelaySec || _updates?.Describe() is not { } inFlight)
+        {
+            return null;
+        }
+
+        return (UpdateSettleDelaySec, inFlight);
+    }
+
     private static string Describe(string what, string? reason) =>
         string.IsNullOrWhiteSpace(reason) ? what + "." : what + " (" + reason.Trim() + ").";
 
@@ -201,6 +222,13 @@ public sealed class PowerCommands : IDisposable
         var delay = Math.Max(0, delaySec ?? _settings.CurrentValue.Power.ShutdownGraceSec);
         var action = reboot ? "restart" : "shut down";
         var message = Describe($"The PC will {action} in {delay} seconds", reason);
+        if (SettleDelay(delay) is { } settle)
+        {
+            _logger.LogWarning("{Action} postponed to {Delay}s: {InFlight}", reboot ? "Reboot" : "Shutdown", settle.Delay, settle.Reason);
+            delay = settle.Delay;
+            message = $"ClubShell is finishing an update. The PC will {action} in {delay} seconds; do not switch it off before.";
+        }
+
         var at = _clock.UtcNow + TimeSpan.FromSeconds(delay);
 
         var notice = reboot

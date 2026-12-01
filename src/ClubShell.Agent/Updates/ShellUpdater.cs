@@ -6,6 +6,7 @@ using ClubShell.Contracts.Errors;
 using ClubShell.Contracts.Ipc;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using ClubShell.Core.Updates;
 using Microsoft.Extensions.Options;
@@ -207,7 +208,7 @@ public sealed class ShellUpdater
         Directory.CreateDirectory(target);
         foreach (var file in Directory.EnumerateFiles(source))
         {
-            File.Copy(file, Path.Combine(target, Path.GetFileName(file)), overwrite: true);
+            AtomicFile.Copy(file, Path.Combine(target, Path.GetFileName(file)));
         }
 
         foreach (var directory in Directory.EnumerateDirectories(source))
@@ -262,7 +263,7 @@ public sealed class ShellUpdater
             }
 
             CopyDirectory(source, backup);
-            File.WriteAllText(Path.Combine(backup, BackupVersionFileName), previousVersion);
+            AtomicFile.WriteAllText(Path.Combine(backup, BackupVersionFileName), previousVersion);
             _logger.LogInformation("Shell {Version} backed up to {Backup}", previousVersion, backup);
             return true;
         }

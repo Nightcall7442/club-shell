@@ -6,6 +6,7 @@ using ClubShell.Contracts.Sessions;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
 using ClubShell.Core.Http;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using ClubShell.Core.Updates;
 using Microsoft.Extensions.Options;
@@ -276,7 +277,7 @@ public sealed class AgentUpdater : BackgroundService
             if (on)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.WriteAllText(path, _clock.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+                AtomicFile.WriteAllText(path, _clock.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
             }
             else if (File.Exists(path))
             {

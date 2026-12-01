@@ -8,6 +8,7 @@
 //! hooks and closes the pipe; the Agent watchdog restarts the Shell when the process ends.
 
 pub mod agent;
+pub mod atomic_file;
 pub mod commands;
 pub mod config;
 pub mod game_mode;

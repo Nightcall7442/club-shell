@@ -7,6 +7,7 @@ using ClubShell.Contracts.Serialization;
 using ClubShell.Contracts.Users;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using Microsoft.Extensions.Options;
 using PcPolicy = ClubShell.Contracts.Pcs.Policy;
 using ShellClub = ClubShell.Contracts.Pcs.ShellClub;
@@ -467,13 +468,17 @@ public sealed class ShellSettingsStore
             return _document;
         }
 
-        JsonObject? loaded = TryRead(path) ?? TryRead(ShippedDefaultsPath);
+        JsonObject? loaded = TryRead(path, ownFile: true) ?? TryRead(ShippedDefaultsPath, ownFile: false);
         _document = loaded ?? new JsonObject { ["version"] = 1 };
         _documentWriteTimeUtc = writeTime;
         return _document;
     }
 
-    private JsonObject? TryRead(string path)
+    /// <summary>
+    /// Reads a settings document. D-124: <paramref name="ownFile"/> (<c>shell.json</c> in ProgramData) zeroed by a power cut
+    /// is moved aside to <c>shell.json.corrupt-&lt;time&gt;</c>; a hand-edited one with a syntax error is only reported.
+    /// </summary>
+    private JsonObject? TryRead(string path, bool ownFile)
     {
         try
         {
@@ -482,7 +487,22 @@ public sealed class ShellSettingsStore
                 return null;
             }
 
-            return JsonNode.Parse(File.ReadAllText(path), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject;
+            byte[] bytes = File.ReadAllBytes(path);
+            if (StateFile.LooksDamaged(bytes))
+            {
+                if (ownFile)
+                {
+                    _ = StateFile.Quarantine(path, "empty or zero bytes", _logger);
+                }
+                else
+                {
+                    _logger.LogWarning("Shipped shell settings {Path} are damaged (empty or zero bytes); ignored", path);
+                }
+
+                return null;
+            }
+
+            return JsonNode.Parse(bytes, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -494,11 +514,7 @@ public sealed class ShellSettingsStore
     private void Save(JsonObject root)
     {
         string path = FilePath;
-        string directory = Path.GetDirectoryName(path)!;
-        Directory.CreateDirectory(directory);
-        string temp = Path.Combine(directory, Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp");
-        File.WriteAllText(temp, root.ToJsonString(WriteOptions));
-        File.Move(temp, path, overwrite: true);
+        AtomicFile.WriteAllText(path, root.ToJsonString(WriteOptions));
         _documentWriteTimeUtc = File.GetLastWriteTimeUtc(path);
         _document = root;
         _logger.LogDebug("shell.json saved");

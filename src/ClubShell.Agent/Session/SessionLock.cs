@@ -7,6 +7,7 @@ using ClubShell.Contracts.Sessions;
 using ClubShell.Contracts.Users;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using Microsoft.Extensions.Options;
 using PlaySession = ClubShell.Contracts.Sessions.Session;
@@ -661,9 +662,7 @@ public sealed class SessionLock : IDisposable
             {
                 string path = OriginPath();
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                string temp = path + ".tmp";
-                File.WriteAllText(temp, JsonSerializer.Serialize(_origin, AgentStateJson.Default.LockOriginRecord));
-                File.Move(temp, path, overwrite: true);
+                AtomicFile.WriteAllText(path, JsonSerializer.Serialize(_origin, AgentStateJson.Default.LockOriginRecord));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -705,12 +704,9 @@ public sealed class SessionLock : IDisposable
         try
         {
             string path = OriginPath();
-            if (File.Exists(path))
-            {
-                _origin = JsonSerializer.Deserialize(File.ReadAllText(path), AgentStateJson.Default.LockOriginRecord);
-            }
+            _origin = StateFile.Read(path, static bytes => JsonSerializer.Deserialize(bytes, AgentStateJson.Default.LockOriginRecord), _logger);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Lock origin file unreadable; the lock counts as the player's");
         }

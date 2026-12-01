@@ -20,9 +20,12 @@
       DisklessHelperDir optional: folder holding ClubDisklessHelper.exe (a separate product, not in this repository).
                         When set, the MSI gains the off-by-default DisklessHelper feature (DisklessHelper.wxs,
                         docs/DISKLESS.md); when empty the MSI is exactly as before.
-      WebView2*         the bundle's only remote prerequisite payload (the Agent is self-contained, no .NET
-                        runtime); when refreshing it pass the new size / SHA-512 / file version (the SHA-512 must
-                        match the file at the URL).
+      WebView2Bootstrapper  the Evergreen bootstrapper MicrosoftEdgeWebView2Setup.exe, embedded in the bundle (D-125;
+                        default installer\assets\, where tools/scripts/package.ps1 downloads it and checks its Microsoft
+                        signature). The bundle never downloads anything, so Microsoft re-publishing the file cannot
+                        break an install or a repair again (0x80091007, SHELL_CHANGES 100).
+      ReleaseVersion    the release's full version (1.2.3-beta.1): the bundle caches the MSI as ClubShell-<it>.msi, the
+                        release file name, so a repair from the release MSI is accepted (default: Version).
 
     Expected validation output: one ICE03 "string overflow" warning for SetCA_SeedAgentConfig (inline PowerShell
     command line longer than the 255 characters ICE validates; Windows Installer does not enforce that width). The
@@ -67,13 +70,10 @@
     <MsiPath Condition="'$(MsiPath)' == ''">$(MSBuildProjectDirectory)\bin\Release\ClubShell.msi</MsiPath>
   </PropertyGroup>
 
-  <PropertyGroup Label="Bundle prerequisites (remote payloads)">
-    <!-- WebView2 Evergreen bootstrapper (Tauri shell). Microsoft re-publishes this file under the same fwlink, so
-         the hash drifts: re-download it and pass the new WebView2Size / WebView2Sha512 / WebView2FileVersion. -->
-    <WebView2Url Condition="'$(WebView2Url)' == ''">https://go.microsoft.com/fwlink/p/?LinkId=2124703</WebView2Url>
-    <WebView2FileVersion Condition="'$(WebView2FileVersion)' == ''">1.3.271.7</WebView2FileVersion>
-    <WebView2Sha512 Condition="'$(WebView2Sha512)' == ''">88f03872daa90d4c272bf4a3105e059fd2056a2511de8d851b0e0b7540ec877e84c3a9c380006c6473222bc72e0b0adc2b74c287f2ef1d43263e3878c2776a57</WebView2Sha512>
-    <WebView2Size Condition="'$(WebView2Size)' == ''">1844944</WebView2Size>
+  <PropertyGroup Label="Bundle prerequisites (embedded, D-125)">
+    <!-- WebView2 Evergreen bootstrapper (Tauri shell), embedded: never a remote payload with a pinned hash. -->
+    <WebView2Bootstrapper Condition="'$(WebView2Bootstrapper)' == ''">$(RepoRoot)installer\assets\MicrosoftEdgeWebView2Setup.exe</WebView2Bootstrapper>
+    <ReleaseVersion Condition="'$(ReleaseVersion)' == ''">$(Version)</ReleaseVersion>
   </PropertyGroup>
 
   <!-- MSI (Debug / Release) -->
@@ -99,7 +99,7 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Bundle'">
     <OutputType>Bundle</OutputType>
     <OutputName>ClubShellSetup</OutputName>
-    <DefineConstants>$(DefineConstants);Version=$(MsiVersion);MsiPath=$(MsiPath);IconDir=$(IconDir);WebView2Url=$(WebView2Url);WebView2FileVersion=$(WebView2FileVersion);WebView2Sha512=$(WebView2Sha512);WebView2Size=$(WebView2Size)</DefineConstants>
+    <DefineConstants>$(DefineConstants);Version=$(MsiVersion);ReleaseVersion=$(ReleaseVersion);MsiPath=$(MsiPath);IconDir=$(IconDir);WebView2Bootstrapper=$(WebView2Bootstrapper)</DefineConstants>
     <!-- Club-specific bundle (Bundle.wxs): the server origin and, optionally, the club registration key as variable defaults. -->
     <DefaultServerUrl Condition="'$(DefaultServerUrl)' == ''">https://club.example.uz</DefaultServerUrl>
     <DefineConstants>$(DefineConstants);DefaultServerUrl=$(DefaultServerUrl)</DefineConstants>
@@ -121,12 +121,17 @@
     <None Include="License.rtf" />
   </ItemGroup>
 
+  <!-- The bundle embeds the bootstrapper: say how to get it instead of WiX's bare "file not found". -->
+  <Target Name="CheckWebView2Bootstrapper" BeforeTargets="Build" Condition="'$(Configuration)' == 'Bundle' and !Exists('$(WebView2Bootstrapper)')">
+    <Error Text="WebView2 bootstrapper not found at $(WebView2Bootstrapper). Run tools/scripts/package.ps1 (it downloads MicrosoftEdgeWebView2Setup.exe from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and checks its Microsoft signature) or pass -p:WebView2Bootstrapper=&lt;path&gt;." />
+  </Target>
+
   <!-- Release build chains the bundle build (same assets file, so no second restore is needed). The MSI just
        built ($(TargetPath)) is chained, so this also works when the Release build was given -o. -->
   <Target Name="BuildBundleAfterPackage" AfterTargets="Build" Condition="'$(Configuration)' == 'Release' and '$(BuildBundle)' == 'true'">
     <MSBuild Projects="$(MSBuildProjectFullPath)"
              Targets="Build"
-             Properties="Configuration=Bundle;Platform=$(Platform);Version=$(Version);MsiPath=$(TargetPath);IconDir=$(IconDir);BuildBundle=false" />
+             Properties="Configuration=Bundle;Platform=$(Platform);Version=$(Version);ReleaseVersion=$(ReleaseVersion);MsiPath=$(TargetPath);IconDir=$(IconDir);WebView2Bootstrapper=$(WebView2Bootstrapper);BuildBundle=false" />
   </Target>
 
 </Project>
