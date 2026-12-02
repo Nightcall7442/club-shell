@@ -382,6 +382,19 @@ public static class AgentServiceCollectionExtensions
         // Processes never killed by the allowlist: the Agent itself, the Shell, and running games.
         services.TryAddSingleton<IProtectedProcesses, ProtectedProcessesAdapter>();
 
+        // D-127: the video card panel opened from the Shell is let past the allow-list while it runs.
+        services.TryAddSingleton<IGpuPanelHost, WindowsGpuPanelHost>();
+        services.TryAddSingleton<GpuPanelService>();
+        services.AddSingleton<IProtectedProcesses>(sp => sp.GetRequiredService<GpuPanelService>());
+        services.TryAddSingleton<INvidiaDrs, NvApiDrs>();
+        services.TryAddSingleton<IDisplayScalingRegistry, WindowsDisplayScalingRegistry>();
+        services.TryAddSingleton(sp => new GpuBaselineService(
+            sp.GetRequiredService<INvidiaDrs>(),
+            sp.GetRequiredService<IDisplayScalingRegistry>(),
+            GpuBaselineService.DefaultDirectory,
+            sp.GetRequiredService<IClock>(),
+            sp.GetRequiredService<ILogger<GpuBaselineService>>()));
+
         // The idle detector serves the power subsystem (idle shutdown of a free PC) only. It runs in session 0, where
         // GetLastInputInfo never sees the player, so it is not the session's idle signal (D-99): it would lock a player
         // mid-game. The Shell's own idle lock (idleTimeoutSec, paused while a game runs) does that job.
@@ -402,6 +415,7 @@ public static class AgentServiceCollectionExtensions
         services.AddHostedService<PersistentStateDirectory>();
         // The club key leaves agent.json (readable by every account) for secure\ (SHELL_CHANGES 41), after the ACL above.
         services.AddHostedService<ClubKeyMigration>();
+        services.AddHostedService<GpuBaselineStartup>();
         services.AddHostedService(sp => sp.GetRequiredService<TempUserProvisioner>());
         services.AddHostedService(sp => sp.GetRequiredService<PipeServer>());
         services.AddHostedService(sp => sp.GetRequiredService<ServerConnection>());

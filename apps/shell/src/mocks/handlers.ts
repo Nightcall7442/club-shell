@@ -71,6 +71,9 @@ import type {
   SysSetLocaleResponse,
   SysStaffSignInResponse,
   SysUnlockAdminResponse,
+  GpuPanelState,
+  SysOpenGpuPanelResponse,
+  SysSaveGpuBaselineResponse,
   ResetProfileResult,
   Tariff,
   Theme,
@@ -2699,7 +2702,81 @@ cmd(
   (): PcInfo => ({ ...clone(PC_INFO), serverTime: nowIso(), uptimeSec: METRICS.uptimeSec + metricsSeq * 5 }),
 );
 
-cmd('sys_hardware', (): HardwareInfo => clone(HARDWARE));
+/**
+ * D-127: `?gpu=nvidia|amd|none` — the PC's video card (default NVIDIA). `?gpuPlayers=all` also lets players open AMD's
+ * panel (the owner's second switch: AMD settings are not rolled back at boot).
+ */
+type MockGpu = 'nvidia' | 'amd' | 'none';
+function mockGpu(): MockGpu {
+  const raw = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('gpu');
+  return raw === 'amd' || raw === 'none' ? raw : 'nvidia';
+}
+function mockGpuOthersForPlayers(): boolean {
+  return typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('gpuPlayers') === 'all';
+}
+const MOCK_GPU_MODELS: Readonly<Record<MockGpu, string>> = {
+  nvidia: 'NVIDIA GeForce RTX 4070',
+  amd: 'AMD Radeon RX 6600',
+  none: 'Microsoft Basic Display Adapter',
+};
+function mockGpuPanels(): GpuPanelInfo[] {
+  const gpu = mockGpu();
+  if (gpu === 'none') {
+    return [];
+  }
+  return gpu === 'amd' ? [{ vendor: 'amd', name: 'AMD Software' }] : clone(PC_GPU_PANELS);
+}
+function requireAdminToken(args: Record<string, unknown>): void {
+  const admin = mockState.adminToken;
+  if (!admin || admin.token !== str(args, 'adminToken') || admin.expiresAt <= Date.now()) {
+    mockError('unauthorized', 'invalid or expired admin token');
+  }
+}
+
+cmd('sys_hardware', (): HardwareInfo => {
+  const hardware = clone(HARDWARE);
+  const model = MOCK_GPU_MODELS[mockGpu()];
+  hardware.gpu = hardware.gpu.map((g) => ({ ...g, model }));
+  return hardware;
+});
+
+cmd(
+  'sys_gpu_panels',
+  (args): GpuPanelState[] => {
+    requireAdminToken(args);
+    return mockGpuPanels().map((p) => ({
+      kind: p.vendor,
+      installed: true,
+      open: false,
+      players:
+        Boolean(mockState.user) && SETTINGS.features.gpuPanel && (p.vendor === 'nvidia' || mockGpuOthersForPlayers()),
+      rolledBack: p.vendor === 'nvidia',
+    }));
+  },
+  { fast: true },
+);
+
+cmd('sys_open_gpu_panel', (args): SysOpenGpuPanelResponse => {
+  requireAdminToken(args);
+  const vendor = str(args, 'vendor');
+  if (vendor !== 'nvidia' && vendor !== 'amd' && vendor !== 'intel') {
+    mockError('validation', 'vendor: must be nvidia, amd or intel', { field: 'vendor', reason: 'format' });
+  }
+  if (!mockGpuPanels().some((p) => p.vendor === vendor)) {
+    mockError('notFound', 'The panel is not installed', { reason: 'notInstalled' });
+  }
+  console.info(`[mock] sys_open_gpu_panel(${vendor}) — the administrator's panel would open over the shell`);
+  return { kind: vendor, alreadyOpen: false, pids: [], byAdmin: true };
+});
+
+cmd('sys_save_gpu_baseline', (args): SysSaveGpuBaselineResponse => {
+  requireAdminToken(args);
+  if (mockGpu() !== 'nvidia') {
+    mockError('notFound', 'No NVIDIA video card', { reason: 'noGpu' });
+  }
+  console.info('[mock] sys_save_gpu_baseline — the agent would save the NVIDIA settings as the PC baseline');
+  return { capturedAt: new Date().toISOString(), driverSettings: true, displayValues: 2 };
+});
 
 cmd('sys_metrics', (): PcMetrics => metricsSample(), { fast: true });
 
@@ -3159,7 +3236,15 @@ cmd('pc_audio_set_output', (args): PcAudioOutputs => {
   return clone(pcMock.audio);
 });
 
-cmd('pc_gpu_panels', (): GpuPanelInfo[] => clone(PC_GPU_PANELS), { fast: true });
+cmd(
+  'pc_gpu_panels',
+  (): GpuPanelInfo[] =>
+    // D-127: what the Agent lets a player open — a session, the club's switch, AMD/Intel only with the second one.
+    mockState.user && SETTINGS.features.gpuPanel
+      ? mockGpuPanels().filter((p) => p.vendor === 'nvidia' || mockGpuOthersForPlayers())
+      : [],
+  { fast: true },
+);
 
 cmd('pc_gpu_panel_open', (args): null => {
   const vendor = str(args, 'vendor');
@@ -3170,8 +3255,11 @@ cmd('pc_gpu_panel_open', (args): null => {
   if (!SETTINGS.features.gpuPanel) {
     mockError('forbidden', 'the club turned the graphics panel off');
   }
-  if (!PC_GPU_PANELS.some((p) => p.vendor === vendor)) {
+  if (!mockGpuPanels().some((p) => p.vendor === vendor)) {
     mockError('notFound', 'graphics panel not found');
+  }
+  if (vendor !== 'nvidia' && !mockGpuOthersForPlayers()) {
+    mockError('policyDenied', 'Denied by policy rule', { rule: 'games.gpuPanel.otherVendorsForPlayers' });
   }
   console.info(`[mock] pc_gpu_panel_open(${vendor}) — would open the vendor panel over the shell`);
   return null;

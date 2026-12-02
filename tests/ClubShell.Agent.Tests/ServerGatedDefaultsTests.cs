@@ -31,7 +31,8 @@ public sealed class ServerGatedDefaultsTests : IDisposable
 
         ShellFeatures features = store.Features;
 
-        features.Should().Be(new ShellFeatures(Shop: false, Chat: false, Booking: false, Tournaments: false, Profile: true, Topup: false, Apps: true, CallAdmin: true, LockScreenPower: true));
+        // GpuPanel needs no server route: on unless the club turns it off (D-127; NVIDIA's settings are rolled back at boot).
+        features.Should().Be(new ShellFeatures(Shop: false, Chat: false, Booking: false, Tournaments: false, Profile: true, Topup: false, Apps: true, CallAdmin: true, GpuPanel: true, LockScreenPower: true));
     }
 
     [Fact]

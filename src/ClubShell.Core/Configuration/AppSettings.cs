@@ -616,6 +616,26 @@ public sealed class GamesSettings
     /// <summary>The PC's web browsers: always private (D-112).</summary>
     [Required]
     public BrowserPrivacySettings Browser { get; set; } = new();
+
+    /// <summary>The video card control panel over the Shell (D-127).</summary>
+    [Required]
+    public GpuPanelSettings GpuPanel { get; set; } = new();
+}
+
+/// <summary>
+/// <c>agent.json → games.gpuPanel</c> (D-127). Players open NVIDIA's panel when the club allows it (shell.json
+/// <c>features.gpuPanel</c>); its settings are rolled back to the club's baseline at the first Agent start after every
+/// boot. AMD's and Intel's panels have no documented way to roll their settings back, so players see them only when the
+/// owner also turns <see cref="OtherVendorsForPlayers"/> on («Игроки могут открывать панели AMD и Intel»; the server
+/// sends it); the administrator menu always offers them.
+/// </summary>
+public sealed class GpuPanelSettings
+{
+    /// <summary>Players may open AMD's and Intel's panels too (their settings are not rolled back).</summary>
+    public bool OtherVendorsForPlayers { get; set; }
+
+    /// <summary>Roll NVIDIA's settings back to the baseline at the first Agent start after a boot.</summary>
+    public bool RollbackAtBoot { get; set; } = true;
 }
 
 /// <summary>

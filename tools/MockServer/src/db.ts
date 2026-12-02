@@ -973,7 +973,12 @@ interface ClubForShell {
     afterMinutes: number;
     items: { url: string; type: 'image' | 'video'; durationSec: number }[];
   };
-  limits?: { selfSignup?: boolean; warningMinutes?: number[] | null; browserIncognito?: boolean };
+  limits?: {
+    selfSignup?: boolean;
+    warningMinutes?: number[] | null;
+    browserIncognito?: boolean;
+    gpuPanelOtherVendors?: boolean;
+  };
 }
 
 /** The low-time marks without the owner's choice (D-109). */
@@ -1047,6 +1052,8 @@ export function agentConfigFor(pc: PcRecord): AgentServerConfig {
       cloudSave: { enabled: true, maxMb: 512 },
       // D-112: as the server (AgentConfig.GamesOf), beyond the contract.
       browser: { incognito: clubDoc()?.limits?.browserIncognito !== false },
+      // D-127: as the server, beyond the contract: AMD's and Intel's panels for players.
+      gpuPanel: { otherVendorsForPlayers: clubDoc()?.limits?.gpuPanelOtherVendors === true },
     },
     storage: null,
     updates: { channel: 'stable', checkIntervalSec: 3600, applyWindow: { from: '04:00', to: '07:00' } },
@@ -1066,6 +1073,8 @@ export function agentConfigFor(pc: PcRecord): AgentServerConfig {
         topup: clubFeatures()?.topup ?? true,
         apps: clubFeatures()?.apps ?? true,
         callAdmin: clubFeatures()?.callAdmin ?? true,
+        // D-127: as the server, players may open the video card panel unless the owner turned it off.
+        gpuPanel: clubFeatures()?.gpuPanel !== false,
         ads: pc.zone !== 'VIP',
       },
       club: clubForShell(),

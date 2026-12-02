@@ -191,6 +191,18 @@ public sealed class ProcessLauncher
     /// <summary>Creates a launcher.</summary>
     public ProcessLauncher(ILogger<ProcessLauncher>? logger = null) => _logger = logger ?? NullLogger<ProcessLauncher>.Instance;
 
+    /// <summary>Full image path of <paramref name="pid"/> (QueryFullProcessImageName), or <see langword="null"/> when unreadable.</summary>
+    public static string? ImagePathOf(int pid)
+    {
+        if (pid <= 4)
+        {
+            return null;
+        }
+
+        using SafeProcessHandle handle = Kernel32.OpenProcess(NativeConst.PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+        return handle.IsInvalid ? null : Kernel32.QueryFullProcessImageName(handle);
+    }
+
     /// <summary>Launches <paramref name="spec"/>; throws <see cref="Win32Exception"/> when creation fails.</summary>
     public async Task<LaunchedProcess> LaunchAsync(ProcessStartSpec spec, CancellationToken ct)
     {

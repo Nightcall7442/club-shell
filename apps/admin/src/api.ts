@@ -1294,6 +1294,8 @@ export interface ClubSettings {
     minorCurfewEnd?: string;
     /** D-112: the PCs' browsers (Chrome, Edge, Yandex) always private; absent — on. */
     browserIncognito?: boolean;
+    /** D-127: players may open AMD's and Intel's panels too (their settings are not rolled back); absent — off. */
+    gpuPanelOtherVendors?: boolean;
   };
   /** D-107: the birthday gift («День рождения» of «Автоматизация»); absent from an older server. */
   birthdayGift?: BirthdayGift;

@@ -268,6 +268,15 @@ public static class IpcMessages
         /// <summary><see cref="SysResetProfileRequest"/> → <see cref="Commands.ResetProfileResult"/> (SHELL_CHANGES 76).</summary>
         public const string ResetProfile = "sys.resetProfile";
 
+        /// <summary><see cref="SysGpuPanelsRequest"/> → <see cref="SysGpuPanelsResponse"/>: the video card control panels of this PC (D-127).</summary>
+        public const string GpuPanels = "sys.gpuPanels";
+
+        /// <summary><see cref="SysOpenGpuPanelRequest"/> → <see cref="SysOpenGpuPanelResponse"/>: lets one run over the Shell (D-127).</summary>
+        public const string OpenGpuPanel = "sys.openGpuPanel";
+
+        /// <summary><see cref="SysSaveGpuBaselineRequest"/> → <see cref="SysSaveGpuBaselineResponse"/>: the PC's GPU settings become its standard (D-127).</summary>
+        public const string SaveGpuBaseline = "sys.saveGpuBaseline";
+
         /// <summary><see cref="SysLogClientErrorRequest"/> → <see cref="OkResponse"/>.</summary>
         public const string LogClientError = "sys.logClientError";
 
@@ -1053,7 +1062,7 @@ public sealed record ProfileAchievementsResponse(IReadOnlyList<Achievement> Item
 /// <param name="Apps">Apps.</param>
 /// <param name="CallAdmin">Call admin.</param>
 /// <param name="QrLogin">QR sign-in on the lock screen (off until the server can confirm a scanned code).</param>
-/// <param name="GpuPanel">Button that opens the NVIDIA / AMD / Intel panel over the Shell (off by default: the panel pauses the kiosk guard and its settings stay for the next player).</param>
+/// <param name="GpuPanel">Players may open the NVIDIA / AMD / Intel panel over the Shell (D-127: on unless the club turns it off; the panel's display settings are the driver's, machine-wide, and stay for the next player).</param>
 /// <param name="LockScreenPower">«Выключить» and «Перезагрузить» on the lock screen, without a session (SHELL_CHANGES 93): only <see langword="false"/> hides them — absent (an older Agent) is on.</param>
 public sealed record ShellFeatures(
     bool Shop,
@@ -1297,6 +1306,76 @@ public sealed record SysStaffSignInResponse(string StaffName, DateTimeOffset Unt
 /// </summary>
 /// <param name="AdminToken">Token from <c>sys.unlockAdmin</c>.</param>
 public sealed record SysResetProfileRequest(string AdminToken);
+
+/// <summary>A video card vendor's control panel the Shell can open over itself (D-127).</summary>
+[JsonConverter(typeof(CamelCaseEnumConverter<GpuPanelKind>))]
+public enum GpuPanelKind
+{
+    /// <summary>NVIDIA Control Panel (the Store package <c>NVIDIACorp.NVIDIAControlPanel</c>, or a classic <c>nvcplui.exe</c>).</summary>
+    Nvidia,
+
+    /// <summary>AMD Software: Adrenalin Edition (<c>RadeonSoftware.exe</c>).</summary>
+    Amd,
+
+    /// <summary>Intel Graphics Command Center (the Store package <c>AppUp.IntelGraphicsExperience</c>, <c>IGCC.exe</c>).</summary>
+    Intel,
+}
+
+/// <summary>
+/// Request of <c>sys.gpuPanels</c> (D-127): which video card control panels this PC has. Allowed with an unexpired
+/// <c>sys.unlockAdmin</c> token (the administrator menu), or without one while a session is open and the club lets players
+/// open the panel (<c>features.gpuPanel</c>). Refusals: <c>unauthorized</c> (a token that is wrong or expired),
+/// <c>forbidden</c> with <c>reason: noSession</c> (no token and no open session), <c>policyDenied</c> with
+/// <c>rule: features.gpuPanel</c> (the club turned it off for players).
+/// </summary>
+/// <param name="AdminToken">Token from <c>sys.unlockAdmin</c>; <see langword="null"/> for a player.</param>
+public sealed record SysGpuPanelsRequest(string? AdminToken = null);
+
+/// <summary>One video card control panel of this PC.</summary>
+/// <param name="Kind">Which panel.</param>
+/// <param name="Installed">The panel is installed for the kiosk account (its button is shown only then).</param>
+/// <param name="Open">It was opened from the Shell and is still running.</param>
+/// <param name="Players">A player may open it: the club allows it (<c>features.gpuPanel</c>), and for AMD and Intel also
+/// <c>games.gpuPanel.otherVendorsForPlayers</c> — their settings are not rolled back.</param>
+/// <param name="RolledBack">Its settings come back to the PC's baseline at the next boot (NVIDIA).</param>
+public sealed record GpuPanelState(GpuPanelKind Kind, bool Installed, bool Open, bool Players = false, bool RolledBack = false);
+
+/// <summary>Response of <c>sys.gpuPanels</c>: one entry per vendor of the PC's video cards (hardware inventory), none without.</summary>
+/// <param name="Items">The panels.</param>
+public sealed record SysGpuPanelsResponse(IReadOnlyList<GpuPanelState> Items);
+
+/// <summary>
+/// Request of <c>sys.openGpuPanel</c> (D-127), sent by the Shell right before it starts the panel itself, as the kiosk
+/// account (never elevated): the Agent checks who asks (as <c>sys.gpuPanels</c>), that the PC has a video card of that
+/// vendor and that the panel is installed, and lets the panel's processes past the process allow-list until it closes,
+/// the session ends or a session starts. Further refusals: <c>notFound</c> with <c>reason: noGpu</c> or
+/// <c>reason: notInstalled</c>, <c>conflict</c> with <c>reason: noKioskSession</c> (nobody is logged on to the kiosk).
+/// </summary>
+/// <param name="Kind">Which panel.</param>
+/// <param name="AdminToken">Token from <c>sys.unlockAdmin</c>; <see langword="null"/> for a player.</param>
+public sealed record SysOpenGpuPanelRequest(GpuPanelKind Kind, string? AdminToken = null);
+
+/// <summary>Response of <c>sys.openGpuPanel</c>: the Shell may start the panel now.</summary>
+/// <param name="Kind">The panel.</param>
+/// <param name="AlreadyOpen">It runs already: the Shell brings its window forward instead of starting a second one.</param>
+/// <param name="Pids">Processes of the panel running now (empty when it is not running yet).</param>
+/// <param name="ByAdmin">Allowed for the administrator (the PIN), not for a player.</param>
+public sealed record SysOpenGpuPanelResponse(GpuPanelKind Kind, bool AlreadyOpen, IReadOnlyList<int> Pids, bool ByAdmin);
+
+/// <summary>
+/// Request of <c>sys.saveGpuBaseline</c> from the administrator menu («Сохранить настройки видеокарты как стандарт ПК»,
+/// D-127): the PC's NVIDIA settings (every 3D program profile, the display scaling) become the baseline the Agent puts back
+/// at the first start after every boot. Requires an unexpired <c>sys.unlockAdmin</c> token (<c>unauthorized</c>).
+/// <c>notFound</c> with <c>reason: noGpu</c> on a PC without an NVIDIA card.
+/// </summary>
+/// <param name="AdminToken">Token from <c>sys.unlockAdmin</c>.</param>
+public sealed record SysSaveGpuBaselineRequest(string AdminToken);
+
+/// <summary>Response of <c>sys.saveGpuBaseline</c>.</summary>
+/// <param name="CapturedAt">When the baseline was taken.</param>
+/// <param name="DriverSettings">NVIDIA's 3D settings database is in it (the driver's API answered).</param>
+/// <param name="DisplayValues">Display scaling values in it.</param>
+public sealed record SysSaveGpuBaselineResponse(DateTimeOffset CapturedAt, bool DriverSettings, int DisplayValues);
 
 /// <summary>Response of <c>sys.adminExit</c>.</summary>
 /// <param name="ResumeAt">When the watchdog starts the Shell again (unless the session changes first).</param>

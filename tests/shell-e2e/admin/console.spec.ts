@@ -998,6 +998,50 @@ test('the PCs browsers are private by default and the owner can turn it off on �
   }
 });
 
+test('players may open the NVIDIA panel by default; AMD and Intel only once the owner allows it (D-127)', async ({
+  page,
+  request,
+}) => {
+  const owner = await tokenFor(request, OWNER_PIN);
+  type Limits = Record<string, unknown> & { gpuPanelOtherVendors?: boolean };
+  const limits = async (): Promise<Limits> =>
+    ((await (await request.get(`${API}/admin/club`, { headers: auth(owner) })).json()) as { limits: Limits }).limits;
+  const pc = await registerAgent(request, 'gpu-panel');
+  const config = async (): Promise<{ players: boolean; others: boolean }> => {
+    const body = (await (await agentCall(request, pc, 'GET', `/agents/${pc.pcId}/config`)).json()) as {
+      shell: { features: { gpuPanel: boolean } };
+      games: { gpuPanel: { otherVendorsForPlayers: boolean } };
+    };
+    return { players: body.shell.features.gpuPanel, others: body.games.gpuPanel.otherVendorsForPlayers };
+  };
+  try {
+    expect((await limits()).gpuPanelOtherVendors).toBe(false);
+    expect(await config()).toEqual({ players: true, others: false });
+
+    await signIn(page, OWNER_PIN);
+    await page.goto('/#/club');
+    await expect(page.getByRole('switch', { name: 'Игроки могут открывать панель видеокарты' })).toBeChecked();
+    const others = page.getByRole('switch', { name: 'Игроки могут открывать панели AMD и Intel' });
+    await expect(others).not.toBeChecked();
+    await others.click();
+    await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Сохранено' })).toBeVisible();
+
+    expect((await limits()).gpuPanelOtherVendors).toBe(true);
+    expect(await config()).toEqual({ players: true, others: true });
+    const bad = await request.patch(`${API}/admin/club`, {
+      headers: auth(owner),
+      data: { limits: { ...(await limits()), gpuPanelOtherVendors: 'yes' } },
+    });
+    expect(bad.status()).toBe(400);
+  } finally {
+    await request.patch(`${API}/admin/club`, {
+      headers: auth(owner),
+      data: { limits: { ...(await limits()), gpuPanelOtherVendors: false } },
+    });
+  }
+});
+
 test('the owner uploads the club logo and picks the PCs theme under «Интерфейс и логотипы»; the PCs get both (D-93)', async ({
   page,
   request,

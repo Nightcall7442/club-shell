@@ -77,8 +77,8 @@ public sealed class SessionsOptions
 /// <c>AgentServerConfig</c> of a PC (DESIGN §5.9; port of club-server <c>AgentEndpoints.BuildConfig</c>). Every feature
 /// whose operations answer 501 is sent as an explicit <c>false</c>: an agent treats a missing flag as <c>true</c>
 /// (SHELL_CHANGES п. 4), and a feature left on would drive the agent into 501s and its circuit breaker — whatever the owner
-/// chose in <c>settings.features</c> (stored and shown to the console, OQ-10). The owner decides <c>gpuPanel</c> (off unless
-/// switched on) and, since cash desk part 3, <c>callAdmin</c> (on unless switched off, D-62: the route and the desk's inbox
+/// chose in <c>settings.features</c> (stored and shown to the console, OQ-10). The owner decides <c>gpuPanel</c> (on unless
+/// switched off since D-127) and, since cash desk part 3, <c>callAdmin</c> (on unless switched off, D-62: the route and the desk's inbox
 /// exist). <c>shell.club</c> comes from <c>clubs.settings</c> (S5): <c>branding</c> (the club's name when unset), the banners
 /// live today and <c>rulesText</c>.
 /// </summary>
@@ -99,8 +99,8 @@ public static class AgentConfig
     };
 
     /// <summary>
-    /// <see cref="ServedFeatures"/> plus the owner's <c>features.gpuPanel</c> (off unless switched on: the vendor panel
-    /// pauses the kiosk guard and its driver settings stay for the next player, so the club decides) and
+    /// <see cref="ServedFeatures"/> plus the owner's <c>features.gpuPanel</c> («Игроки могут открывать панель видеокарты»;
+    /// on unless switched off, D-127: the agent rolls NVIDIA's settings back to the PC's baseline at every boot) and
     /// <c>features.callAdmin</c> (on unless switched off: the desk rings for it, D-62) and <c>features.lockScreenPower</c>
     /// (on unless switched off: «Выключить» / «Перезагрузить» on the lock screen, SHELL_CHANGES 93).
     /// </summary>
@@ -124,7 +124,7 @@ public static class AgentConfig
     {
         using var doc = JsonDocument.Parse(string.IsNullOrEmpty(settingsJson) ? "{}" : settingsJson);
         var features = doc.RootElement.TryGetProperty("features", out var f) && f.ValueKind == JsonValueKind.Object ? f : default;
-        var gpuPanel = features.ValueKind == JsonValueKind.Object && features.TryGetProperty("gpuPanel", out var g) && g.ValueKind == JsonValueKind.True;
+        var gpuPanel = !(features.ValueKind == JsonValueKind.Object && features.TryGetProperty("gpuPanel", out var g) && g.ValueKind == JsonValueKind.False);
         var callAdmin = !(features.ValueKind == JsonValueKind.Object && features.TryGetProperty("callAdmin", out var a) && a.ValueKind == JsonValueKind.False);
         var power = !(features.ValueKind == JsonValueKind.Object && features.TryGetProperty("lockScreenPower", out var p) && p.ValueKind == JsonValueKind.False);
         return JsonSerializer.SerializeToElement(new Dictionary<string, bool>(ServedFeatures)
@@ -145,14 +145,27 @@ public static class AgentConfig
     }
 
     /// <summary>
-    /// <c>games</c> of the agent config: the account pool and cloud saves off (no route serves them), and D-112's
-    /// <c>browser.incognito</c> (agent.json → games.browser, beyond the contract; an agent that does not know it ignores it).
+    /// D-127: the owner's «Игроки могут открывать панели AMD и Intel» (<c>limits.gpuPanelOtherVendors</c>, beyond the
+    /// contract; off unless switched on): their settings, unlike NVIDIA's, are not rolled back at boot.
+    /// </summary>
+    public static bool GpuPanelOtherVendorsOf(string? settingsJson)
+    {
+        using var doc = JsonDocument.Parse(string.IsNullOrEmpty(settingsJson) ? "{}" : settingsJson);
+        return doc.RootElement.TryGetProperty("limits", out var l) && l.ValueKind == JsonValueKind.Object
+            && l.TryGetProperty("gpuPanelOtherVendors", out var b) && b.ValueKind == JsonValueKind.True;
+    }
+
+    /// <summary>
+    /// <c>games</c> of the agent config: the account pool and cloud saves off (no route serves them), D-112's
+    /// <c>browser.incognito</c> (agent.json → games.browser) and D-127's <c>gpuPanel.otherVendorsForPlayers</c> (agent.json →
+    /// games.gpuPanel) — both beyond the contract; an agent that does not know them ignores them.
     /// </summary>
     public static JsonElement GamesOf(string? settingsJson) => JsonSerializer.SerializeToElement(new
     {
         accountPool = new { enabled = false },
         cloudSave = new { enabled = false },
         browser = new { incognito = BrowserIncognitoOf(settingsJson) },
+        gpuPanel = new { otherVendorsForPlayers = GpuPanelOtherVendorsOf(settingsJson) },
     });
 
     /// <summary>

@@ -1572,6 +1572,19 @@
     "shutdownScheduled": "Bu kompyuter o'chiriladi",
     "shutdownIn": "{{seconds}} soniyadan keyin o'chiriladi",
     "resetProfileStarted": "Oʻyinchi profili tiklanmoqda",
+    "gpuPanel": {
+      "nvidia": "NVIDIA paneli",
+      "amd": "AMD sozlamalari",
+      "intel": "Intel sozlamalari"
+    },
+    "gpuNotInstalled": {
+      "nvidia": "NVIDIA paneli oʻrnatilmagan",
+      "amd": "AMD sozlamalari oʻrnatilmagan",
+      "intel": "Intel grafika boshqaruv markazi oʻrnatilmagan"
+    },
+    "gpuBaseline": "Videokarta sozlamalarini kompyuter standarti sifatida saqlash",
+    "gpuBaselineSaved": "Videokarta sozlamalari kompyuter standarti sifatida saqlandi",
+    "gpuBaselineSavedBody": "Har bir qayta yuklashdan soʻng ular qaytadi, oʻyinchi nimani oʻzgartirmasin",
     "resetProfileStartedBody": "Oʻyinlar yopilmoqda, yarim daqiqadan soʻng qobiq oʻsha seansga qaytadi",
     "messageFromStaff": "Xodimlar xabari",
     "callAdminTitle": "Administratorni chaqirish",
@@ -1692,6 +1705,7 @@
     },
     "gpu": "Videokarta",
     "gpuHint": "Panel qobiq ustida ochiladi. Uni yoping va bu yerga qaytasiz",
+    "gpuRollback": "Kompyuter qayta yuklangach, videokarta sozlamalari klub standartiga qaytadi",
     "gpuOpen": "Ochish: {{name}}",
     "vendor": {
       "nvidia": "NVIDIA videokartasi",

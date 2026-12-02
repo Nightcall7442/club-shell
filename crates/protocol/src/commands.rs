@@ -554,6 +554,39 @@ pub struct GamesRunningResponse {
     pub items: Vec<RunningGame>,
 }
 
+wire_enum! {
+    /// A video card vendor's control panel the Shell can open over itself (D-127).
+    GpuPanelKind {
+        /// NVIDIA Control Panel (the Store package `NVIDIACorp.NVIDIAControlPanel`, or a classic
+        /// `nvcplui.exe`).
+        Nvidia = "nvidia",
+        /// AMD Software: Adrenalin Edition (`RadeonSoftware.exe`).
+        Amd = "amd",
+        /// Intel Graphics Command Center (the Store package `AppUp.IntelGraphicsExperience`,
+        /// `IGCC.exe`).
+        Intel = "intel",
+    }
+}
+
+/// One video card control panel of this PC.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuPanelState {
+    /// Which panel.
+    pub kind: GpuPanelKind,
+    /// The panel is installed for the kiosk account (its button is shown only then).
+    pub installed: bool,
+    /// It was opened from the Shell and is still running.
+    pub open: bool,
+    /// A player may open it: the club allows it (`features.gpuPanel`), and for AMD and Intel also
+    /// `games.gpuPanel.otherVendorsForPlayers` — their settings are not rolled back.
+    #[serde(default)]
+    pub players: bool,
+    /// Its settings come back to the PC's baseline at the next boot (NVIDIA).
+    #[serde(default)]
+    pub rolled_back: bool,
+}
+
 /// Every IPC message name (IPC_PROTOCOL.md §7–8). Requests are Shell → Agent; `Events` are Agent →
 /// Shell and are re-emitted by the Shell as Tauri events `agent://<name>`.
 pub mod names {
@@ -740,6 +773,15 @@ pub mod names {
         pub const STAFF_SIGN_IN: &str = "sys.staffSignIn";
         /// `SysResetProfileRequest` → `ResetProfileResult` (SHELL_CHANGES 76).
         pub const RESET_PROFILE: &str = "sys.resetProfile";
+        /// `SysGpuPanelsRequest` → `SysGpuPanelsResponse`: the video card control panels of this PC
+        /// (D-127).
+        pub const GPU_PANELS: &str = "sys.gpuPanels";
+        /// `SysOpenGpuPanelRequest` → `SysOpenGpuPanelResponse`: lets one run over the Shell
+        /// (D-127).
+        pub const OPEN_GPU_PANEL: &str = "sys.openGpuPanel";
+        /// `SysSaveGpuBaselineRequest` → `SysSaveGpuBaselineResponse`: the PC's GPU settings become
+        /// its standard (D-127).
+        pub const SAVE_GPU_BASELINE: &str = "sys.saveGpuBaseline";
         /// `SysLogClientErrorRequest` → `OkResponse`.
         pub const LOG_CLIENT_ERROR: &str = "sys.logClientError";
         /// `SysAckAdminMessageRequest` → `OkResponse`.
@@ -1118,8 +1160,9 @@ pub struct ShellFeatures {
     /// QR sign-in on the lock screen (off until the server can confirm a scanned code).
     #[serde(default)]
     pub qr_login: bool,
-    /// Button that opens the NVIDIA / AMD / Intel panel over the Shell (off by default: the panel
-    /// pauses the kiosk guard and its settings stay for the next player).
+    /// Players may open the NVIDIA / AMD / Intel panel over the Shell (D-127: on unless the club
+    /// turns it off; the panel's display settings are the driver's, machine-wide, and stay for the
+    /// next player).
     #[serde(default)]
     pub gpu_panel: bool,
     /// «Выключить» and «Перезагрузить» on the lock screen, without a session (SHELL_CHANGES 93):
@@ -1296,6 +1339,28 @@ pub struct SysCallAdminResponse {
     pub queue_position: Option<i32>,
 }
 
+/// Request of `sys.gpuPanels` (D-127): which video card control panels this PC has. Allowed with an
+/// unexpired `sys.unlockAdmin` token (the administrator menu), or without one while a session is
+/// open and the club lets players open the panel (`features.gpuPanel`). Refusals: `unauthorized` (a
+/// token that is wrong or expired), `forbidden` with `reason: noSession` (no token and no open
+/// session), `policyDenied` with `rule: features.gpuPanel` (the club turned it off for players).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SysGpuPanelsRequest {
+    /// Token from `sys.unlockAdmin`; `null` for a player.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admin_token: Option<String>,
+}
+
+/// Response of `sys.gpuPanels`: one entry per vendor of the PC's video cards (hardware inventory),
+/// none without.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SysGpuPanelsResponse {
+    /// The panels.
+    pub items: Vec<GpuPanelState>,
+}
+
 /// Request of `sys.hardware`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1328,6 +1393,36 @@ pub struct SysLogClientErrorRequest {
     /// Frontend route.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+}
+
+/// Request of `sys.openGpuPanel` (D-127), sent by the Shell right before it starts the panel
+/// itself, as the kiosk account (never elevated): the Agent checks who asks (as `sys.gpuPanels`),
+/// that the PC has a video card of that vendor and that the panel is installed, and lets the
+/// panel's processes past the process allow-list until it closes, the session ends or a session
+/// starts. Further refusals: `notFound` with `reason: noGpu` or `reason: notInstalled`, `conflict`
+/// with `reason: noKioskSession` (nobody is logged on to the kiosk).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SysOpenGpuPanelRequest {
+    /// Which panel.
+    pub kind: GpuPanelKind,
+    /// Token from `sys.unlockAdmin`; `null` for a player.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admin_token: Option<String>,
+}
+
+/// Response of `sys.openGpuPanel`: the Shell may start the panel now.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SysOpenGpuPanelResponse {
+    /// The panel.
+    pub kind: GpuPanelKind,
+    /// It runs already: the Shell brings its window forward instead of starting a second one.
+    pub already_open: bool,
+    /// Processes of the panel running now (empty when it is not running yet).
+    pub pids: Vec<i32>,
+    /// Allowed for the administrator (the PIN), not for a player.
+    pub by_admin: bool,
 }
 
 /// Request of `sys.ping`.
@@ -1377,6 +1472,31 @@ pub struct SysPowerRequest {
 pub struct SysResetProfileRequest {
     /// Token from `sys.unlockAdmin`.
     pub admin_token: String,
+}
+
+/// Request of `sys.saveGpuBaseline` from the administrator menu («Сохранить настройки видеокарты
+/// как стандарт ПК», D-127): the PC's NVIDIA settings (every 3D program profile, the display
+/// scaling) become the baseline the Agent puts back at the first start after every boot. Requires
+/// an unexpired `sys.unlockAdmin` token (`unauthorized`). `notFound` with `reason: noGpu` on a PC
+/// without an NVIDIA card.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SysSaveGpuBaselineRequest {
+    /// Token from `sys.unlockAdmin`.
+    pub admin_token: String,
+}
+
+/// Response of `sys.saveGpuBaseline`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SysSaveGpuBaselineResponse {
+    /// When the baseline was taken.
+    #[serde(with = "crate::wire::ts")]
+    pub captured_at: DateTime<Utc>,
+    /// NVIDIA's 3D settings database is in it (the driver's API answered).
+    pub driver_settings: bool,
+    /// Display scaling values in it.
+    pub display_values: i32,
 }
 
 /// Request of `sys.setLocale`.
@@ -2875,6 +2995,9 @@ agent_commands! {
     SysAdminExit => names::sys::ADMIN_EXIT, Hello;
     SysStaffSignIn => names::sys::STAFF_SIGN_IN, Hello;
     SysResetProfile => names::sys::RESET_PROFILE, Hello;
+    SysGpuPanels => names::sys::GPU_PANELS, Hello;
+    SysOpenGpuPanel => names::sys::OPEN_GPU_PANEL, Hello;
+    SysSaveGpuBaseline => names::sys::SAVE_GPU_BASELINE, Hello;
     SysLogClientError => names::sys::LOG_CLIENT_ERROR, Hello;
     SysAckAdminMessage => names::sys::ACK_ADMIN_MESSAGE, Hello;
     PolicyGet => names::policy::GET, Hello;
@@ -3287,7 +3410,7 @@ mod tests {
 
     #[test]
     fn agent_command_table_matches_ipc_protocol() {
-        assert_eq!(AgentCommand::ALL.len(), 73);
+        assert_eq!(AgentCommand::ALL.len(), 76);
         let expected: &[&str] = &[
             "auth.hello",
             "auth.login",
@@ -3356,6 +3479,9 @@ mod tests {
             "sys.adminExit",
             "sys.staffSignIn",
             "sys.resetProfile",
+            "sys.gpuPanels",
+            "sys.openGpuPanel",
+            "sys.saveGpuBaseline",
             "sys.logClientError",
             "sys.ackAdminMessage",
             "policy.get",

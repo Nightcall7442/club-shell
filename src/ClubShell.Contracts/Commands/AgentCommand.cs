@@ -210,6 +210,15 @@ public enum AgentCommand
     /// <summary><c>sys.staffSignIn</c></summary>
     SysStaffSignIn,
 
+    /// <summary><c>sys.gpuPanels</c></summary>
+    SysGpuPanels,
+
+    /// <summary><c>sys.openGpuPanel</c></summary>
+    SysOpenGpuPanel,
+
+    /// <summary><c>sys.saveGpuBaseline</c></summary>
+    SysSaveGpuBaseline,
+
     /// <summary><c>sys.logClientError</c></summary>
     SysLogClientError,
 
@@ -329,6 +338,9 @@ public static class AgentCommands
         AgentCommand.SysUnlockAdmin => IpcMessages.Sys.UnlockAdmin,
         AgentCommand.SysAdminExit => IpcMessages.Sys.AdminExit,
         AgentCommand.SysStaffSignIn => IpcMessages.Sys.StaffSignIn,
+        AgentCommand.SysGpuPanels => IpcMessages.Sys.GpuPanels,
+        AgentCommand.SysOpenGpuPanel => IpcMessages.Sys.OpenGpuPanel,
+        AgentCommand.SysSaveGpuBaseline => IpcMessages.Sys.SaveGpuBaseline,
         AgentCommand.SysLogClientError => IpcMessages.Sys.LogClientError,
         AgentCommand.SysAckAdminMessage => IpcMessages.Sys.AckAdminMessage,
         AgentCommand.PolicyGet => IpcMessages.Policy.Get,

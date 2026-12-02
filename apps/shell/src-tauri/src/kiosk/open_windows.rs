@@ -690,6 +690,25 @@ mod tests {
     }
 
     #[test]
+    fn the_video_card_panel_is_a_program_alt_tab_lists() {
+        // D-127: a player-opened panel is switched to like any program.
+        let nvcp = window(
+            2,
+            8,
+            "Панель управления NVIDIA",
+            r"C:\Program Files\WindowsApps\NVIDIACorp.NVIDIAControlPanel_8.1.964.0_x64__56jybvy8sckqj\nvcplui.exe",
+        );
+        assert!(is_program_window(&nvcp, SHELL));
+        let amd = window(
+            3,
+            9,
+            "AMD Software",
+            r"C:\Program Files\AMD\CNext\CNext\RadeonSoftware.exe",
+        );
+        assert!(is_program_window(&amd, SHELL));
+    }
+
+    #[test]
     fn only_what_the_taskbar_would_show_counts() {
         let discord = window(1, 7, "Discord", r"C:\Users\club\Discord\Discord.exe");
         assert!(is_program_window(&discord, SHELL));

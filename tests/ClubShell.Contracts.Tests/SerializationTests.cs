@@ -380,6 +380,21 @@ public sealed class SerializationTests
     }
 
     [Fact]
+    public void Gpu_panel_messages_have_their_wire_shape()
+    {
+        // D-127: a player's request carries no token at all; the administrator's carries the PIN's.
+        JsonDefaults.Serialize(new SysOpenGpuPanelRequest(GpuPanelKind.Nvidia)).Should().Be("""{"kind":"nvidia"}""");
+        JsonDefaults.Serialize(new SysOpenGpuPanelRequest(GpuPanelKind.Amd, "t")).Should().Be("""{"kind":"amd","adminToken":"t"}""");
+        JsonDefaults.Deserialize<SysGpuPanelsRequest>("{}").Should().Be(new SysGpuPanelsRequest());
+        JsonDefaults.Serialize(new SysGpuPanelsResponse([new GpuPanelState(GpuPanelKind.Intel, true, false)]))
+            .Should().Be("""{"items":[{"kind":"intel","installed":true,"open":false,"players":false,"rolledBack":false}]}""");
+        JsonDefaults.Serialize(new SysOpenGpuPanelResponse(GpuPanelKind.Nvidia, true, [300], false))
+            .Should().Be("""{"kind":"nvidia","alreadyOpen":true,"pids":[300],"byAdmin":false}""");
+        AgentCommands.Parse("sys.openGpuPanel").Should().Be(AgentCommand.SysOpenGpuPanel);
+        AgentCommand.SysGpuPanels.RequiredAuth().Should().Be(IpcAuthLevel.Hello);
+    }
+
+    [Fact]
     public void Ping_is_answered_as_pong_with_the_same_id()
     {
         var ping = IpcEnvelope.Request(IpcMessages.Sys.Ping, new SysPingRequest(7, Ts), Ts);
