@@ -53,8 +53,8 @@ use parking_lot::Mutex;
 use tauri::async_runtime::JoinHandle;
 
 use super::focus_policy::{
-    classify, image_name, log_title, Action, Evidence, FocusPolicy, Foreground, GameProcesses,
-    Gate, Owner,
+    classify, image_name, is_foreign_launcher, is_launcher_helper, log_title, Action, Candidate,
+    Evidence, FocusPolicy, Foreground, GameProcesses, Gate, Owner, RAISE_SHOWN,
 };
 use super::open_windows::{
     all_windows, bring_to_front, is_minimized, program_windows, WindowDescriptor,
@@ -108,6 +108,13 @@ pub struct GameFront {
     episode: Mutex<Episode>,
     /// The foreground window last logged during the game ([`log_foreground_change`]).
     last_foreground: AtomicIsize,
+    /// The window of the game or a helper last seen in front, not minimized: iconic later, the player minimized it
+    /// ([`GameFront::minimized_leave`]).
+    last_game_side: AtomicIsize,
+    /// The process the Agent reported is a launcher (a "Steam" tile): its clients' windows are the game.
+    launcher_tile: AtomicBool,
+    /// Windows an automatic bring-to-front skipped, with why (logged once each).
+    skipped: Mutex<HashSet<(isize, &'static str)>>,
 }
 
 /// One stretch of the game not being in front (D-120).
@@ -141,6 +148,8 @@ pub(crate) struct Scene<'a> {
     pub own_pid: u32,
     pub shell_hwnd: isize,
     pub primary: Rect,
+    /// The process the Agent reported is a launcher: its clients' windows are the game ([`is_foreign_launcher`]).
+    pub launcher_tile: bool,
 }
 
 /// `outer` covers all of `inner`.
@@ -179,6 +188,7 @@ pub(crate) fn judge(scene: &Scene<'_>, family: &HashSet<u32>) -> Verdict {
             && !w.minimized
             && !w.no_activate
             && !w.tool_window
+            && !is_foreign_launcher(&w.exe_path, scene.launcher_tile)
     };
     // D-126: a launcher that stays open (the iCCup Launcher's window above war3.exe) is not the game on the screen: a
     // window of the family that covers the primary monitor wins over the front-most one.
@@ -290,16 +300,22 @@ impl GameFront {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.pid.store(0, Ordering::Release);
         *self.folder.lock() = None;
+        self.launcher_tile.store(false, Ordering::Release);
         self.policy.lock().reset();
         *self.episode.lock() = Episode::default();
         self.last_foreground.store(0, Ordering::Release);
+        self.last_game_side.store(0, Ordering::Release);
+        self.skipped.lock().clear();
     }
 
     /// `running` with `pid` (a successor replaces the target): waits for the game's window and brings it to the front.
     pub fn track(self: &Arc<Self>, pid: u32) {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.pid.store(pid, Ordering::Release);
-        *self.folder.lock() = process_path(pid).as_deref().and_then(own_folder);
+        let path = process_path(pid);
+        let launcher_tile = path.as_deref().is_some_and(is_launcher_helper);
+        self.launcher_tile.store(launcher_tile, Ordering::Release);
+        *self.folder.lock() = path.as_deref().and_then(own_folder);
         self.settle("running");
         let me = Arc::clone(self);
         tauri::async_runtime::spawn(async move { me.wait_game(generation, pid).await });
@@ -332,11 +348,94 @@ impl GameFront {
 
     /// The Shell's main window got the foreground during the game (D-123): what the policy makes of it, given the
     /// input at that moment and what holds the Shell in front regardless (`held`: the lock, a panel).
+    /// The window of the game or a helper that last had the foreground being minimized now (the player's minimize,
+    /// or D-120's display-mode change) counts too. Blocking: `IsIconic`, and the window list when it is.
     pub fn shell_focused(&self, evidence: Evidence, held: Option<&'static str>) -> Action {
         let held = held.or_else(|| self.is_recovering().then_some("watch"));
-        self.policy
+        let left = self.minimized_leave();
+        let action = self
+            .policy
             .lock()
-            .shell_focused(Instant::now(), evidence, held)
+            .shell_focused_after(Instant::now(), evidence, held, left);
+        if let Some((hwnd, topmost)) = left {
+            let by_player = self.policy.lock().is_player_minimized(hwnd);
+            log_minimized_leave(hwnd, topmost, by_player);
+        }
+        action
+    }
+
+    /// The window of the game or a helper last seen in front is iconic now: (`hwnd`, topmost), once. Blocking.
+    fn minimized_leave(&self) -> Option<(isize, bool)> {
+        let hwnd = self.last_game_side.load(Ordering::Acquire);
+        if hwnd == 0 || !is_minimized(hwnd) {
+            return None;
+        }
+        if self
+            .last_game_side
+            .compare_exchange(hwnd, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return None;
+        }
+        let topmost = all_windows()
+            .iter()
+            .find(|w| w.hwnd == hwnd)
+            .is_some_and(|w| w.topmost);
+        Some((hwnd, topmost))
+    }
+
+    /// The watch's look at a minimize (the foreground may stay on the minimized window: no focus event). Blocking.
+    fn note_minimized_leave(&self) {
+        if let Some((hwnd, topmost)) = self.minimized_leave() {
+            let by_player = self
+                .policy
+                .lock()
+                .left_by_minimize(Instant::now(), hwnd, topmost);
+            log_minimized_leave(hwnd, topmost, by_player);
+        }
+    }
+
+    /// The window an automatic bring-to-front raises for the game `pid`: its own windows first (Z order), then the
+    /// game's other processes'; the first the policy allows ([`FocusPolicy::may_raise`]: never a minimized window
+    /// unless D-120's, never a launcher's client the player did not launch). Skips are logged once per window.
+    fn pick_window<'a>(
+        &self,
+        windows: &'a [WindowDescriptor],
+        pid: u32,
+        game: &GameProcesses,
+        by: &'static str,
+    ) -> Option<&'a WindowDescriptor> {
+        let now = Instant::now();
+        let launcher_tile = self.launcher_tile.load(Ordering::Acquire);
+        let policy = self.policy.lock();
+        let ordered = windows.iter().filter(|w| w.pid == pid).chain(
+            windows
+                .iter()
+                .filter(|w| w.pid != pid && game.is_game(w.pid, &w.exe_path)),
+        );
+        for w in ordered {
+            let candidate = Candidate {
+                hwnd: w.hwnd,
+                pid: w.pid,
+                exe_path: &w.exe_path,
+                minimized: w.minimized,
+                topmost: w.topmost,
+            };
+            match policy.may_raise(now, &candidate, launcher_tile) {
+                Ok(why) => {
+                    if why != RAISE_SHOWN {
+                        tracing::info!(by, pid = w.pid, hwnd = w.hwnd, iconic = w.minimized, topmost = w.topmost, title = %log_title(&w.title), reason = why, "window restored automatically");
+                    }
+                    return Some(w);
+                }
+                Err(why) => {
+                    if self.skipped.lock().insert((w.hwnd, why)) {
+                        tracing::info!(by, pid = w.pid, hwnd = w.hwnd, iconic = w.minimized, topmost = w.topmost, process = %image_name(&w.exe_path), title = %log_title(&w.title), reason = why, "window not raised automatically");
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// The game's processes now: the family of `roots` (the reported pid with it) and the game's folder. Blocking.
@@ -442,11 +541,7 @@ impl GameFront {
             }
             // The reported process's own window first, then one of the processes it started (a launcher's game) or
             // of the game's folder.
-            let window = poll.windows.iter().find(|w| w.pid == pid).or_else(|| {
-                poll.windows
-                    .iter()
-                    .find(|w| game.is_game(w.pid, &w.exe_path))
-            });
+            let window = self.pick_window(&poll.windows, pid, &game, "wait");
             if let Some(window) = window {
                 if !found {
                     found = true;
@@ -493,15 +588,8 @@ impl GameFront {
                     return Err(owner);
                 }
                 let poll = Poll::take();
-                Ok(poll
-                    .windows
-                    .iter()
-                    .find(|w| w.pid == pid)
-                    .or_else(|| {
-                        poll.windows
-                            .iter()
-                            .find(|w| game.is_game(w.pid, &w.exe_path))
-                    })
+                Ok(worker
+                    .pick_window(&poll.windows, pid, &game, "reclaim")
                     .map(|w| (w.hwnd, w.pid, bring_to_front(w.hwnd, w.pid))))
             })
             .await;
@@ -510,7 +598,7 @@ impl GameFront {
             }
             match outcome {
                 Ok(Ok(Some((hwnd, owner, ok)))) => tracing::info!(pid, owner, hwnd, ok, "shell got the foreground during the game; game window brought back"),
-                Ok(Ok(None)) => tracing::info!(pid, "shell got the foreground during the game; the game has no window to bring back"),
+                Ok(Ok(None)) => tracing::info!(pid, "shell got the foreground during the game; the game has no window to bring back (none, minimized or a launcher's)"),
                 Ok(Err(owner)) => tracing::info!(pid, owner = owner.as_str(), "shell got the foreground during the game; the foreground moved on, nothing brought back"),
                 Err(_) => {}
             }
@@ -548,6 +636,7 @@ async fn watch_once(kiosk: &Arc<Kiosk>) {
         let shell_hwnd = kiosk.window.hwnd();
         let _ = tauri::async_runtime::spawn_blocking(move || {
             log_foreground_change(&front, game, shell_hwnd);
+            front.note_minimized_leave();
         })
         .await;
     }
@@ -567,10 +656,11 @@ async fn watch_once(kiosk: &Arc<Kiosk>) {
     roots.insert(game);
     let shell_hwnd = kiosk.window.hwnd();
     let fallback = kiosk.monitors.primary_rect();
+    let launcher_tile = front.launcher_tile.load(Ordering::Acquire);
     let worker = Arc::clone(&front);
     let Ok(look) = tauri::async_runtime::spawn_blocking(move || {
         let processes = worker.processes(&roots);
-        observe(&roots, &processes, shell_hwnd, fallback)
+        observe(&roots, launcher_tile, &processes, shell_hwnd, fallback)
     })
     .await
     else {
@@ -675,7 +765,13 @@ struct Look {
 
 /// The watch's look (blocking). Enumerates the windows only when the foreground is the Shell's, nobody's or
 /// minimized. A launcher helper's window in front counts as the game in front (D-123): it is never taken over.
-fn observe(roots: &HashSet<u32>, game: &GameProcesses, shell_hwnd: isize, fallback: Rect) -> Look {
+fn observe(
+    roots: &HashSet<u32>,
+    launcher_tile: bool,
+    game: &GameProcesses,
+    shell_hwnd: isize,
+    fallback: Rect,
+) -> Look {
     let own_pid = std::process::id();
     let foreground = foreground_window();
     let foreground_pid = if foreground == 0 {
@@ -724,6 +820,7 @@ fn observe(roots: &HashSet<u32>, game: &GameProcesses, shell_hwnd: isize, fallba
             own_pid,
             shell_hwnd,
             primary,
+            launcher_tile,
         },
         &family,
     );
@@ -771,8 +868,9 @@ fn log_foreground_change(front: &GameFront, game: u32, shell_hwnd: isize) {
     }
     let processes = front.processes(&HashSet::from([game]));
     let (fg, owner) = current_foreground(shell_hwnd, &processes);
-    if owner.is_game_side() {
-        front.policy.lock().game_in_front();
+    if owner.is_game_side() && !fg.minimized {
+        front.policy.lock().window_in_front(hwnd);
+        front.last_game_side.store(hwnd, Ordering::Release);
     }
     tracing::info!(
         game,
@@ -818,6 +916,21 @@ pub(crate) fn recover(
         std::thread::sleep(SWITCH_PAUSE);
     }
     bring_to_front(hwnd, pid)
+}
+
+/// Logs a minimize of the game's or a helper's window that took it out of the front.
+fn log_minimized_leave(hwnd: isize, topmost: bool, by_player: bool) {
+    if by_player {
+        tracing::info!(hwnd, iconic = true, topmost, reason = "minimized by the player", "the game's window was minimized; the shell keeps the foreground and does not restore it automatically");
+    } else {
+        tracing::info!(
+            hwnd,
+            iconic = true,
+            topmost,
+            reason = "display-mode change while settling (D-120)",
+            "an exclusive-fullscreen game's window minimized while it settles; it may be restored"
+        );
+    }
 }
 
 /// Logs what is on the screen during a game (D-120): the foreground, whether a Direct3D game owns the display, the
@@ -1037,6 +1150,7 @@ mod tests {
             own_pid: OWN,
             shell_hwnd: SHELL,
             primary: SCREEN,
+            launcher_tile: false,
         }
     }
 
@@ -1206,6 +1320,42 @@ mod tests {
                 pid: LAUNCHER,
                 covers: false
             }
+        );
+    }
+
+    #[test]
+    fn a_launchers_client_is_not_the_game_on_the_screen() {
+        // Battle.net started war3's launcher; its window is up, war3 shows none: nothing to bring forward.
+        let battle = WindowDescriptor {
+            exe_path: r"C:\Program Files (x86)\Battle.net\Battle.net.exe".into(),
+            ..window(40, LAUNCHER, Rect::new(100, 100, 900, 700))
+        };
+        let windows = [shell(), battle.clone()];
+        assert_eq!(
+            judge(&scene(&windows, SHELL, OWN), &family()),
+            Verdict::NoWindow
+        );
+        // ... unless the player launched the launcher itself (a "Steam" tile).
+        let tile = Scene {
+            launcher_tile: true,
+            ..scene(&windows, SHELL, OWN)
+        };
+        assert!(matches!(
+            judge(&tile, &family()),
+            Verdict::Behind { hwnd: 40, .. }
+        ));
+        // A minimized game window is never the game on the screen.
+        let windows = [
+            shell(),
+            WindowDescriptor {
+                minimized: true,
+                topmost: true,
+                ..window(20, WAR3, SCREEN)
+            },
+        ];
+        assert_eq!(
+            judge(&scene(&windows, SHELL, OWN), &family()),
+            Verdict::NoWindow
         );
     }
 
