@@ -11,12 +11,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use clubshell_protocol::commands::{GpuPanelKind, GpuPanelState};
+use clubshell_protocol::error::ErrorCode;
 use clubshell_winutil::window::WindowInfo;
 use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::async_runtime::JoinHandle;
 
 use crate::kiosk::Kiosk;
+use crate::state::ShellError;
 
 /// How often the panel's windows are looked for.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -67,6 +70,11 @@ impl StorePackage {
     /// `PackageFamilyName!AppId`.
     pub fn aumid(&self) -> String {
         format!("{}_{}!{}", self.name, self.publisher_id, self.app)
+    }
+
+    /// `Name_PublisherId`.
+    pub fn family(&self) -> String {
+        format!("{}_{}", self.name, self.publisher_id)
     }
 
     /// `true` for a package full name of this package (`Name_Version_Arch_ResourceId_PublisherId`).
@@ -123,51 +131,178 @@ pub const PANELS: [PanelDef; 3] = [
     },
 ];
 
-/// `pc_gpu_panels` item.
+/// Where a panel was found ([`resolve`]), for the log and `pc_gpu_panels`.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Found {
+    /// The Store package is registered for this (kiosk) user: HKCU's package repository.
+    Registered,
+    /// Provisioned for all users (`Install-NVCP.ps1`, OEM images) but not registered in this profile yet — the kiosk
+    /// profile is reset after every session and a fresh one gets provisioned apps only some time after the logon.
+    Provisioned,
+    /// Staged on the PC (installed for another account, or staged without provisioning).
+    Staged,
+    /// In the machine's package repository (HKLM), not registered for this user.
+    Machine,
+    /// Its folder under `%ProgramFiles%\WindowsApps`.
+    PackageFolder,
+    /// The classic executable under `%ProgramFiles%`.
+    Classic,
+}
+
+/// What this PC has of the panels' Store packages: package full names (`Name_Version_Arch_ResourceId_PublisherId`) by
+/// source.
+#[derive(Clone, Debug, Default)]
+pub struct PackageSources {
+    /// Registered for the current user (HKCU package repository).
+    pub registered: Vec<String>,
+    /// Provisioned for all users (`AppxAllUserStore\Applications`).
+    pub provisioned: Vec<String>,
+    /// Staged on the machine (`AppxAllUserStore\Staged`).
+    pub staged: Vec<String>,
+    /// The machine's package repository (HKLM).
+    pub machine: Vec<String>,
+    /// Folder names under `%ProgramFiles%\WindowsApps` (usually not listable by a standard user).
+    pub folders: Vec<String>,
+}
+
+impl PackageSources {
+    /// The first place that has `store`'s package, best first: registered for the user, then anything that is on the
+    /// PC and can be registered for the user without an administrator.
+    pub fn find(&self, store: &StorePackage) -> Option<Found> {
+        let has = |list: &[String]| list.iter().any(|p| store.matches(p));
+        if has(&self.registered) {
+            Some(Found::Registered)
+        } else if has(&self.provisioned) {
+            Some(Found::Provisioned)
+        } else if has(&self.staged) {
+            Some(Found::Staged)
+        } else if has(&self.machine) {
+            Some(Found::Machine)
+        } else if has(&self.folders) {
+            Some(Found::PackageFolder)
+        } else {
+            None
+        }
+    }
+
+    /// This PC's panel packages, read as the current user.
+    pub fn here() -> Self {
+        fn only_panels(list: Vec<String>) -> Vec<String> {
+            list.into_iter()
+                .filter(|name| {
+                    PANELS
+                        .iter()
+                        .filter_map(|d| d.store.as_ref())
+                        .any(|s| s.matches(name))
+                })
+                .collect()
+        }
+        Self {
+            registered: only_panels(native::registered_packages()),
+            provisioned: only_panels(native::machine_subkeys(PROVISIONED_KEY)),
+            staged: only_panels(native::machine_subkeys(STAGED_KEY)),
+            machine: only_panels(native::machine_subkeys(MACHINE_PACKAGES_KEY)),
+            folders: only_panels(windows_apps_folders()),
+        }
+    }
+}
+
+/// Packages provisioned for every new and existing account (HKLM).
+pub const PROVISIONED_KEY: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications";
+/// Packages staged on the machine (HKLM).
+pub const STAGED_KEY: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Staged";
+/// The machine-wide package repository (HKLM), one sub-key per package on the PC.
+pub const MACHINE_PACKAGES_KEY: &str = r"SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\PackageRepository\Packages";
+
+fn windows_apps_folders() -> Vec<String> {
+    let Some(dir) = program_files().map(|p| p.join("WindowsApps")) else {
+        return Vec::new();
+    };
+    // A standard user may not list WindowsApps: then this source is just empty.
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A panel found on this PC and how.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuPanelInfo {
     pub vendor: GpuVendor,
     pub name: &'static str,
+    pub found: Found,
 }
 
 /// How a panel is started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Launch {
-    Store { aumid: String },
+    /// A packaged app by its AUMID; `registered: false` — it is registered for the user (by family name) first.
+    Store {
+        aumid: String,
+        family: String,
+        registered: bool,
+    },
     Exe(PathBuf),
 }
 
-/// The packaged app when it is registered for the user (current drivers), else the classic executable when present.
+/// The panel to start and where it was found: the Store app registered for the user (current drivers), else the
+/// classic executable, else a Store package that is on the PC (provisioned, staged, its folder), registered for the
+/// user when it starts.
 pub fn resolve(
     def: &PanelDef,
-    packages: &[String],
+    packages: &PackageSources,
     program_files: Option<&Path>,
     exists: impl Fn(&Path) -> bool,
-) -> Option<Launch> {
-    if let Some(store) = &def.store {
-        if packages.iter().any(|p| store.matches(p)) {
-            return Some(Launch::Store {
+) -> Option<(Launch, Found)> {
+    let store = def
+        .store
+        .as_ref()
+        .and_then(|store| packages.find(store).map(|found| (store, found)));
+    let launch_store = |store: &StorePackage, found: Found| {
+        (
+            Launch::Store {
                 aumid: store.aumid(),
-            });
-        }
+                family: store.family(),
+                registered: found == Found::Registered,
+            },
+            found,
+        )
+    };
+    if let Some((store, Found::Registered)) = store {
+        return Some(launch_store(store, Found::Registered));
     }
-    let path = program_files?.join(def.exe?);
-    exists(&path).then_some(Launch::Exe(path))
+    let classic = program_files
+        .zip(def.exe)
+        .map(|(pf, exe)| pf.join(exe))
+        .filter(|path| exists(path));
+    if let Some(path) = classic {
+        return Some((Launch::Exe(path), Found::Classic));
+    }
+    store.map(|(store, found)| launch_store(store, found))
 }
 
 /// Every panel [`resolve`] finds.
 pub fn installed(
-    packages: &[String],
+    packages: &PackageSources,
     program_files: Option<&Path>,
     exists: impl Fn(&Path) -> bool,
 ) -> Vec<GpuPanelInfo> {
     PANELS
         .iter()
-        .filter(|def| resolve(def, packages, program_files, &exists).is_some())
-        .map(|def| GpuPanelInfo {
-            vendor: def.vendor,
-            name: def.title,
+        .filter_map(|def| {
+            resolve(def, packages, program_files, &exists).map(|(_, found)| GpuPanelInfo {
+                vendor: def.vendor,
+                name: def.title,
+                found,
+            })
         })
         .collect()
 }
@@ -181,20 +316,148 @@ fn program_files() -> Option<PathBuf> {
 /// [`installed`] on this PC.
 pub fn installed_here() -> Vec<GpuPanelInfo> {
     installed(
-        &native::registered_packages(),
+        &PackageSources::here(),
         program_files().as_deref(),
         Path::is_file,
     )
 }
 
 /// [`resolve`] on this PC.
-pub fn resolve_here(vendor: GpuVendor) -> Option<Launch> {
+pub fn resolve_here(vendor: GpuVendor) -> Option<(Launch, Found)> {
     resolve(
         vendor.panel(),
-        &native::registered_packages(),
+        &PackageSources::here(),
         program_files().as_deref(),
         Path::is_file,
     )
+}
+
+// ───────────────────────────── what the player is told ─────────────────────────────
+
+/// Why the player's button would not open the panel (`pc_gpu_panels`; the same reasons come back from
+/// `pc_gpu_panel_open` as `details.reason`).
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Blocked {
+    /// No session is open.
+    NoSession,
+    /// The club does not let players open the panel (`features.gpuPanel`).
+    NotAllowed,
+    /// AMD's / Intel's panel without the owner's second switch.
+    OtherVendors,
+    /// Neither the Shell nor the Agent found it on the PC.
+    NotInstalled,
+}
+
+impl Blocked {
+    /// Wire name (`details.reason`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoSession => "noSession",
+            Self::NotAllowed => "notAllowed",
+            Self::OtherVendors => "otherVendors",
+            Self::NotInstalled => "notInstalled",
+        }
+    }
+}
+
+/// The Agent's answer to `sys.gpuPanels` for the player.
+#[derive(Clone, Copy, Debug)]
+pub enum AgentView<'a> {
+    Items(&'a [GpuPanelState]),
+    Refused(Blocked),
+    /// No answer (offline, timeout, another error) or an Agent before D-127.
+    Unknown,
+}
+
+/// `pc_gpu_panels` item: every vendor's panel, what is known of it, and why it would not open. The UI shows the button
+/// for the PC's card whatever `installed` says; the click tells the player why it cannot open.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuPanelStatus {
+    pub vendor: GpuVendor,
+    pub name: &'static str,
+    /// Found by the Shell or the Agent.
+    pub installed: bool,
+    /// How the Shell found it (`null`: it did not).
+    pub found: Option<Found>,
+    /// The Agent lets the player open it now; `null` when the Agent did not answer.
+    pub players: Option<bool>,
+    /// Why the button would not open it; `null` when nothing is known to stop it.
+    pub blocked: Option<Blocked>,
+}
+
+/// One [`GpuPanelStatus`] per vendor, NVIDIA first.
+pub fn statuses(local: &[GpuPanelInfo], agent: AgentView<'_>) -> Vec<GpuPanelStatus> {
+    PANELS
+        .iter()
+        .map(|def| {
+            let found = local
+                .iter()
+                .find(|p| p.vendor == def.vendor)
+                .map(|p| p.found);
+            let item = match agent {
+                AgentView::Items(items) => items.iter().find(|i| i.kind == kind_of(def.vendor)),
+                _ => None,
+            };
+            let installed = found.is_some() || item.is_some_and(|i| i.installed);
+            let players = match agent {
+                AgentView::Items(_) => Some(item.is_some_and(|i| i.players)),
+                AgentView::Refused(_) => Some(false),
+                AgentView::Unknown => None,
+            };
+            let blocked = match agent {
+                AgentView::Refused(reason) => Some(reason),
+                AgentView::Items(_) if players == Some(false) => {
+                    Some(if def.vendor == GpuVendor::Nvidia {
+                        Blocked::NotAllowed
+                    } else {
+                        Blocked::OtherVendors
+                    })
+                }
+                _ if !installed => Some(Blocked::NotInstalled),
+                _ => None,
+            };
+            GpuPanelStatus {
+                vendor: def.vendor,
+                name: def.title,
+                installed,
+                found,
+                players,
+                blocked,
+            }
+        })
+        .collect()
+}
+
+/// The wire kind of a vendor.
+pub fn kind_of(vendor: GpuVendor) -> GpuPanelKind {
+    match vendor {
+        GpuVendor::Nvidia => GpuPanelKind::Nvidia,
+        GpuVendor::Amd => GpuPanelKind::Amd,
+        GpuVendor::Intel => GpuPanelKind::Intel,
+    }
+}
+
+/// What the Agent's refusal of `sys.gpuPanels` / `sys.openGpuPanel` means for the player, when it is a known reason.
+pub fn blocked_by(code: ErrorCode, details: Option<&serde_json::Value>) -> Option<Blocked> {
+    let field = |name: &str| details.and_then(|d| d.get(name)).and_then(|v| v.as_str());
+    match (code, field("reason"), field("rule")) {
+        (ErrorCode::Forbidden, Some("noSession"), _) => Some(Blocked::NoSession),
+        (ErrorCode::PolicyDenied, _, Some("features.gpuPanel")) => Some(Blocked::NotAllowed),
+        (ErrorCode::PolicyDenied, _, Some("games.gpuPanel.otherVendorsForPlayers")) => {
+            Some(Blocked::OtherVendors)
+        }
+        (ErrorCode::NotFound, Some("notInstalled"), _) => Some(Blocked::NotInstalled),
+        _ => None,
+    }
+}
+
+/// `internal` with `details: { reason: "launchFailed", error }`: the panel was allowed and found but Windows did not
+/// start it; `error` carries Windows' message and code for the player and the log.
+pub fn launch_failed(error: String) -> ShellError {
+    ShellError::internal(format!("the graphics panel did not start: {error}"))
+        .with_details(serde_json::json!({ "reason": "launchFailed", "error": error }))
 }
 
 // ───────────────────────────── watching the panel ─────────────────────────────
@@ -424,13 +687,16 @@ fn find_panel_windows(targets: &PanelTargets) -> Vec<isize> {
 
 #[cfg(windows)]
 pub(super) mod native {
-    use windows::core::{PCWSTR, PWSTR};
+    use windows::core::{HSTRING, PCWSTR, PWSTR};
+    use windows::Foundation::Collections::IIterable;
+    use windows::Management::Deployment::{DeploymentOptions, PackageManager, PackageVolume};
     use windows::Win32::Foundation::{
         CloseHandle, BOOL, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, LPARAM, WPARAM,
     };
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER};
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        KEY_READ, KEY_WOW64_64KEY,
     };
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -441,29 +707,29 @@ pub(super) mod native {
     };
     use windows::Win32::UI::WindowsAndMessaging::{IsIconic, PostMessageW, WM_CLOSE};
 
-    use super::{find_panel_windows, Launch, PanelTargets, PACKAGES_KEY};
-    use crate::state::{CmdResult, ShellError};
+    use super::{find_panel_windows, launch_failed, Launch, PanelTargets, PACKAGES_KEY};
+    use crate::state::CmdResult;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// Package full names registered for the current user (empty when the key cannot be read).
-    pub fn registered_packages() -> Vec<String> {
-        let path = wide(PACKAGES_KEY);
+    /// Sub-key names of `path` under `root` (empty when the key cannot be read).
+    fn subkeys(root: HKEY, path: &str) -> Vec<String> {
+        let path_w = wide(path);
         let mut key = HKEY::default();
-        // SAFETY: `path` is NUL-terminated; `key` receives a handle closed below.
+        // SAFETY: `path_w` is NUL-terminated; `key` receives a handle closed below.
         let opened = unsafe {
             RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(path.as_ptr()),
+                root,
+                PCWSTR(path_w.as_ptr()),
                 0,
-                KEY_READ,
+                KEY_READ | KEY_WOW64_64KEY,
                 &mut key,
             )
         };
         if opened != ERROR_SUCCESS {
-            tracing::debug!(code = opened.0, "package repository key not readable");
+            tracing::debug!(code = opened.0, path, "package key not readable");
             return Vec::new();
         }
         let mut names = Vec::new();
@@ -497,31 +763,90 @@ pub(super) mod native {
         names
     }
 
-    /// Starts the panel; the pid when known. A packaged app needs a COM-initialised (STA) thread.
+    /// Package full names registered for the current user (empty when the key cannot be read).
+    pub fn registered_packages() -> Vec<String> {
+        subkeys(HKEY_CURRENT_USER, PACKAGES_KEY)
+    }
+
+    /// Sub-keys of an HKLM key (the provisioned / staged / machine package lists; readable by Users).
+    pub fn machine_subkeys(path: &str) -> Vec<String> {
+        subkeys(HKEY_LOCAL_MACHINE, path)
+    }
+
+    /// Registers a package that is on the PC (provisioned for all users, staged) for the current user, by family name —
+    /// what `Add-AppxPackage -RegisterByFamilyName -MainPackage` does; no administrator is needed for a package that is
+    /// already on the machine. Blocks until the deployment finishes.
+    fn register(family: &str) -> windows::core::Result<()> {
+        let manager = PackageManager::new()?;
+        manager
+            .RegisterPackageByFamilyNameAndOptionalPackagesAsync(
+                &HSTRING::from(family),
+                None::<&IIterable<HSTRING>>,
+                DeploymentOptions::None,
+                None::<&PackageVolume>,
+                None::<&IIterable<HSTRING>>,
+            )?
+            .get()?;
+        Ok(())
+    }
+
+    fn activate(aumid: &str) -> windows::core::Result<u32> {
+        // SAFETY: plain COM activation on a thread the caller initialised for COM.
+        let manager: IApplicationActivationManager =
+            unsafe { CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER) }?;
+        let id = wide(aumid);
+        // SAFETY: `id` is NUL-terminated and outlives the call; no arguments.
+        unsafe { manager.ActivateApplication(PCWSTR(id.as_ptr()), PCWSTR::null(), AO_NONE) }
+    }
+
+    /// Starts the panel; the pid when known. A packaged app needs a COM-initialised (STA) thread. A package that is on
+    /// the PC but not registered for the kiosk user (provisioned, the profile is fresh) is registered first; one the
+    /// registry called registered that still does not start is registered again and started once more.
     pub fn launch(launch: &Launch) -> CmdResult<Option<u32>> {
         match launch {
-            Launch::Store { aumid } => {
-                // SAFETY: plain COM activation on a thread the caller initialised for COM.
-                let manager: IApplicationActivationManager = unsafe {
-                    CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
+            Launch::Store {
+                aumid,
+                family,
+                registered,
+            } => {
+                let mut tried_register = false;
+                if !registered {
+                    tried_register = true;
+                    match register(family) {
+                        Ok(()) => tracing::info!(
+                            family,
+                            "graphics panel package registered for the kiosk user"
+                        ),
+                        Err(e) => {
+                            tracing::warn!(family, error = %e, "graphics panel package could not be registered for the kiosk user")
+                        }
+                    }
                 }
-                .map_err(|e| ShellError::internal(format!("ApplicationActivationManager: {e}")))?;
-                let id = wide(aumid);
-                // SAFETY: `id` is NUL-terminated and outlives the call; no arguments.
-                let pid = unsafe {
-                    manager.ActivateApplication(PCWSTR(id.as_ptr()), PCWSTR::null(), AO_NONE)
+                match activate(aumid) {
+                    Ok(pid) => Ok(Some(pid)),
+                    Err(first) if !tried_register => {
+                        tracing::warn!(aumid, error = %first, "graphics panel did not activate; registering it for the user and trying again");
+                        if let Err(e) = register(family) {
+                            tracing::warn!(family, error = %e, "graphics panel package could not be registered for the kiosk user");
+                        }
+                        activate(aumid).map(Some).map_err(|e| {
+                            launch_failed(format!("{aumid}: {e} (0x{:08X})", e.code().0))
+                        })
+                    }
+                    Err(e) => Err(launch_failed(format!(
+                        "{aumid}: {e} (0x{:08X})",
+                        e.code().0
+                    ))),
                 }
-                .map_err(|e| ShellError::internal(format!("cannot open {aumid}: {e}")))?;
-                Ok(Some(pid))
             }
             Launch::Exe(path) => {
                 let mut command = std::process::Command::new(path);
                 if let Some(dir) = path.parent() {
                     command.current_dir(dir);
                 }
-                let child = command.spawn().map_err(|e| {
-                    ShellError::internal(format!("cannot start {}: {e}", path.display()))
-                })?;
+                let child = command
+                    .spawn()
+                    .map_err(|e| launch_failed(format!("{}: {e}", path.display())))?;
                 Ok(Some(child.id()))
             }
         }
@@ -590,6 +915,10 @@ pub(super) mod native {
         Vec::new()
     }
 
+    pub fn machine_subkeys(_path: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     pub fn launch(_launch: &Launch) -> CmdResult<Option<u32>> {
         Err(ShellError::unsupported())
     }
@@ -634,11 +963,12 @@ mod tests {
         let json = serde_json::to_value(GpuPanelInfo {
             vendor: GpuVendor::Amd,
             name: "AMD Software",
+            found: Found::Classic,
         })
         .unwrap();
         assert_eq!(
             json,
-            serde_json::json!({ "vendor": "amd", "name": "AMD Software" })
+            serde_json::json!({ "vendor": "amd", "name": "AMD Software", "found": "classic" })
         );
     }
 
@@ -664,49 +994,61 @@ mod tests {
     #[test]
     fn resolve_prefers_the_store_app_then_the_classic_exe() {
         let pf = Path::new(r"C:\Program Files");
-        let packages = vec![
-            "Microsoft.WindowsCalculator_11.2405.2.0_x64__8wekyb3d8bbwe".to_owned(),
-            "NVIDIACorp.NVIDIAControlPanel_8.1.969.0_x64__56jybvy8sckqj".to_owned(),
-        ];
+        let nvcp = "NVIDIACorp.NVIDIAControlPanel_8.1.969.0_x64__56jybvy8sckqj".to_owned();
+        let registered = PackageSources {
+            registered: vec![
+                "Microsoft.WindowsCalculator_11.2405.2.0_x64__8wekyb3d8bbwe".to_owned(),
+                nvcp.clone(),
+            ],
+            ..PackageSources::default()
+        };
+        let none = PackageSources::default();
         let nothing_on_disk = |_: &Path| false;
+        let store = |registered: bool| Launch::Store {
+            aumid: "NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj!NVIDIACorp.NVIDIAControlPanel"
+                .into(),
+            family: "NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj".into(),
+            registered,
+        };
         assert_eq!(
             resolve(
                 GpuVendor::Nvidia.panel(),
-                &packages,
+                &registered,
                 Some(pf),
                 nothing_on_disk
             ),
-            Some(Launch::Store {
-                aumid: "NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj!NVIDIACorp.NVIDIAControlPanel"
-                    .into()
-            })
+            Some((store(true), Found::Registered))
         );
         let legacy = pf.join(r"NVIDIA Corporation\Control Panel Client\nvcplui.exe");
         let only_legacy = |p: &Path| p == legacy;
         assert_eq!(
-            resolve(GpuVendor::Nvidia.panel(), &[], Some(pf), only_legacy),
-            Some(Launch::Exe(legacy.clone()))
+            resolve(GpuVendor::Nvidia.panel(), &none, Some(pf), only_legacy),
+            Some((Launch::Exe(legacy.clone()), Found::Classic))
         );
         assert_eq!(
-            resolve(GpuVendor::Nvidia.panel(), &[], None, |_: &Path| true),
+            resolve(GpuVendor::Nvidia.panel(), &none, None, |_: &Path| true),
             None
         );
 
         let radeon = pf.join(r"AMD\CNext\CNext\RadeonSoftware.exe");
         let only_radeon = |p: &Path| p == radeon;
         assert_eq!(
-            installed(&[], Some(pf), only_radeon),
+            installed(&none, Some(pf), only_radeon),
             vec![GpuPanelInfo {
                 vendor: GpuVendor::Amd,
-                name: "AMD Software"
+                name: "AMD Software",
+                found: Found::Classic,
             }]
         );
-        assert!(installed(&[], Some(pf), nothing_on_disk).is_empty());
+        assert!(installed(&none, Some(pf), nothing_on_disk).is_empty());
         let all = installed(
-            &[
-                "AppUp.IntelGraphicsExperience_1.100.5536.0_x64__8j3eq9eme6ctt".to_owned(),
-                packages[1].clone(),
-            ],
+            &PackageSources {
+                registered: vec![
+                    "AppUp.IntelGraphicsExperience_1.100.5536.0_x64__8j3eq9eme6ctt".to_owned(),
+                    nvcp,
+                ],
+                ..PackageSources::default()
+            },
             Some(pf),
             only_radeon,
         );
@@ -714,6 +1056,206 @@ mod tests {
         assert_eq!(
             vendors,
             [GpuVendor::Nvidia, GpuVendor::Amd, GpuVendor::Intel]
+        );
+    }
+
+    /// The club's case: `Install-NVCP.ps1` provisioned NVIDIA's panel for all users, and the kiosk profile — reset after
+    /// every session — does not have it registered (yet). It is installed, and it is started by registering it first.
+    #[test]
+    fn a_provisioned_only_package_is_installed_and_registered_at_launch() {
+        let pf = Path::new(r"C:\Program Files");
+        let nvcp = "NVIDIACorp.NVIDIAControlPanel_8.1.969.0_x64__56jybvy8sckqj".to_owned();
+        let unregistered = Launch::Store {
+            aumid: "NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj!NVIDIACorp.NVIDIAControlPanel"
+                .into(),
+            family: "NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj".into(),
+            registered: false,
+        };
+        let cases = [
+            (
+                PackageSources {
+                    registered: vec![
+                        "Microsoft.WindowsCalculator_11.2405.2.0_x64__8wekyb3d8bbwe".into()
+                    ],
+                    provisioned: vec![nvcp.clone()],
+                    ..PackageSources::default()
+                },
+                Found::Provisioned,
+            ),
+            (
+                PackageSources {
+                    staged: vec![nvcp.clone()],
+                    ..PackageSources::default()
+                },
+                Found::Staged,
+            ),
+            (
+                PackageSources {
+                    machine: vec![nvcp.clone()],
+                    ..PackageSources::default()
+                },
+                Found::Machine,
+            ),
+            (
+                PackageSources {
+                    folders: vec![nvcp.clone()],
+                    ..PackageSources::default()
+                },
+                Found::PackageFolder,
+            ),
+        ];
+        for (sources, found) in cases {
+            assert_eq!(
+                resolve(GpuVendor::Nvidia.panel(), &sources, Some(pf), |_: &Path| {
+                    false
+                }),
+                Some((unregistered.clone(), found)),
+                "{found:?}"
+            );
+            assert_eq!(
+                installed(&sources, Some(pf), |_: &Path| false),
+                vec![GpuPanelInfo {
+                    vendor: GpuVendor::Nvidia,
+                    name: "NVIDIA Control Panel",
+                    found,
+                }]
+            );
+        }
+        // A classic install starts without registering anything: it wins over an unregistered package.
+        let legacy = pf.join(r"NVIDIA Corporation\Control Panel Client\nvcplui.exe");
+        let provisioned = PackageSources {
+            provisioned: vec![nvcp],
+            ..PackageSources::default()
+        };
+        assert_eq!(
+            resolve(
+                GpuVendor::Nvidia.panel(),
+                &provisioned,
+                Some(pf),
+                |p: &Path| p == legacy
+            ),
+            Some((Launch::Exe(legacy.clone()), Found::Classic))
+        );
+        // Another publisher's package of the same name is not NVIDIA's.
+        let fake = PackageSources {
+            provisioned: vec!["NVIDIACorp.NVIDIAControlPanel_8.1.969.0_x64__someoneelse".into()],
+            ..PackageSources::default()
+        };
+        assert!(installed(&fake, Some(pf), |_: &Path| false).is_empty());
+    }
+
+    fn agent_item(kind: GpuPanelKind, installed: bool, players: bool) -> GpuPanelState {
+        GpuPanelState {
+            kind,
+            installed,
+            open: false,
+            players,
+            rolled_back: kind == GpuPanelKind::Nvidia,
+        }
+    }
+
+    #[test]
+    fn statuses_say_why_a_panel_would_not_open_and_never_drop_one() {
+        let nvidia_local = [GpuPanelInfo {
+            vendor: GpuVendor::Nvidia,
+            name: "NVIDIA Control Panel",
+            found: Found::Provisioned,
+        }];
+        // Found by the Shell, allowed by the Agent: nothing stops it.
+        let agent = [
+            agent_item(GpuPanelKind::Nvidia, false, true),
+            agent_item(GpuPanelKind::Amd, true, false),
+        ];
+        let all = statuses(&nvidia_local, AgentView::Items(&agent));
+        assert_eq!(
+            all.len(),
+            3,
+            "every vendor, the UI matches them to the card"
+        );
+        assert_eq!(all[0].vendor, GpuVendor::Nvidia);
+        assert!(all[0].installed);
+        assert_eq!(all[0].found, Some(Found::Provisioned));
+        assert_eq!(all[0].players, Some(true));
+        assert_eq!(all[0].blocked, None);
+        // AMD: installed per the Agent, but the owner's second switch is off.
+        assert!(all[1].installed);
+        assert_eq!(all[1].found, None);
+        assert_eq!(all[1].blocked, Some(Blocked::OtherVendors));
+        // Intel: no card per the Agent: not for players.
+        assert_eq!(all[2].players, Some(false));
+
+        // Neither side found it: not installed (the button still shows; the click says so).
+        let nothing = statuses(
+            &[],
+            AgentView::Items(&[agent_item(GpuPanelKind::Nvidia, false, true)]),
+        );
+        assert!(!nothing[0].installed);
+        assert_eq!(nothing[0].blocked, Some(Blocked::NotInstalled));
+        // Found by the Agent only (the kiosk's HKCU does not have it registered): installed.
+        let agent_only = statuses(
+            &[],
+            AgentView::Items(&[agent_item(GpuPanelKind::Nvidia, true, true)]),
+        );
+        assert!(agent_only[0].installed);
+        assert_eq!(agent_only[0].blocked, None);
+
+        // The Agent refused the list: its reason for every vendor.
+        let no_session = statuses(&nvidia_local, AgentView::Refused(Blocked::NoSession));
+        assert_eq!(no_session[0].blocked, Some(Blocked::NoSession));
+        assert_eq!(no_session[0].players, Some(false));
+        // No answer: what the Shell knows only.
+        let unknown = statuses(&nvidia_local, AgentView::Unknown);
+        assert_eq!(unknown[0].players, None);
+        assert_eq!(unknown[0].blocked, None);
+        assert_eq!(unknown[1].blocked, Some(Blocked::NotInstalled));
+
+        let json = serde_json::to_value(&all[0]).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "vendor": "nvidia", "name": "NVIDIA Control Panel", "installed": true,
+                "found": "provisioned", "players": true, "blocked": null
+            })
+        );
+    }
+
+    #[test]
+    fn agent_refusals_map_to_reasons() {
+        use serde_json::json;
+        assert_eq!(
+            blocked_by(
+                ErrorCode::Forbidden,
+                Some(&json!({ "reason": "noSession" }))
+            ),
+            Some(Blocked::NoSession)
+        );
+        assert_eq!(
+            blocked_by(
+                ErrorCode::PolicyDenied,
+                Some(&json!({ "rule": "features.gpuPanel" }))
+            ),
+            Some(Blocked::NotAllowed)
+        );
+        assert_eq!(
+            blocked_by(
+                ErrorCode::PolicyDenied,
+                Some(&json!({ "rule": "games.gpuPanel.otherVendorsForPlayers" }))
+            ),
+            Some(Blocked::OtherVendors)
+        );
+        assert_eq!(
+            blocked_by(
+                ErrorCode::NotFound,
+                Some(&json!({ "reason": "notInstalled" }))
+            ),
+            Some(Blocked::NotInstalled)
+        );
+        assert_eq!(blocked_by(ErrorCode::Timeout, None), None);
+        assert_eq!(Blocked::NotInstalled.as_str(), "notInstalled");
+        let failed = launch_failed("x: Class not registered (0x80040154)".into());
+        assert_eq!(
+            failed.details.unwrap()["reason"],
+            serde_json::json!("launchFailed")
         );
     }
 
@@ -809,6 +1351,8 @@ mod tests {
     #[test]
     fn detection_reads_this_pc() {
         let packages = native::registered_packages();
+        let _ = native::machine_subkeys(PROVISIONED_KEY);
+        let _ = PackageSources::here();
         let panels = installed_here();
         if cfg!(windows) {
             assert!(packages.iter().all(|p| !p.is_empty()));

@@ -21,6 +21,20 @@
 //!   window of the game or of a helper is in front; at most [`AUTO_FRONT_MAX`] times per [`AUTO_FRONT_WINDOW`], and not
 //!   within [`PLAYER_BACKOFF`] of the player's choice. The game watch (D-120) asks the same budget, and acts on a
 //!   nobody's foreground only once it lasted two of its looks (a launcher handing over to the game passes through it).
+//! - **A minimized window is never restored by itself** ([`FocusPolicy::may_raise`], 1.0.34 fix): every automatic
+//!   bring-to-front (the reclaim, the watch, the wait for the game's window) skips an iconic window. The one exception
+//!   is D-120's: within the settle period, a *topmost* window of the game (Direct3D puts an exclusive-fullscreen
+//!   game's window in the topmost band, and the style stays while it is iconic) that the player did not minimize —
+//!   the display-mode change at launch minimized it. A Steam or launcher window is never topmost.
+//! - **Minimizing is the player leaving** ([`FocusPolicy::left_by_minimize`]): when the window of the game or of a
+//!   helper that last had the foreground is iconic now (the Shell or nobody got the foreground because of it), the
+//!   player left it — the Shell keeps the foreground (as after Alt+Tab to the Shell) and that window is never
+//!   brought back until it is in front again (the dock, the taskbar, Alt+Tab). Not within the settle period for a
+//!   topmost window (the D-120 exception above).
+//! - **A launcher's client is never raised by itself** (`steam.exe`, `steamwebhelper.exe`, Battle.net, Epic, EA,
+//!   Riot, …: an image of [`LAUNCHER_HELPERS`]): only the game's own windows are — unless the process the Agent
+//!   reported is itself a launcher (a "Steam" tile: Steam's windows are the game the player launched; the D-123 CEF
+//!   popup case keeps working for it, minimized windows still excepted).
 
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -243,6 +257,8 @@ pub enum Came {
     Click,
     /// Alt held: Windows' own switcher.
     AltTab,
+    /// The player minimized the game's (or a helper's) window ([`FocusPolicy::left_by_minimize`]).
+    Minimize,
 }
 
 impl Came {
@@ -251,6 +267,7 @@ impl Came {
             Self::Choice => "choice",
             Self::Click => "click",
             Self::AltTab => "alt+tab",
+            Self::Minimize => "minimize",
         }
     }
 }
@@ -335,6 +352,40 @@ pub struct FocusPolicy {
     auto: AutoFront,
     /// The watch's previous look saw a nobody's foreground.
     nobody_seen: bool,
+    /// Windows the player minimized (or that minimized themselves outside D-120's exception): never brought back
+    /// automatically until they are in front again.
+    player_minimized: HashSet<isize>,
+}
+
+/// A window an automatic bring-to-front might raise.
+#[derive(Clone, Copy, Debug)]
+pub struct Candidate<'a> {
+    pub hwnd: isize,
+    pub pid: u32,
+    /// Image path; empty when unknown.
+    pub exe_path: &'a str,
+    /// `IsIconic`.
+    pub minimized: bool,
+    /// `WS_EX_TOPMOST`: an exclusive-fullscreen Direct3D game's window.
+    pub topmost: bool,
+}
+
+/// Why a window may be raised automatically ([`FocusPolicy::may_raise`]).
+pub const RAISE_SHOWN: &str = "shown";
+/// D-120: an exclusive-fullscreen game minimized by the display-mode change while it settles.
+pub const RAISE_MODE_SWITCH: &str =
+    "exclusive-fullscreen game minimized by a display-mode change while settling";
+/// Why not: a launcher's client that the player did not launch.
+pub const SKIP_LAUNCHER: &str = "launcher client";
+/// Why not: the player minimized it.
+pub const SKIP_PLAYER_MINIMIZED: &str = "minimized by the player";
+/// Why not: it is minimized.
+pub const SKIP_MINIMIZED: &str = "minimized";
+
+/// `exe_path` is a launcher's client and the game the player launched is not a launcher (`launcher_tile`: the
+/// process the Agent reported is one): never raised automatically.
+pub fn is_foreign_launcher(exe_path: &str, launcher_tile: bool) -> bool {
+    !launcher_tile && is_launcher_helper(exe_path)
 }
 
 impl FocusPolicy {
@@ -373,6 +424,57 @@ impl FocusPolicy {
         self.nobody_seen = false;
     }
 
+    /// `hwnd` of the game or a helper is in front, not minimized: whatever minimized it, the player brought it back.
+    pub fn window_in_front(&mut self, hwnd: isize) {
+        self.player_minimized.remove(&hwnd);
+        self.game_in_front();
+    }
+
+    /// The window of the game or a helper that last had the foreground (`hwnd`, `topmost`) is iconic now. `true`:
+    /// the player left it (minimized it; the Shell or nobody got the foreground because of it) — the Shell keeps the
+    /// foreground as after the player's choice, and `hwnd` is never brought back automatically until it is in front
+    /// again. `false`: D-120's exception — a topmost (exclusive-fullscreen) window while the game settles, minimized by
+    /// the display-mode change.
+    pub fn left_by_minimize(&mut self, now: Instant, hwnd: isize, topmost: bool) -> bool {
+        if topmost && self.is_settling(now) && !self.player_minimized.contains(&hwnd) {
+            return false;
+        }
+        self.player_minimized.insert(hwnd);
+        self.player_chose_shell(now);
+        true
+    }
+
+    /// The player minimized `hwnd` ([`left_by_minimize`](Self::left_by_minimize)) and it was not in front since.
+    pub fn is_player_minimized(&self, hwnd: isize) -> bool {
+        self.player_minimized.contains(&hwnd)
+    }
+
+    /// Whether an automatic bring-to-front may raise `window` (`launcher_tile`: the process the Agent reported is a
+    /// launcher, [`is_foreign_launcher`]): `Ok(why)` or
+    /// `Err(why not)`. Never a launcher's client the player did not launch, never a window the player minimized, never
+    /// an iconic window — except D-120's: a topmost window of the game within the settle period.
+    pub fn may_raise(
+        &self,
+        now: Instant,
+        window: &Candidate<'_>,
+        launcher_tile: bool,
+    ) -> Result<&'static str, &'static str> {
+        if is_foreign_launcher(window.exe_path, launcher_tile) {
+            return Err(SKIP_LAUNCHER);
+        }
+        if self.player_minimized.contains(&window.hwnd) {
+            return Err(SKIP_PLAYER_MINIMIZED);
+        }
+        if !window.minimized {
+            return Ok(RAISE_SHOWN);
+        }
+        if window.topmost && self.is_settling(now) {
+            Ok(RAISE_MODE_SWITCH)
+        } else {
+            Err(SKIP_MINIMIZED)
+        }
+    }
+
     /// The foreground changed to `owner` during the game; `evidence` is the input at that moment (it matters only
     /// for the Shell's window), `held` what keeps the Shell in front regardless (the lock, a panel, the watch's own
     /// switch).
@@ -402,8 +504,25 @@ impl FocusPolicy {
         evidence: Evidence,
         held: Option<&'static str>,
     ) -> Action {
+        self.shell_focused_after(now, evidence, held, None)
+    }
+
+    /// [`shell_focused`](Self::shell_focused), `left`: the window of the game or a helper that last had the
+    /// foreground, iconic now (`hwnd`, `topmost`) — the player minimized it ([`left_by_minimize`](Self::left_by_minimize)).
+    pub fn shell_focused_after(
+        &mut self,
+        now: Instant,
+        evidence: Evidence,
+        held: Option<&'static str>,
+        left: Option<(isize, bool)>,
+    ) -> Action {
+        let minimized =
+            left.is_some_and(|(hwnd, topmost)| self.left_by_minimize(now, hwnd, topmost));
         if let Some(why) = held {
             return Action::Hold(why);
+        }
+        if minimized {
+            return Action::PlayerCame(Came::Minimize);
         }
         if self.has_player_choice() {
             return Action::PlayerCame(Came::Choice);
@@ -899,6 +1018,170 @@ mod tests {
         policy.player_chose_shell(now);
         policy.reset();
         assert!(!policy.is_settling(now) && !policy.has_player_choice());
+    }
+
+    const STEAM_MAIN: isize = 0x200;
+    const WAR3_WINDOW: isize = 0x300;
+
+    fn candidate(
+        hwnd: isize,
+        pid: u32,
+        exe: &str,
+        minimized: bool,
+        topmost: bool,
+    ) -> Candidate<'_> {
+        Candidate {
+            hwnd,
+            pid,
+            exe_path: exe,
+            minimized,
+            topmost,
+        }
+    }
+
+    #[test]
+    fn steam_minimized_by_the_player_is_never_restored() {
+        // 1.0.34-beta.2 on the test PC: the player minimizes Steam (a "Steam" tile), Windows activates the Shell's
+        // window, no button on the Shell, no Alt — 1.0.34 called that "the shell got the foreground without the
+        // player" and restored Steam at once.
+        let exe = r"G:\Steam\bin\cef\cef.win7x64\steamwebhelper.exe";
+        let start = Instant::now();
+        for settling in [false, true] {
+            let mut policy = FocusPolicy::default();
+            if settling {
+                policy.settle(start, Duration::from_secs(20));
+            }
+            policy.window_in_front(STEAM_MAIN);
+            let now = start + Duration::from_secs(3);
+            assert_eq!(
+                policy.shell_focused_after(now, no_input(), None, Some((STEAM_MAIN, false))),
+                Action::PlayerCame(Came::Minimize)
+            );
+            let steam = candidate(STEAM_MAIN, STEAMWEBHELPER, exe, true, false);
+            assert_eq!(
+                policy.may_raise(now, &steam, true),
+                Err(SKIP_PLAYER_MINIMIZED)
+            );
+            // The Shell's next focus events: the player's choice stands, nothing is reclaimed.
+            assert_eq!(
+                policy.shell_focused(now + Duration::from_secs(30), no_input(), None),
+                Action::PlayerCame(Came::Choice)
+            );
+            // A Steam popup taking the foreground meanwhile forgets the choice, never the minimize.
+            policy.game_in_front();
+            assert_eq!(
+                policy.may_raise(now + Duration::from_secs(60), &steam, true),
+                Err(SKIP_PLAYER_MINIMIZED)
+            );
+            // The player brings Steam back (the dock, Alt+Tab): it is the game again.
+            policy.window_in_front(STEAM_MAIN);
+            let shown = candidate(STEAM_MAIN, STEAMWEBHELPER, exe, false, false);
+            assert_eq!(policy.may_raise(now, &shown, true), Ok(RAISE_SHOWN));
+        }
+        // Any other iconic window (one that minimized itself, never seen in front) is not restored either.
+        let policy = FocusPolicy::default();
+        let other = candidate(0x201, STEAM, r"G:\Steam\steam.exe", true, false);
+        assert_eq!(policy.may_raise(start, &other, true), Err(SKIP_MINIMIZED));
+    }
+
+    #[test]
+    fn steam_losing_the_foreground_to_its_cef_popup_is_still_given_it_back() {
+        // D-123: steamwebhelper's popup takes the foreground and closes; the Shell's window gets it with no input. The
+        // popup is gone (not iconic), Steam's main window is shown: the Shell gives Steam the foreground back.
+        let game = steam_game();
+        let mut policy = FocusPolicy::default();
+        let start = Instant::now();
+        let popup = fg(
+            0x210,
+            STEAMWEBHELPER,
+            r"G:\Steam\bin\cef\cef.win7x64\steamwebhelper.exe",
+            "SDL_app",
+        );
+        let owner = classify(&popup, OWN, SHELL, &game);
+        assert_eq!(
+            policy.foreground(start, owner, no_input(), None),
+            Action::InGame
+        );
+        policy.window_in_front(popup.hwnd);
+        assert_eq!(
+            policy.shell_focused_after(start + Duration::from_millis(300), no_input(), None, None),
+            Action::Reclaim
+        );
+        let steam = candidate(
+            STEAM_MAIN,
+            STEAMWEBHELPER,
+            r"G:\Steam\bin\cef\cef.win7x64\steamwebhelper.exe",
+            false,
+            false,
+        );
+        assert_eq!(policy.may_raise(start, &steam, true), Ok(RAISE_SHOWN));
+    }
+
+    #[test]
+    fn warcraft_minimized_by_the_display_mode_change_at_launch_is_recovered() {
+        // D-120: war3.exe goes to exclusive fullscreen (its window topmost), the display mode changes, Windows
+        // minimizes it and activates the Shell — within the settle period that is not the player leaving.
+        let war3 = r"G:\Warcraft III\war3.exe";
+        let start = Instant::now();
+        let mut policy = FocusPolicy::default();
+        policy.settle(start, Duration::from_secs(20));
+        policy.window_in_front(WAR3_WINDOW);
+        let now = start + Duration::from_secs(2);
+        assert_eq!(
+            policy.shell_focused_after(now, no_input(), None, Some((WAR3_WINDOW, true))),
+            Action::Reclaim
+        );
+        let window = candidate(WAR3_WINDOW, GENERALS, war3, true, true);
+        assert_eq!(policy.may_raise(now, &window, false), Ok(RAISE_MODE_SWITCH));
+        // After the settle period an iconic game is the player's minimize.
+        let later = start + Duration::from_secs(21);
+        assert_eq!(policy.may_raise(later, &window, false), Err(SKIP_MINIMIZED));
+        assert!(policy.left_by_minimize(later, WAR3_WINDOW, true));
+        assert_eq!(
+            policy.may_raise(later, &window, false),
+            Err(SKIP_PLAYER_MINIMIZED)
+        );
+        // A windowed (not topmost) game minimized while settling is the player's too.
+        let mut policy = FocusPolicy::default();
+        policy.settle(start, Duration::from_secs(20));
+        let windowed = candidate(0x301, GENERALS, war3, true, false);
+        assert_eq!(policy.may_raise(now, &windowed, false), Err(SKIP_MINIMIZED));
+        assert!(policy.left_by_minimize(now, 0x301, false));
+    }
+
+    #[test]
+    fn a_launchers_client_is_never_raised_automatically() {
+        let start = Instant::now();
+        let mut policy = FocusPolicy::default();
+        policy.settle(start, Duration::from_secs(20));
+        for exe in [
+            r"G:\Steam\steam.exe",
+            r"G:\Steam\bin\cef\cef.win7x64\steamwebhelper.exe",
+            r"C:\Program Files (x86)\Battle.net\Battle.net.exe",
+            r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe",
+            r"C:\Program Files\Electronic Arts\EA Desktop\EA Desktop\EADesktop.exe",
+            r"C:\Riot Games\Riot Client\RiotClientServices.exe",
+            r"G:\Warcraft III\iCCup Launcher.exe",
+        ] {
+            for (minimized, topmost) in [(false, false), (true, true)] {
+                let window = candidate(0x400, 4242, exe, minimized, topmost);
+                assert_eq!(
+                    policy.may_raise(start, &window, false),
+                    Err(SKIP_LAUNCHER),
+                    "{exe}"
+                );
+            }
+            assert!(is_foreign_launcher(exe, false) && !is_foreign_launcher(exe, true));
+        }
+        // The game itself (CS2 launched through Steam) is.
+        let cs2 = candidate(
+            0x401,
+            1234,
+            r"D:\Games\cs2\game\bin\win64\cs2.exe",
+            false,
+            false,
+        );
+        assert_eq!(policy.may_raise(start, &cs2, false), Ok(RAISE_SHOWN));
     }
 
     #[test]

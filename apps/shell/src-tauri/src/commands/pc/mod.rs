@@ -29,7 +29,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use self::audio::{AudioDefaults, AudioOutputs};
 use self::baseline::{NativeBackend, Tracker};
-use self::gpu_panel::{GpuPanelInfo, GpuVendor, PanelHost};
+use self::gpu_panel::{AgentView, GpuPanelStatus, GpuVendor, PanelHost};
 use self::mouse::{MousePatch, MouseSettings};
 use crate::kiosk::Kiosk;
 use crate::state::{AppState, CmdResult, ShellError};
@@ -185,12 +185,15 @@ pub async fn pc_audio_set_output(
     .await
 }
 
-/// `pc_gpu_panels`: vendor panels installed for the kiosk user (the UI matches them against `sys_hardware`'s GPUs),
-/// only those the Agent lets the player open (D-127, `sys.gpuPanels` without a token: a session, the club's switch, and
-/// for AMD and Intel — whose settings are not rolled back at boot — the owner's second switch). Empty when the Agent
-/// refuses (no session, switched off); an Agent before D-127 is not asked.
+/// `pc_gpu_panels`: every vendor's panel for the player — found on this PC or not (the Shell as the kiosk user: Store
+/// package registered, provisioned or staged, classic install; or the Agent), whether the Agent lets the player open it
+/// (D-127, `sys.gpuPanels` without a token: a session, the club's switch, and for AMD and Intel — whose settings are not
+/// rolled back at boot — the owner's second switch) and, when not, why. The UI shows the button for the PC's card
+/// whenever the club allows it, and a click on a panel that cannot open says why; nothing is filtered out here. What
+/// was decided is logged at INFO whenever it changes (once per session in practice), so a missing button can be
+/// explained from the Shell log.
 #[tauri::command]
-pub async fn pc_gpu_panels(state: State<'_, AppState>) -> CmdResult<Vec<GpuPanelInfo>> {
+pub async fn pc_gpu_panels(state: State<'_, AppState>) -> CmdResult<Vec<GpuPanelStatus>> {
     let installed = blocking(|| Ok(gpu_panel::installed_here())).await?;
     let answer: CmdResult<SysGpuPanelsResponse> = state
         .agent
@@ -199,33 +202,34 @@ pub async fn pc_gpu_panels(state: State<'_, AppState>) -> CmdResult<Vec<GpuPanel
             &SysGpuPanelsRequest { admin_token: None },
         )
         .await;
-    match answer {
-        Ok(resp) => Ok(for_players(installed, &resp.items)),
-        Err(e)
-            if e.code == ErrorCode::NotFound
-                && e.details.as_ref().is_some_and(|d| {
-                    d.get("name").and_then(|n| n.as_str()) == Some(names::sys::GPU_PANELS)
-                }) =>
-        {
-            Ok(installed)
-        }
-        Err(e) => {
-            tracing::debug!(code = ?e.code, "graphics panels not offered to the player");
-            Ok(Vec::new())
-        }
-    }
+    let (view, agent_said) = match &answer {
+        Ok(resp) => (AgentView::Items(&resp.items), format!("{:?}", resp.items)),
+        Err(e) => match gpu_panel::blocked_by(e.code, e.details.as_ref()) {
+            Some(reason) => (
+                AgentView::Refused(reason),
+                format!("refused: {:?} {}", e.code, e.message),
+            ),
+            None => (
+                AgentView::Unknown,
+                format!("no answer: {:?} {}", e.code, e.message),
+            ),
+        },
+    };
+    let statuses = gpu_panel::statuses(&installed, view);
+    log_panels_once(format!(
+        "graphics panels for the player: shell found {installed:?}; agent {agent_said}; result {statuses:?}"
+    ));
+    Ok(statuses)
 }
 
-/// The installed panels a player may open according to the Agent.
-pub fn for_players(installed: Vec<GpuPanelInfo>, agent: &[GpuPanelState]) -> Vec<GpuPanelInfo> {
-    installed
-        .into_iter()
-        .filter(|p| {
-            agent
-                .iter()
-                .any(|a| a.kind == panel_kind(p.vendor) && a.players && a.installed)
-        })
-        .collect()
+/// Logs `line` at INFO unless it is what was logged last.
+fn log_panels_once(line: String) {
+    static LAST: parking_lot::Mutex<Option<String>> = parking_lot::const_mutex(None);
+    let mut last = LAST.lock();
+    if last.as_deref() != Some(line.as_str()) {
+        tracing::info!("{line}");
+        *last = Some(line);
+    }
 }
 
 /// `sys_save_gpu_baseline` → `sys.saveGpuBaseline` (D-127): «Сохранить настройки видеокарты как стандарт ПК» of the
@@ -349,11 +353,7 @@ pub async fn sys_open_gpu_panel(
 
 /// The wire kind of a vendor.
 pub fn panel_kind(vendor: GpuVendor) -> GpuPanelKind {
-    match vendor {
-        GpuVendor::Nvidia => GpuPanelKind::Nvidia,
-        GpuVendor::Amd => GpuPanelKind::Amd,
-        GpuVendor::Intel => GpuPanelKind::Intel,
-    }
+    gpu_panel::kind_of(vendor)
 }
 
 /// The Agent does not know `sys.openGpuPanel` (`notFound` with `details.name`): it predates D-127.
@@ -377,23 +377,39 @@ fn no_agent_answer(vendor: GpuVendor) -> SysOpenGpuPanelResponse {
 /// process, like a program the player started: the Shell does not take the screen back while it is open), the panel
 /// starts from the Shell process as the kiosk account, never elevated (a Store app through
 /// `IApplicationActivationManager`, which brings a running one forward; a classic one as a child), and its windows are
-/// watched: closed or minimized, the guard comes back and the Shell is on top. `notFound` when the panel is not
-/// installed for the kiosk account.
+/// watched: closed or minimized, the guard comes back and the Shell is on top. A Store package that is on the PC but not
+/// registered for the kiosk user (provisioned for all users, the profile is fresh) is registered first. `notFound` with
+/// `details.reason = notInstalled` when the panel is not on the PC; `internal` with `details.reason = launchFailed`
+/// (and Windows' error) when it did not start.
 async fn open_panel(
     kiosk: Arc<Kiosk>,
     vendor: GpuVendor,
     allowed: &SysOpenGpuPanelResponse,
     who: &'static str,
 ) -> CmdResult<()> {
-    let launch = blocking(move || Ok(gpu_panel::resolve_here(vendor)))
-        .await?
-        .ok_or_else(|| ShellError::not_found("graphics panel"))?;
+    let Some((launch, found)) = blocking(move || Ok(gpu_panel::resolve_here(vendor))).await? else {
+        tracing::warn!(
+            ?vendor,
+            who,
+            "graphics panel not found on this PC (no Store package registered, provisioned or staged, no classic install)"
+        );
+        return Err(ShellError::not_found("graphics panel").with_details(
+            serde_json::json!({ "reason": gpu_panel::Blocked::NotInstalled.as_str() }),
+        ));
+    };
     let running: Vec<u32> = allowed
         .pids
         .iter()
         .filter_map(|&p| u32::try_from(p).ok())
         .collect();
-    tracing::info!(?vendor, who, ?launch, ?running, "graphics panel opening");
+    tracing::info!(
+        ?vendor,
+        who,
+        ?launch,
+        ?found,
+        ?running,
+        "graphics panel opening"
+    );
     kiosk.begin_external_window();
     match com_call("gpu-panel", move || gpu_panel::native::launch(&launch)).await {
         Ok(pid) => {
@@ -515,45 +531,6 @@ fn now_unix() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn state(kind: GpuPanelKind, installed: bool, players: bool) -> GpuPanelState {
-        GpuPanelState {
-            kind,
-            installed,
-            open: false,
-            players,
-            rolled_back: kind == GpuPanelKind::Nvidia,
-        }
-    }
-
-    #[test]
-    fn players_see_only_what_the_agent_lets_them_open() {
-        let installed = vec![
-            GpuPanelInfo {
-                vendor: GpuVendor::Nvidia,
-                name: "NVIDIA Control Panel",
-            },
-            GpuPanelInfo {
-                vendor: GpuVendor::Amd,
-                name: "AMD Software",
-            },
-        ];
-        // AMD's settings are not rolled back: the owner's second switch is off.
-        let agent = [
-            state(GpuPanelKind::Nvidia, true, true),
-            state(GpuPanelKind::Amd, true, false),
-        ];
-        let shown = for_players(installed.clone(), &agent);
-        assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].vendor, GpuVendor::Nvidia);
-        // Not installed for the kiosk account as the Agent sees it, or no card of the vendor: nothing.
-        assert!(for_players(
-            installed.clone(),
-            &[state(GpuPanelKind::Nvidia, false, true)]
-        )
-        .is_empty());
-        assert!(for_players(installed, &[]).is_empty());
-    }
 
     #[test]
     fn an_agent_before_d127_is_told_by_its_unknown_message() {

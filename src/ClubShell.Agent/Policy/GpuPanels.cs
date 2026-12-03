@@ -123,6 +123,7 @@ public sealed class GpuPanelService : IProtectedProcesses, IDisposable
     private readonly bool _watch;
     private readonly object _gate = new();
     private Allowance? _open;
+    private string? _lastList;
     private bool _disposed;
 
     /// <summary>
@@ -193,6 +194,44 @@ public sealed class GpuPanelService : IProtectedProcesses, IDisposable
             && packageFullName.EndsWith("_" + publisher, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// The Store package of <paramref name="kind"/>'s panel and how it was found, or <see langword="null"/>: registered for the
+    /// kiosk account (<paramref name="userPackages"/>, its AppxAllUserStore key), else provisioned for every account
+    /// (<paramref name="provisioned"/>: AppxAllUserStore\Applications — the kiosk profile is reset after every session and a
+    /// fresh profile gets the provisioned apps registered only some time after the logon, or not at all when the profile was
+    /// deleted under Windows' feet), else staged on the machine (<paramref name="staged"/>), else a package folder under
+    /// WindowsApps that holds the panel's executable (<paramref name="folderHasImage"/>). A provisioned or staged package is
+    /// installed as far as the player is concerned: the Shell registers it for the kiosk account before it starts it.
+    /// </summary>
+    public static (string Package, string Source)? FindStorePackage(
+        GpuPanelKind kind,
+        IEnumerable<string>? userPackages,
+        IEnumerable<string>? provisioned,
+        IEnumerable<string>? staged,
+        string? folder,
+        bool folderHasImage,
+        string? who = null)
+    {
+        if (userPackages?.FirstOrDefault(n => IsPanelPackage(kind, n)) is { } registered)
+        {
+            return (registered, $"package {registered} registered for {who ?? "the kiosk account"}");
+        }
+
+        if (provisioned?.FirstOrDefault(n => IsPanelPackage(kind, n)) is { } forAll)
+        {
+            return (forAll, $"package {forAll} provisioned for all users (not registered for {who ?? "the kiosk account"} yet)");
+        }
+
+        if (staged?.FirstOrDefault(n => IsPanelPackage(kind, n)) is { } onMachine)
+        {
+            return (onMachine, $"package {onMachine} staged on the PC (not registered for {who ?? "the kiosk account"} yet)");
+        }
+
+        return folder is not null && folderHasImage
+            ? (Path.GetFileName(folder.TrimEnd('\\', '/')), $"package folder {folder}")
+            : null;
+    }
+
     /// <summary>Image name of <paramref name="kind"/>'s panel process.</summary>
     public static string ImageOf(GpuPanelKind kind) => kind switch
     {
@@ -261,23 +300,56 @@ public sealed class GpuPanelService : IProtectedProcesses, IDisposable
         return new GpuPanelCaller(false, string.IsNullOrEmpty(player) ? "the player" : $"player {player}");
     }
 
-    /// <summary><c>sys.gpuPanels</c>: the panels of this PC's video card vendors, whether each is installed and open.</summary>
+    /// <summary>
+    /// <c>sys.gpuPanels</c>: the panels of this PC's video card vendors, whether each is installed and open. Each answer that
+    /// differs from the last one is logged at Information (vendors, how each install was found, what players may open, or
+    /// why the player's list is refused), so a missing «Панель NVIDIA» button can be explained from the Agent log.
+    /// </summary>
     public async Task<SysGpuPanelsResponse> ListAsync(SysGpuPanelsRequest request, Func<string?, bool> adminTokenValid, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        _ = Authorize(request.AdminToken, adminTokenValid, _host.SessionOpen, _host.PlayersAllowed, _host.Player);
-        IReadOnlyList<GpuPanelKind> vendors = VendorsOf(await _host.GetGpusAsync(cancellationToken).ConfigureAwait(false));
+        try
+        {
+            _ = Authorize(request.AdminToken, adminTokenValid, _host.SessionOpen, _host.PlayersAllowed, _host.Player);
+        }
+        catch (IpcException ex)
+        {
+            LogListOnce($"Video card panels refused to {(string.IsNullOrEmpty(request.AdminToken) ? "the player" : "the administrator")}: {ex.Error.Code} {ex.Error.Message} (session open={_host.SessionOpen}, features.gpuPanel={_host.PlayersAllowed})");
+            throw;
+        }
+
+        IReadOnlyList<GpuInfo> gpus = await _host.GetGpusAsync(cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<GpuPanelKind> vendors = VendorsOf(gpus);
         int? session = _host.KioskSessionId;
         GpuPanelKind? open = OpenKind;
         bool players = _host.SessionOpen && _host.PlayersAllowed;
+        var installs = vendors.ToDictionary(kind => kind, kind => FindInstallSafe(kind, session));
         var items = vendors.Select(kind => new GpuPanelState(
             kind,
-            FindInstallSafe(kind, session) is not null,
+            installs[kind] is not null,
             open == kind,
             players && (kind == GpuPanelKind.Nvidia || _host.OtherVendorsForPlayers),
             kind == GpuPanelKind.Nvidia && _host.RollbackAtBoot)).ToArray();
-        _logger.LogDebug("Video card panels: {Panels}", items.Length == 0 ? "none (no NVIDIA, AMD or Intel card)" : string.Join(", ", items.Select(i => $"{i.Kind} installed={i.Installed} open={i.Open}")));
+        LogListOnce(items.Length == 0
+            ? $"Video card panels: none (cards: {(gpus.Count == 0 ? "none found" : string.Join("; ", gpus.Select(g => g.Model)))}; no NVIDIA, AMD or Intel card)"
+            : $"Video card panels (kiosk session {session?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"}, cards: {string.Join("; ", gpus.Select(g => g.Model))}): "
+                + string.Join(", ", items.Select(i => $"{i.Kind} installed={i.Installed} ({installs[i.Kind]?.Source ?? "not found"}) open={i.Open} players={i.Players}")));
         return new SysGpuPanelsResponse(items);
+    }
+
+    private void LogListOnce(string message)
+    {
+        lock (_gate)
+        {
+            if (string.Equals(_lastList, message, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _lastList = message;
+        }
+
+        _logger.LogInformation("{Panels}", message);
     }
 
     /// <summary>
@@ -677,9 +749,9 @@ public sealed class WindowsGpuPanelHost : IGpuPanelHost
     }
 
     /// <summary>
-    /// The Store package registered for the account of <paramref name="sessionId"/> (its AppxAllUserStore key; the kiosk
-    /// account's when nobody is logged on), its folder under WindowsApps. When the account's store cannot be read, a
-    /// package folder with the panel's executable decides.
+    /// The Store package for the account of <paramref name="sessionId"/> (the kiosk account's when nobody is logged on),
+    /// with its folder under WindowsApps: registered for the account, provisioned for all users or staged on the PC, or
+    /// a package folder with the panel's executable (<see cref="GpuPanelService.FindStorePackage"/>).
     /// </summary>
     private GpuPanelInstall? FindPackage(GpuPanelKind kind, int? sessionId, string image)
     {
@@ -687,19 +759,31 @@ public sealed class WindowsGpuPanelHost : IGpuPanelHost
         string? kioskSid = (_services.GetService(typeof(IKioskCredentials)) as IKioskCredentials)?.Sid;
         string? sid = SessionSid(sessionId) ?? (string.IsNullOrWhiteSpace(kioskSid) ? null : kioskSid);
         using RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
-        if (sid is not null)
-        {
-            using RegistryKey? user = hklm.OpenSubKey(AppxUserStore + "\\" + sid);
-            if (user is not null)
-            {
-                string? package = user.GetSubKeyNames().FirstOrDefault(n => GpuPanelService.IsPanelPackage(kind, n));
-                return package is null ? null : new GpuPanelInstall(kind, [image], folder, $"package {package} registered for {sid}");
-            }
-        }
+        string[]? user = sid is null ? null : SubKeys(hklm, AppxUserStore + "\\" + sid);
+        string[]? provisioned = SubKeys(hklm, AppxUserStore + "\\Applications");
+        string[]? staged = SubKeys(hklm, AppxUserStore + "\\Staged");
+        bool folderHasImage = folder is not null && FolderHasImage(folder, image);
+        (string Package, string Source)? found = GpuPanelService.FindStorePackage(kind, user, provisioned, staged, folder, folderHasImage, sid);
+        return found is { } f ? new GpuPanelInstall(kind, [image], folder, f.Source) : null;
+    }
 
-        return folder is not null && Directory.EnumerateFiles(folder, image, SearchOption.AllDirectories).Any()
-            ? new GpuPanelInstall(kind, [image], folder, $"package folder {folder}")
-            : null;
+    private static string[]? SubKeys(RegistryKey root, string path)
+    {
+        using RegistryKey? key = root.OpenSubKey(path);
+        return key?.GetSubKeyNames();
+    }
+
+    private static bool FolderHasImage(string folder, string image)
+    {
+        try
+        {
+            return Directory.EnumerateFiles(folder, image, SearchOption.AllDirectories).Any();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // SYSTEM can list WindowsApps; when it cannot, the package folder itself is the evidence.
+            return Directory.Exists(folder);
+        }
     }
 
     private static string? PackageFolder(GpuPanelKind kind)

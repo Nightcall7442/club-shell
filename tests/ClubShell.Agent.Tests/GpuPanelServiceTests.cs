@@ -57,6 +57,46 @@ public sealed class GpuPanelServiceTests
     }
 
     [Fact]
+    public void A_package_provisioned_for_all_users_counts_as_installed_before_the_kiosk_has_it_registered()
+    {
+        const string Nvcp = "NVIDIACorp.NVIDIAControlPanel_8.1.969.0_x64__56jybvy8sckqj";
+        string[] other = ["Microsoft.WindowsCalculator_11.2405.2.0_x64__8wekyb3d8bbwe"];
+
+        // The fresh kiosk profile has its own store key, without NVIDIA's panel in it yet: Install-NVCP.ps1 provisioned it.
+        var provisioned = GpuPanelService.FindStorePackage(GpuPanelKind.Nvidia, other, [Nvcp], null, null, false, "S-1-5-21-1");
+        provisioned.Should().NotBeNull();
+        provisioned!.Value.Package.Should().Be(Nvcp);
+        provisioned.Value.Source.Should().Contain("provisioned for all users");
+
+        // Registered for the account wins and says so.
+        GpuPanelService.FindStorePackage(GpuPanelKind.Nvidia, [Nvcp], [Nvcp], null, null, false)!.Value.Source.Should().Contain("registered for");
+
+        // Only staged on the PC, or only its folder under WindowsApps with nvcplui.exe in it: installed too.
+        GpuPanelService.FindStorePackage(GpuPanelKind.Nvidia, other, other, [Nvcp], null, false)!.Value.Source.Should().Contain("staged");
+        GpuPanelService.FindStorePackage(GpuPanelKind.Nvidia, other, null, null, NvidiaFolder, true)!.Value.Source.Should().Contain("package folder");
+
+        // Nothing anywhere (or a folder without the panel in it, or another vendor's package): not installed.
+        GpuPanelService.FindStorePackage(GpuPanelKind.Nvidia, other, other, other, NvidiaFolder, false).Should().BeNull();
+        GpuPanelService.FindStorePackage(GpuPanelKind.Nvidia, null, null, null, null, false).Should().BeNull();
+        GpuPanelService.FindStorePackage(GpuPanelKind.Intel, [Nvcp], [Nvcp], [Nvcp], null, false).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task The_players_list_says_installed_and_allowed_for_a_provisioned_panel()
+    {
+        _host.SessionOpen = true;
+        _host.Source = "package NVIDIACorp.NVIDIAControlPanel_8.1.969.0_x64__56jybvy8sckqj provisioned for all users";
+        SysGpuPanelsResponse list = await _service.ListAsync(new SysGpuPanelsRequest(), Valid, CancellationToken.None);
+        list.Items.Should().ContainSingle().Which.Should().Match<GpuPanelState>(s => s.Kind == GpuPanelKind.Nvidia && s.Installed && s.Players);
+
+        // Asked again with the same answer: logged once (no exception either way); the club switching it off is a refusal.
+        _ = await _service.ListAsync(new SysGpuPanelsRequest(), Valid, CancellationToken.None);
+        _host.PlayersAllowed = false;
+        Func<Task> act = () => _service.ListAsync(new SysGpuPanelsRequest(), Valid, CancellationToken.None);
+        (await act.Should().ThrowAsync<IpcException>()).Which.Error.Code.Should().Be(ErrorCode.PolicyDenied);
+    }
+
+    [Fact]
     public void Panel_processes_by_image_or_install_folder_only()
     {
         var install = new GpuPanelInstall(GpuPanelKind.Nvidia, ["nvcplui.exe"], NvidiaFolder, "test");
@@ -212,6 +252,8 @@ public sealed class GpuPanelServiceTests
 
         public bool Installed { get; set; } = true;
 
+        public string Source { get; set; } = "test";
+
         public List<PanelProcess> Running { get; } = [];
 
         public List<int> Closed { get; } = [];
@@ -231,7 +273,7 @@ public sealed class GpuPanelServiceTests
         public Task<IReadOnlyList<GpuInfo>> GetGpusAsync(CancellationToken cancellationToken) => Task.FromResult(Gpus);
 
         public GpuPanelInstall? FindInstall(GpuPanelKind kind, int? sessionId) =>
-            Installed ? new GpuPanelInstall(kind, [GpuPanelService.ImageOf(kind)], kind == GpuPanelKind.Nvidia ? NvidiaFolder : null, "test") : null;
+            Installed ? new GpuPanelInstall(kind, [GpuPanelService.ImageOf(kind)], kind == GpuPanelKind.Nvidia ? NvidiaFolder : null, Source) : null;
 
         public IReadOnlyList<PanelProcess> Processes(int sessionId) => Running.Where(p => p.SessionId == sessionId).ToList();
 

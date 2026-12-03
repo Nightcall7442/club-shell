@@ -2,7 +2,8 @@
  * D-127: the video card's panel over the Shell. The administrator (PIN) gets «Панель NVIDIA» / «Настройки AMD» for the
  * PC's card and «Сохранить настройки видеокарты как стандарт ПК» on NVIDIA; a player in a session gets the NVIDIA panel
  * in the "Компьютер и настройки" block (its settings come back after a reboot), AMD's only with the owner's second switch.
- * Mock mode: `?gpu=nvidia|amd|none` picks the card, `?gpuPlayers=all` is that second switch; the admin PIN is 0000.
+ * Mock mode: `?gpu=nvidia|amd|none` picks the card, `?gpuPlayers=all` is that second switch, `?gpuPanels=none` finds no
+ * panel on the PC; the admin PIN is 0000.
  */
 import { expect, test, type Page } from '@playwright/test';
 
@@ -82,4 +83,16 @@ test("AMD's panel is a player's only with the owner's second switch", async ({ p
   const gpu = page.getByRole('region', { name: 'Видеокарта' });
   await expect(gpu.getByRole('button', { name: 'Открыть AMD Software' })).toBeVisible();
   await expect(gpu.getByTestId('gpu-rollback-hint')).toHaveCount(0);
+});
+
+test('an NVIDIA card keeps its button when no panel was found; the click says it is not installed', async ({
+  page,
+}) => {
+  await page.goto('/?mock=auth&gpu=nvidia&gpuPanels=none#/home');
+  const gpu = page.getByRole('region', { name: 'Видеокарта' });
+  await expect(gpu.getByText('NVIDIA GeForce RTX 4070')).toBeVisible();
+  const open = gpu.getByRole('button', { name: 'Открыть NVIDIA Control Panel' });
+  await open.click();
+  await expect(gpu.getByRole('alert')).toHaveText('Панель NVIDIA не установлена');
+  await expect(open).toBeEnabled();
 });
