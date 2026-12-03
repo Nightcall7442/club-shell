@@ -93,6 +93,37 @@ public sealed class MigrationTests(ServerFixture server) : IClassFixture<ServerF
     }
 
     /// <summary>
+    /// D-127: a stored <c>features.gpuPanel = false</c> (usually the old default the console copied) is turned on once and
+    /// the versions bumped; switched off after the deploy, it stays off.
+    /// </summary>
+    [Fact]
+    public async Task M0037_turns_a_stored_gpuPanel_false_on_once()
+    {
+        using var scope = server.Services.CreateScope();
+        var runner = scope.ServiceProvider.GetRequiredService<IMigrationRunner>();
+        await server.Services.GetRequiredService<ClubShell.Server.Infrastructure.ClubRepository>().EnsureAsync(
+            server.Services.GetRequiredService<ClubShell.Server.Infrastructure.ClubOptions>());
+        runner.MigrateDown(2026112900);
+        await using (var c = await server.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync())
+        {
+            await c.ExecuteAsync("UPDATE clubs SET settings = jsonb_set(settings, '{features}', '{\"callAdmin\": true, \"gpuPanel\": false}')");
+        }
+
+        var (settings, config) = (await ScalarAsync("SELECT settings_version FROM clubs"), await ScalarAsync("SELECT config_version FROM clubs"));
+        runner.MigrateUp();
+        Assert.Equal((settings + 1, config + 1), (await ScalarAsync("SELECT settings_version FROM clubs"), await ScalarAsync("SELECT config_version FROM clubs")));
+        Assert.Equal(1, await ScalarAsync("SELECT count(*)::int FROM clubs WHERE settings #>> '{features,gpuPanel}' = 'true'"));
+
+        await using (var c = await server.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync())
+        {
+            await c.ExecuteAsync("UPDATE clubs SET settings = jsonb_set(settings, '{features,gpuPanel}', 'false')");
+        }
+
+        runner.MigrateUp();
+        Assert.Equal(1, await ScalarAsync("SELECT count(*)::int FROM clubs WHERE settings #>> '{features,gpuPanel}' = 'false'"));
+    }
+
+    /// <summary>
     /// M0017: the open postpaid sessions get the limit the server applied to them before — a member the club's
     /// <c>memberDebtLimit</c> or 0, a guest the club's <c>guestDebtLimit</c> or none (no cap); prepaid and ended ones none.
     /// </summary>

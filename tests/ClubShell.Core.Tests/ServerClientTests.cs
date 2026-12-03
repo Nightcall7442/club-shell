@@ -19,6 +19,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Polly;
+using Polly.CircuitBreaker;
 using Polly.Timeout;
 
 namespace ClubShell.Core.Tests;
@@ -987,6 +988,77 @@ public sealed class ServerClientTests : IDisposable
         }
 
         calls.Should().Be(10, "each 501 is final (no retry) and the breaker stays closed");
+    }
+
+    [Fact]
+    public async Task A_rate_limit_is_retried_but_never_opens_the_circuit_breaker()
+    {
+        var builder = new ResiliencePipelineBuilder<HttpResponseMessage>();
+        RetryPolicy.ConfigurePipeline(builder, new ServerSettings
+        {
+            Retry = new RetrySettings { MaxAttempts = 1 },
+            CircuitBreaker = new CircuitBreakerSettings { Failures = 2 },
+        });
+        var pipeline = builder.Build();
+        var calls = 0;
+
+        for (var i = 0; i < 10; i++)
+        {
+            using var response = await pipeline.ExecuteAsync(_ =>
+            {
+                calls++;
+                return ValueTask.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests));
+            });
+            response.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        }
+
+        calls.Should().Be(10, "a 429 from the proxy is not the server being down (D-118)");
+        RetryPolicy.OpensCircuit(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable), null).Should().BeTrue();
+        RetryPolicy.OpensCircuit(null, new HttpRequestException("reset")).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task The_breaker_an_outage_opened_is_closed_when_the_server_is_back()
+    {
+        var circuit = new ServerCircuit();
+        await circuit.CloseAsync(); // Nothing attached yet: a no-op, never a throw.
+        var builder = new ResiliencePipelineBuilder<HttpResponseMessage>();
+        RetryPolicy.ConfigurePipeline(builder, new ServerSettings
+        {
+            Retry = new RetrySettings { MaxAttempts = 1 },
+            CircuitBreaker = new CircuitBreakerSettings { Failures = 2, OpenSec = 600 },
+        }, circuit);
+        var pipeline = builder.Build();
+        var status = HttpStatusCode.ServiceUnavailable;
+        var calls = 0;
+        async Task<HttpStatusCode?> SendAsync()
+        {
+            try
+            {
+                using var response = await pipeline.ExecuteAsync(_ =>
+                {
+                    calls++;
+                    return ValueTask.FromResult(new HttpResponseMessage(status));
+                });
+                return response.StatusCode;
+            }
+            catch (BrokenCircuitException)
+            {
+                return null;
+            }
+        }
+
+        for (var i = 0; i < 5; i++)
+        {
+            await SendAsync();
+        }
+
+        (await SendAsync()).Should().BeNull("the outage opened the breaker");
+        status = HttpStatusCode.OK;
+        (await SendAsync()).Should().BeNull("for OpenSec, unless someone closes it");
+
+        await circuit.CloseAsync();
+        (await SendAsync()).Should().Be(HttpStatusCode.OK, "the agent closes it the moment its WebSocket is back (D-118)");
     }
 
     [Fact]

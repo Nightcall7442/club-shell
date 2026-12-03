@@ -8,6 +8,7 @@ using ClubShell.Contracts.Sessions;
 using ClubShell.Contracts.Users;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using Microsoft.Extensions.Options;
 
 namespace ClubShell.Agent.Saves;
@@ -754,9 +755,7 @@ public sealed class PlayerSavesService : IPlayerSaves, IHostedService
         {
             string path = StatePath;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            string temp = path + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(new Persisted(attachment.PlayerId, _kiosk.Sid, _clock.UtcNow)));
-            File.Move(temp, path, overwrite: true);
+            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(new Persisted(attachment.PlayerId, _kiosk.Sid, _clock.UtcNow)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -785,9 +784,9 @@ public sealed class PlayerSavesService : IPlayerSaves, IHostedService
         try
         {
             string path = StatePath;
-            return File.Exists(path) ? JsonSerializer.Deserialize<Persisted>(File.ReadAllText(path)) is { PlayerId.Length: > 0 } p ? p : null : null;
+            return StateFile.Read(path, static bytes => JsonSerializer.Deserialize<Persisted>(bytes), _logger) is { PlayerId.Length: > 0 } p ? p : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Saves: attachment file unreadable; ignored");
             return null;

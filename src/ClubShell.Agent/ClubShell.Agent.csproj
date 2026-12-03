@@ -46,6 +46,10 @@
     <Content Include="appsettings*.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <!-- Default configs shipped next to the Agent under config/; the installer seeds C:\ProgramData\ClubShell from them. -->
     <Content Include="../../config/**/*.json" Link="config/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <!-- D-124: the same defaults and themes built into the exe (resource names config/<path>, ShippedFiles.cs): what the MSI
+         installed can be zeroed by a power cut, and the Agent then works from these and writes the themes back. -->
+    <EmbeddedResource Include="../../config/**/*.json" LogicalName="config/$([System.String]::Copy('%(RecursiveDir)').Replace('\','/'))%(Filename)%(Extension)" />
+    <EmbeddedResource Include="appsettings.json" LogicalName="appsettings.json" />
   </ItemGroup>
 
 </Project>

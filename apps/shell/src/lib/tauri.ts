@@ -52,6 +52,9 @@ import type {
   ProfileUpdateRequest,
   QrLoginStart,
   ResetProfileResult,
+  GpuPanelState,
+  SysOpenGpuPanelResponse,
+  SysSaveGpuBaselineResponse,
   RunningGame,
   ScheduledResult,
   Session,
@@ -440,6 +443,10 @@ export interface ShellConfig {
     blockCtrlAltDel: boolean;
     hideCursorAfterSec: number;
     overlayOnLock: boolean;
+    /** D-120: the Shell keeps a starting game's window in front (absent on an older Shell). */
+    gameFrontWatch?: boolean;
+    /** D-120: passive toasts also over a Direct3D exclusive-fullscreen game (absent on an older Shell). */
+    toastsOverExclusiveFullscreen?: boolean;
     allowVirtualKeyboard: boolean;
     exitHotkey: string;
     adminPinHash: string | null;
@@ -625,6 +632,14 @@ export const api = {
       invoke('sys_staff_sign_in', { pin, minutes }),
     /** SHELL_CHANGES 76: the player profile is reset without ending the session; this Shell restarts with it. */
     resetProfile: (adminToken: string): Promise<ResetProfileResult> => invoke('sys_reset_profile', { adminToken }),
+    /** D-127: the video card panels of this PC (the Agent's hardware inventory, installed for the kiosk account). */
+    gpuPanels: (adminToken: string): Promise<GpuPanelState[]> => invoke('sys_gpu_panels', { adminToken }),
+    /** D-127: the administrator opens a video card panel over the shell. */
+    openGpuPanel: (adminToken: string, vendor: GpuVendor): Promise<SysOpenGpuPanelResponse> =>
+      invoke('sys_open_gpu_panel', { adminToken, vendor }),
+    /** D-127: the PC's NVIDIA settings become its standard, put back after every reboot. */
+    saveGpuBaseline: (adminToken: string): Promise<SysSaveGpuBaselineResponse> =>
+      invoke('sys_save_gpu_baseline', { adminToken }),
     ackAdminMessage: (id: string): Promise<OkResponse> => invoke('sys_ack_admin_message', { id }),
     logClientError: (e: SysLogClientErrorRequest): Promise<void> =>
       invoke<null>('sys_log_client_error', { e }).then(() => undefined),

@@ -17,6 +17,7 @@ using ClubShell.Contracts.Wallet;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
 using ClubShell.Core.Http;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using Microsoft.Extensions.Options;
 using PlayerSettingsListResponse = ClubShell.Contracts.Games.PlayerSettingsListResponse;
@@ -1670,9 +1671,7 @@ internal sealed class ContractFileCache<T>
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-                string temp = _path + ".tmp";
-                File.WriteAllBytes(temp, JsonDefaults.SerializeToUtf8Bytes(value));
-                File.Move(temp, _path, overwrite: true);
+                AtomicFile.WriteAllBytes(_path, JsonDefaults.SerializeToUtf8Bytes(value));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -1685,9 +1684,9 @@ internal sealed class ContractFileCache<T>
     {
         try
         {
-            return File.Exists(_path) ? JsonDefaults.Deserialize<T>(File.ReadAllBytes(_path)) : null;
+            return StateFile.Read(_path, static bytes => JsonDefaults.Deserialize<T>(bytes), _logger);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Cache file {Path} could not be read", _path);
             return null;

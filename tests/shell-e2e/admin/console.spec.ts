@@ -998,6 +998,50 @@ test('the PCs browsers are private by default and the owner can turn it off on �
   }
 });
 
+test('players may open the NVIDIA panel by default; AMD and Intel only once the owner allows it (D-127)', async ({
+  page,
+  request,
+}) => {
+  const owner = await tokenFor(request, OWNER_PIN);
+  type Limits = Record<string, unknown> & { gpuPanelOtherVendors?: boolean };
+  const limits = async (): Promise<Limits> =>
+    ((await (await request.get(`${API}/admin/club`, { headers: auth(owner) })).json()) as { limits: Limits }).limits;
+  const pc = await registerAgent(request, 'gpu-panel');
+  const config = async (): Promise<{ players: boolean; others: boolean }> => {
+    const body = (await (await agentCall(request, pc, 'GET', `/agents/${pc.pcId}/config`)).json()) as {
+      shell: { features: { gpuPanel: boolean } };
+      games: { gpuPanel: { otherVendorsForPlayers: boolean } };
+    };
+    return { players: body.shell.features.gpuPanel, others: body.games.gpuPanel.otherVendorsForPlayers };
+  };
+  try {
+    expect((await limits()).gpuPanelOtherVendors).toBe(false);
+    expect(await config()).toEqual({ players: true, others: false });
+
+    await signIn(page, OWNER_PIN);
+    await page.goto('/#/club');
+    await expect(page.getByRole('switch', { name: 'Игроки могут открывать панель видеокарты' })).toBeChecked();
+    const others = page.getByRole('switch', { name: 'Игроки могут открывать панели AMD и Intel' });
+    await expect(others).not.toBeChecked();
+    await others.click();
+    await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Сохранено' })).toBeVisible();
+
+    expect((await limits()).gpuPanelOtherVendors).toBe(true);
+    expect(await config()).toEqual({ players: true, others: true });
+    const bad = await request.patch(`${API}/admin/club`, {
+      headers: auth(owner),
+      data: { limits: { ...(await limits()), gpuPanelOtherVendors: 'yes' } },
+    });
+    expect(bad.status()).toBe(400);
+  } finally {
+    await request.patch(`${API}/admin/club`, {
+      headers: auth(owner),
+      data: { limits: { ...(await limits()), gpuPanelOtherVendors: false } },
+    });
+  }
+});
+
 test('the owner uploads the club logo and picks the PCs theme under «Интерфейс и логотипы»; the PCs get both (D-93)', async ({
   page,
   request,
@@ -1277,6 +1321,69 @@ test('a game refused for want of administrator rights is flagged, and the owner 
     items: { id: string; runAsInvoker?: boolean }[];
   };
   expect(games.items.find((g) => g.id === id)?.runAsInvoker).toBe(true);
+});
+
+test('an iCCup card known to fail online is flagged, and the recommended settings fix it (D-126)', async ({
+  page,
+  request,
+}) => {
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/catalog');
+  await page.getByRole('button', { name: 'Добавить игру' }).click();
+  const editor = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Новая игра' }) });
+  const title = `E2E DotA iCCup ${Date.now()}`;
+  await editor.getByLabel('Название').fill(title);
+  const advice = editor.getByTestId('iccup-advice');
+
+  // war3.exe itself: past the iCCup Launcher, to Blizzard's servers.
+  await editor.getByLabel('Путь к .exe на игровых ПК').fill('G:\\Warcraft III\\war3.exe');
+  await expect(advice).toContainText('а не к iCCup Launcher.exe');
+  await expect(advice.getByRole('button', { name: 'Применить рекомендованные настройки' })).toHaveCount(0);
+
+  // The launcher without administrator rights and without war3.exe: both said, one button fixes both.
+  await editor.getByLabel('Путь к .exe на игровых ПК').fill('G:\\Warcraft III\\iCCup Launcher.exe');
+  await expect(advice).toContainText('iCCup Launcher просит права администратора');
+  await expect(advice).toContainText('Впишите war3.exe');
+  await advice.getByRole('button', { name: 'Применить рекомендованные настройки' }).click();
+  await expect(advice).toHaveCount(0);
+  await expect(editor.getByRole('switch', { name: 'Запускать с правами администратора' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(editor.getByRole('switch', { name: 'Запускать без прав администратора' })).toHaveAttribute(
+    'aria-checked',
+    'false',
+  );
+  await expect(editor.getByLabel('Процессы игры')).toHaveValue('war3.exe');
+  if (!REAL) return; // the mock does not edit a game's card
+
+  await editor.getByRole('button', { name: 'Добавить', exact: true }).click();
+  const row = page.getByRole('row').filter({ hasText: title });
+  await expect(row).toBeVisible();
+  await expect(row).not.toContainText('онлайн не заработает');
+
+  // A card saved the failing way (an older console, the API) is flagged in the list.
+  const owner = auth(await tokenFor(request, OWNER_PIN));
+  const bad = `E2E DotA bad ${Date.now()}`;
+  const added = await request.post(`${API}/admin/games`, {
+    headers: owner,
+    data: {
+      title: bad,
+      launcher: 'exe',
+      exePath: 'G:\\Warcraft III\\iCCup Launcher.exe',
+      runAsInvoker: true,
+      category: [],
+    },
+  });
+  expect(added.ok(), await added.text()).toBeTruthy();
+  expect(((await added.json()) as { game: { advice: string[] } }).game.advice).toEqual([
+    'iccupNotElevated',
+    'iccupNoGameProcess',
+  ]);
+  await page.reload();
+  await expect(page.getByRole('row').filter({ hasText: bad })).toContainText(
+    'iCCup настроен так, что онлайн не заработает',
+  );
 });
 
 test('the owner uploads a trailer to the club server and sees its status and resolution (D-97)', async ({ page }) => {
@@ -3955,6 +4062,17 @@ test('the owner sees the ClubShell release and the PCs behind it, turns on autom
   await expect(page.getByText('Автообновление включено', { exact: false })).toBeVisible();
   await expect(auto).toHaveAttribute('aria-checked', 'true');
   await auto.click();
+  await expect(auto).toHaveAttribute('aria-checked', 'false');
+
+  // D-122: «Автоочистка» is on by default; off and back on, the switch follows the server.
+  const cleanup = page.getByRole('switch', { name: 'Автоочистка' });
+  await expect(cleanup).toHaveAttribute('aria-checked', 'true');
+  await cleanup.click();
+  await expect(page.getByText('Автоочистка выключена', { exact: false })).toBeVisible();
+  await expect(cleanup).toHaveAttribute('aria-checked', 'false');
+  await cleanup.click();
+  await expect(page.getByText('Автоочистка включена', { exact: false })).toBeVisible();
+  await expect(cleanup).toHaveAttribute('aria-checked', 'true');
   await expect(auto).toHaveAttribute('aria-checked', 'false');
 
   if (REAL) {

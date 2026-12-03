@@ -260,7 +260,7 @@ function CreateClub({ apiKey, onCreated }: { apiKey: string; onCreated: () => vo
         </Field>
         <Field label="Часовой пояс">
           <select
-            className="focus-ring h-10 rounded-md border border-line bg-bg px-3 text-sm"
+            className="focus-ring h-10 rounded-md border border-line-field bg-bg px-3 text-sm"
             value={timeZone}
             onChange={(e) => setTimeZone(e.target.value)}
           >

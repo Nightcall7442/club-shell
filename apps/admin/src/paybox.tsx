@@ -388,7 +388,7 @@ export function PayBox({
             'mt-2 flex items-center gap-4 rounded-md border transition-shadow duration-200',
             fixed
               ? 'h-[52px] border-accent/[0.12] bg-text/[0.03] pl-4 pr-4'
-              : 'h-[76px] border-transparent bg-bg/[0.62] pl-5 pr-[18px] focus-within:shadow-glow [&:not(:focus-within)]:border-accent/[0.16]',
+              : 'h-[76px] border-transparent bg-bg/[0.62] pl-5 pr-[18px] focus-within:shadow-glow [&:not(:focus-within)]:border-line-field',
           )}
         >
           <span className={clsx('flex min-w-0 flex-1 items-baseline', fixed ? 'gap-2' : 'gap-2.5')}>
@@ -453,7 +453,7 @@ export function PayBox({
                 key={p}
                 disabled={frozen}
                 className={clsx(
-                  'choice focus-ring tnum h-11 rounded-md px-1 text-[13.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-55',
+                  'choice focus-ring tnum h-11 rounded-md px-1 text-[13.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-70',
                   digits === String(p) && 'choice-on',
                 )}
                 onClick={() => {
@@ -507,7 +507,7 @@ export function PayBox({
                 autoComplete="off"
                 autoFocus={autoFocus && fixed}
                 readOnly={frozen}
-                className="focus-ring tnum h-[52px] w-full rounded-md border border-accent/[0.16] bg-bg/50 pl-4 pr-11 font-display text-xl font-medium tracking-[-0.01em] text-hi caret-accent placeholder:font-sans placeholder:text-[13px] placeholder:font-normal placeholder:tracking-normal placeholder:text-muted hover:border-accent/[0.26] focus-visible:border-transparent"
+                className="focus-ring tnum h-[52px] w-full rounded-md border border-line-field bg-bg/50 pl-4 pr-11 font-display text-xl font-medium tracking-[-0.01em] text-hi caret-accent placeholder:font-sans placeholder:text-[13px] placeholder:font-normal placeholder:tracking-normal placeholder:text-muted hover:border-line-field-hover focus-visible:border-transparent"
                 value={groupDigits(received)}
                 placeholder={t('необязательно')}
                 onChange={(e) => setReceived(digitsOf(e.target.value))}

@@ -414,6 +414,8 @@ export interface ClubConfig {
     minorCurfewEnd?: string;
     /** D-112: the PCs' browsers always private; absent — on. */
     browserIncognito?: boolean;
+    /** D-127: players may open AMD's and Intel's panels (not rolled back at boot); absent — off. */
+    gpuPanelOtherVendors?: boolean;
   };
   /** D-107: the birthday gift (`minors.ts`); absent — the off example. */
   birthdayGift?: import('./minors.js').BirthdayGift;
@@ -465,7 +467,8 @@ function defaults(): ClubConfig {
       apps: true,
       callAdmin: true,
       qrLogin: true,
-      gpuPanel: false,
+      // D-127: players may open the video card panel unless the owner turns it off.
+      gpuPanel: true,
       lockScreenPower: true,
     },
     zones: [

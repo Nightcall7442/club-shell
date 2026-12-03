@@ -16,6 +16,7 @@
 pub mod alert;
 pub mod alt_tab;
 pub mod commands;
+pub mod focus_policy;
 pub mod front;
 pub mod idle_detector;
 pub mod keyboard_hook;
@@ -69,8 +70,6 @@ pub const ADMIN_MODE_POLL: Duration = Duration::from_secs(5);
 pub const TOAST_TTL: Duration = Duration::from_secs(15);
 /// Overlay TTL of a low-time warning over a game (D-109): read at a glance, gone before it is in the way.
 pub const WARNING_TTL: Duration = Duration::from_secs(8);
-/// Player input this recent when the Shell gets the focus during a game means they came to the Shell on purpose.
-pub const GAME_REFOCUS_QUIET: Duration = Duration::from_secs(1);
 /// Path of the Windows touch keyboard host.
 pub const TABTIP_RELATIVE: &str = r"microsoft shared\ink\TabTip.exe";
 
@@ -228,27 +227,64 @@ impl Kiosk {
         );
         kiosk.tasks.lock().push(consumer);
         // The Shell's window took the foreground during a game. A game re-creating its window (a display-mode change,
-        // "Apply" in its video settings) leaves the Shell in front: give the foreground back unless the player came
-        // to the Shell themselves (input within the last second: Alt+Tab, a click) or the lock / HUD needs it.
+        // "Apply" in its video settings), a launcher's window closing (Steam's, GenTool's updater) leave the Shell in
+        // front: Windows activates the next window down, the Shell's. The foreground goes back to the game unless the
+        // player came to the Shell (D-123, `focus_policy`): Alt+Tab to the Shell or the HUD's "back", a click on the
+        // Shell's own window, Alt held (Windows' own switcher). Recent input alone never counts — 1.0.33 took any
+        // input in the last second (a mouse moving over the game, the Alt `force_foreground` injects) for the player
+        // and left Steam and Zero Hour behind the Shell over and over. Within a budget (`focus_policy::AUTO_FRONT_MAX`
+        // a minute, shared with the game watch).
         {
             let weak = Arc::downgrade(&kiosk);
-            kiosk.window.on_game_focus(move || {
+            kiosk.window.on_game_focus(move |mut evidence| {
                 let Some(kiosk) = weak.upgrade() else {
                     return;
                 };
-                if kiosk.is_locked() || kiosk.overlay.is_visible() {
-                    return;
+                if kiosk.keyboard.is_switcher() {
+                    // The kiosk's switcher owns Alt+Tab: Alt held is a game's key, not Windows' switcher.
+                    evidence.alt_down = false;
                 }
-                let input = clubshell_winutil::input::idle_duration().unwrap_or(Duration::MAX);
-                if input < GAME_REFOCUS_QUIET {
-                    tracing::info!(
-                        input_ms = input.as_millis(),
-                        "the player came to the shell during the game"
-                    );
-                    return;
+                let held = if kiosk.is_locked() {
+                    Some("lock")
+                } else if kiosk.overlay.is_visible() {
+                    Some("panel")
+                } else {
+                    None
+                };
+                let input_ms = clubshell_winutil::input::idle_duration()
+                    .map_or(u64::MAX, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+                match kiosk.front.shell_focused(evidence, held) {
+                    focus_policy::Action::PlayerCame(came) => {
+                        // A click or Alt+Tab is remembered as the player's choice (the watch leaves the Shell too).
+                        tracing::info!(
+                            how = came.as_str(),
+                            input_ms,
+                            ?evidence,
+                            "the player came to the shell during the game"
+                        );
+                    }
+                    focus_policy::Action::Reclaim => {
+                        tracing::info!(
+                            input_ms,
+                            ?evidence,
+                            "the shell got the foreground during the game without the player; the game gets it back"
+                        );
+                        kiosk.front.reclaim(kiosk.window.hwnd());
+                    }
+                    focus_policy::Action::Throttled(focus_policy::Gate::Limited { first: true }) => {
+                        tracing::warn!(
+                            input_ms,
+                            "the shell got the foreground during the game again; automatic switches paused for this minute"
+                        );
+                    }
+                    action => tracing::debug!(?action, input_ms, "shell focus during the game"),
                 }
-                kiosk.front.reclaim();
             });
+        }
+        // D-120: the game watch (a game that covers the screen without the foreground gets it back).
+        if !dev {
+            let watch = front::spawn_watch(Arc::downgrade(&kiosk));
+            kiosk.tasks.lock().push(watch);
         }
         // The player is back in the Shell after the dock put a program in front of it.
         {
@@ -382,6 +418,13 @@ impl Kiosk {
                 "display change during a game; the Shell is re-placed when it ends"
             );
             *pending = true;
+            drop(pending);
+            // D-120: a game switching its display mode (800×600 exclusive fullscreen) may come up without the
+            // foreground; the watch keeps it in front for a while, and the screen is logged.
+            if let Some(game) = self.front.game_pid() {
+                self.front.settle("display change");
+                front::log_scene_async("display change during the game", game);
+            }
             return;
         }
         drop(pending);
@@ -613,7 +656,7 @@ impl Kiosk {
                 }
             }
             ev::ADMIN_MESSAGE => {
-                if state.game_running() {
+                if state.game_running() && !self.passive_overlay_kept_off("admin message") {
                     self.toast(env.payload.clone(), Some(TOAST_TTL));
                 }
             }
@@ -623,7 +666,7 @@ impl Kiosk {
                 if warning_minutes(env.payload.as_ref()).is_some_and(|m| m > 0) && !self.is_locked()
                 {
                     alert::play_chime();
-                    if state.game_running() {
+                    if state.game_running() && !self.passive_overlay_kept_off("low-time warning") {
                         self.toast(env.payload.clone(), Some(WARNING_TTL));
                     }
                 }
@@ -648,6 +691,13 @@ impl Kiosk {
         if !state.game_running() {
             return; // the React screens handle it
         }
+        if matches!(
+            command.command,
+            ShellCommandKind::ShowAds | ShellCommandKind::ShowMessage
+        ) && self.passive_overlay_kept_off("shell command")
+        {
+            return;
+        }
         match command.command {
             ShellCommandKind::ShowAds => {
                 let ttl = Duration::from_secs(u64::from(self.config.ads.duration_sec.max(1)));
@@ -664,6 +714,31 @@ impl Kiosk {
                 self.show_overlay(OverlayKind::Message, command.args, Some(ttl));
             }
             ShellCommandKind::Lock | ShellCommandKind::Unlock | ShellCommandKind::Reboot => {}
+        }
+    }
+
+    /// D-120: a passive toast (a low-time warning, a staff message, ads) is not shown over a game that owns the display
+    /// in Direct3D exclusive fullscreen (Warcraft III, Counter-Strike 1.6, GTA San Andreas): a topmost window there
+    /// is not seen, or knocks the game out of its mode (a gray or a minimized game). The chime still plays; the
+    /// remote-control indicator is always shown. `kiosk.toastsOverExclusiveFullscreen: true` shows them anyway.
+    fn passive_overlay_kept_off(&self, what: &'static str) -> bool {
+        if self.config.kiosk.toasts_over_exclusive_fullscreen
+            || !clubshell_winutil::process::d3d_exclusive_fullscreen()
+        {
+            return false;
+        }
+        tracing::info!(
+            what,
+            "toast not shown: a game owns the display in Direct3D exclusive fullscreen"
+        );
+        true
+    }
+
+    /// D-120: the player went to the Shell themselves during a game (Alt+Tab, the HUD's "back"): the game watch leaves
+    /// the Shell in front.
+    pub fn player_chose_shell(&self) {
+        if self.is_game_mode() {
+            self.front.player_chose_shell();
         }
     }
 

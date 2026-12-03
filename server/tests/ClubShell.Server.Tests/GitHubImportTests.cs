@@ -122,7 +122,7 @@ public sealed class GitHubImportTests(GitHubImportServerFixture server) : IClass
         // The PC is offered it, by path on the club server, and downloads it there with its token.
         await RawExpectAsync(server, 200, HttpMethod.Patch, "/updates", owner, new { auto = true });
         var agent = await TestAgent.CreateAsync(server);
-        var offered = await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, "/api/v1/updates/stable/manifest?component=agent&current=1.0.0"), 200);
+        var offered = await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, "/api/v1/updates/stable/manifest?component=agent&current=1.1.0"), 200);
         Assert.Equal("/stable/1.2.3/ClubShell-1.2.3.msi", offered.GetProperty("url").GetString());
         Assert.Equal("c2lnbmVk", offered.GetProperty("signature").GetString());
         using var download = new HttpRequestMessage(HttpMethod.Get, offered.GetProperty("url").GetString());

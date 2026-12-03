@@ -68,6 +68,65 @@ function dateTime(iso: string): string {
   });
 }
 
+/** Why the PC's link dropped (D-118), from the server's word for it; an unknown word is shown as it is. */
+const LINK_REASON: Record<string, string> = {
+  pongTimeout: 'ПК перестал отвечать серверу',
+  connectionLost: 'соединение оборвалось (сеть клуба или провайдер)',
+  replaced: 'ПК сам переподключился: связь подвисла',
+  receiveTimeout: 'ПК перестал слышать сервер',
+  tokenExpired: 'ПК не успел обновить ключ доступа',
+  tooBig: 'слишком большое сообщение от ПК',
+};
+
+/**
+ * The PC's link to the server over the last 24 h (D-118): unplanned drops (and how often it went offline), and the last
+ * drop with its cause; the agent's own account of it on hover. "—" when nothing happened.
+ */
+function Link({ link }: { link: PcHealth['link'] }): JSX.Element {
+  if (!link || (link.drops === 0 && link.offline === 0)) {
+    return <span className="text-muted">—</span>;
+  }
+  const reason = link.lastReason
+    ? LINK_REASON[link.lastReason]
+      ? t(LINK_REASON[link.lastReason]!)
+      : link.lastReason
+    : null;
+  return (
+    <span className="flex flex-col gap-0.5 leading-5" title={link.lastAgent ?? undefined}>
+      <span className={clsx('tnum', link.drops >= 3 ? 'text-warning' : 'text-text')}>
+        {t('Обрывов: {n}', { n: link.drops })}
+        {link.offline > 0 && <span className="text-dim"> · {t('офлайн: {n}', { n: link.offline })}</span>}
+      </span>
+      {link.lastAt && reason && (
+        <span className="text-[12px] text-dim">
+          {t('последний {time}: {reason}', { time: dateTime(link.lastAt), reason })}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * The agent's last automatic cleanup (D-122): what it freed and when; the free space on the system drive, amber when it was
+ * low. "—" before the first one.
+ */
+function Cleanup({ cleanup }: { cleanup: PcHealth['cleanup'] }): JSX.Element {
+  if (!cleanup) {
+    return <span className="text-muted">—</span>;
+  }
+  const mb = Math.round(cleanup.freedBytes / (1024 * 1024));
+  const free = typeof cleanup.freeBytes === 'number' ? Math.round(cleanup.freeBytes / 1024 ** 3) : null;
+  return (
+    <span className="flex flex-col gap-0.5 leading-5">
+      <span className="tnum text-text">{t('освобождено {n} МБ', { n: mb.toLocaleString(dateLocale()) })}</span>
+      <span className={clsx('tnum text-[12px]', cleanup.lowDisk ? 'font-medium text-warning' : 'text-dim')}>
+        {dateTime(cleanup.at)}
+        {free !== null && ` · ${t('свободно {n} ГБ', { n: free })}`}
+      </span>
+    </span>
+  );
+}
+
 /** Severity of a problem: amber when it is serious (act now), muted otherwise; never red. */
 function Dot({ severity }: { severity: 'high' | 'medium' }): JSX.Element {
   return <StatusDot tone={severity === 'high' ? 'warn' : 'muted'} />;
@@ -280,6 +339,8 @@ export default function HealthPage({ isOwner }: { isOwner?: boolean }): JSX.Elem
   const settings = data?.settings;
   // A club whose PCs keep their games on their own disks has nothing to show in a games disk column.
   const disks = pcs.some((p) => gamesDisk(p.gamesVolume, p.status) !== null);
+  // No column until a PC has cleaned up once (D-122: agents from 1.0.34).
+  const cleanups = pcs.some((p) => p.cleanup);
 
   return (
     <div className="flex flex-col gap-5">
@@ -364,6 +425,10 @@ export default function HealthPage({ isOwner }: { isOwner?: boolean }): JSX.Elem
                       ),
                   },
                 ]
+              : []),
+            { key: 'link', title: t('Связь за сутки'), render: (p) => <Link link={p.link} /> },
+            ...(cleanups
+              ? [{ key: 'cleanup', title: t('Автоочистка'), render: (p: PcHealth) => <Cleanup cleanup={p.cleanup} /> }]
               : []),
             {
               key: 'issues',

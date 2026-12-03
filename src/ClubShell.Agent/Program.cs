@@ -52,6 +52,12 @@ try
         return 3;
     }
 
+    if (flags.Contains(ClubShell.Core.Updates.AgentUpdateRunner.Switch))
+    {
+        // D-119: the Agent update, run from a copy of this exe by a SYSTEM scheduled task, outside the service.
+        return await UpdateRunnerCli.RunAsync(ProgramCli.GetOption(args, ClubShell.Core.Updates.AgentUpdateRunner.Switch)).ConfigureAwait(false);
+    }
+
     AppDomain.CurrentDomain.UnhandledException += static (_, e) =>
     {
         Log.Fatal(e.ExceptionObject as Exception, "Unhandled exception (terminating: {Terminating})", e.IsTerminating);
@@ -73,6 +79,7 @@ try
 
     builder.ConfigureAppConfiguration((_, configuration) =>
     {
+        AppSettingsFallback.Apply(configuration);
         var overrides = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         if (configPath is { Length: > 0 })
         {

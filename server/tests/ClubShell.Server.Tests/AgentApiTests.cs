@@ -62,9 +62,10 @@ public sealed class AgentApiTests(ServerFixture server) : IClassFixture<ServerFi
     }
 
     [Theory]
-    [InlineData(null, false)]
-    [InlineData("""{"features":{"shop":true}}""", false)]
+    [InlineData(null, true)]
+    [InlineData("""{"features":{"shop":true}}""", true)]
     [InlineData("""{"features":{"gpuPanel":true,"shop":true}}""", true)]
+    [InlineData("""{"features":{"gpuPanel":false}}""", false)]
     public void The_graphics_panel_follows_the_owner_and_qr_login_stays_off(string? settings, bool gpuPanel)
     {
         var features = ClubShell.Server.Agents.AgentConfig.FeaturesOf(settings);
@@ -93,6 +94,14 @@ public sealed class AgentApiTests(ServerFixture server) : IClassFixture<ServerFi
         Assert.False(games.GetProperty("accountPool").GetProperty("enabled").GetBoolean());
         Assert.False(games.GetProperty("cloudSave").GetProperty("enabled").GetBoolean());
     }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("""{"limits":{"gpuPanelOtherVendors":false}}""", false)]
+    [InlineData("""{"limits":{"gpuPanelOtherVendors":true}}""", true)]
+    public void Amd_and_intel_panels_are_players_only_when_the_owner_says_so(string? settings, bool others) =>
+        // D-127: agent.json → games.gpuPanel.otherVendorsForPlayers (their settings are not rolled back at boot).
+        Assert.Equal(others, ClubShell.Server.Agents.AgentConfig.GamesOf(settings).GetProperty("gpuPanel").GetProperty("otherVendorsForPlayers").GetBoolean());
 
     [Fact]
     public async Task A_pending_clone_renamed_in_windows_moves_to_that_seat()

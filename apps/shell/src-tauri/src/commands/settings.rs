@@ -27,6 +27,20 @@ pub const DEFAULT_THEME_NAME: &str = "default";
 /// `config/themes/default.json`, shipped inside the binary (path is relative to this source file).
 pub const DEFAULT_THEME_JSON: &str = include_str!("../../../../../config/themes/default.json");
 
+/// Every theme the installer ships (`config/themes/*.json`), built in: D-124, a power cut after an
+/// install left `themes\default.json`, `light.json` and `neon.json` as zero bytes on club PCs.
+pub const BUILT_IN_THEMES: &[(&str, &str)] = &[
+    (DEFAULT_THEME_NAME, DEFAULT_THEME_JSON),
+    (
+        "light",
+        include_str!("../../../../../config/themes/light.json"),
+    ),
+    (
+        "neon",
+        include_str!("../../../../../config/themes/neon.json"),
+    ),
+];
+
 /// `idleTimeoutSec` upper bound (24 h); 0 = never.
 const IDLE_TIMEOUT_MAX: i32 = 86_400;
 
@@ -35,35 +49,66 @@ pub fn default_theme() -> Theme {
     serde_json::from_str(DEFAULT_THEME_JSON).expect("embedded config/themes/default.json is valid")
 }
 
-/// Reads `themes\<name>.json`. A missing or invalid file falls back to the embedded default (the
-/// kiosk must always have a theme); the fallback keeps its own `name`, so the caller can tell.
+/// The built-in copy of a shipped theme (`default`, `light`, `neon`).
+pub fn built_in_theme(name: &str) -> Option<Theme> {
+    BUILT_IN_THEMES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .and_then(|(_, json)| serde_json::from_str(json).ok())
+}
+
+/// Reads `themes\<name>.json`. A missing or invalid file falls back to the built-in copy of that
+/// theme, else to the embedded default (the kiosk must always have a theme); the fallback keeps its
+/// own `name`, so the caller can tell. D-124: a shipped theme that is damaged (zero bytes after a
+/// power cut, or JSON that does not parse) is moved aside and written back from the built-in copy
+/// when the folder lets the Shell write (the Agent does the same at its start, as SYSTEM).
 pub fn load_theme(config: &ShellConfig, name: &str) -> Theme {
     load_theme_from(&config.theme_path(name), name)
 }
 
 fn load_theme_from(path: &Path, name: &str) -> Theme {
-    match std::fs::read_to_string(path) {
-        Ok(text) => match serde_json::from_str::<Theme>(&text) {
+    match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice::<Theme>(&bytes) {
             Ok(theme) => {
                 if theme.name != name {
-                    tracing::warn!(path = %path.display(), theme = %theme.name, "theme name does not match its file name");
+                    tracing::warn!(path = %path.display(), theme = %theme.name, "theme file name does not match its theme name");
                 }
                 return theme;
             }
             Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "theme file invalid; using embedded default")
+                let damaged = crate::atomic_file::looks_damaged(&bytes);
+                tracing::warn!(path = %path.display(), error = %e, damaged, "theme file invalid; using the built-in copy");
+                regenerate_theme(path, name);
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if name != DEFAULT_THEME_NAME {
-                tracing::warn!(path = %path.display(), "theme file missing; using embedded default");
+                tracing::warn!(path = %path.display(), "theme file missing; using the built-in copy");
             }
         }
         Err(e) => {
-            tracing::warn!(path = %path.display(), error = %e, "cannot read theme file; using embedded default")
+            tracing::warn!(path = %path.display(), error = %e, "cannot read theme file; using the built-in copy")
         }
     }
-    default_theme()
+    built_in_theme(name).unwrap_or_else(default_theme)
+}
+
+/// Best effort: moves a damaged shipped theme aside and writes the built-in copy in its place.
+fn regenerate_theme(path: &Path, name: &str) {
+    let Some((_, json)) = BUILT_IN_THEMES.iter().find(|(n, _)| *n == name) else {
+        return;
+    };
+    if crate::atomic_file::quarantine(path).is_none() {
+        return;
+    }
+    match crate::atomic_file::write(path, json.as_bytes()) {
+        Ok(()) => {
+            tracing::warn!(path = %path.display(), "damaged theme written back from the built-in copy")
+        }
+        Err(e) => {
+            tracing::debug!(path = %path.display(), error = %e, "theme not written back; the Agent restores it at its start")
+        }
+    }
 }
 
 /// Installed theme names: `themes\*.json` file stems (bare names only) plus `default`, sorted.
@@ -72,7 +117,10 @@ pub fn list_themes(config: &ShellConfig) -> Vec<String> {
 }
 
 fn list_themes_in(dir: &Path) -> Vec<String> {
-    let mut names = vec![DEFAULT_THEME_NAME.to_owned()];
+    let mut names: Vec<String> = BUILT_IN_THEMES
+        .iter()
+        .map(|(n, _)| (*n).to_owned())
+        .collect();
     match std::fs::read_dir(dir) {
         Ok(entries) => {
             for entry in entries.flatten() {
@@ -215,11 +263,11 @@ mod tests {
 
         assert_eq!(
             list_themes_in(&dir),
-            vec!["broken".to_owned(), "default".to_owned(), "neon".to_owned()]
+            vec!["broken", "default", "light", "neon"]
         );
         assert_eq!(
             list_themes_in(&dir.join("missing")),
-            vec!["default".to_owned()]
+            vec!["default", "light", "neon"]
         );
         assert_eq!(load_theme_from(&dir.join("neon.json"), "neon").name, "neon");
         assert_eq!(
@@ -230,6 +278,38 @@ mod tests {
             load_theme_from(&dir.join("nope.json"), "nope").name,
             DEFAULT_THEME_NAME
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn built_in_themes_parse_under_their_names() {
+        for (name, _) in BUILT_IN_THEMES {
+            assert_eq!(built_in_theme(name).expect("parses").name, *name);
+        }
+    }
+
+    #[test]
+    fn a_zeroed_or_truncated_shipped_theme_is_written_back_from_the_built_in_copy() {
+        let dir = std::env::temp_dir().join(format!("clubshell-themes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // What a power cut left on club PCs: the right length, all zero bytes.
+        std::fs::write(dir.join("neon.json"), vec![0u8; 1200]).unwrap();
+        std::fs::write(dir.join("light.json"), "{ \"name\": \"li").unwrap();
+
+        assert_eq!(load_theme_from(&dir.join("neon.json"), "neon").name, "neon");
+        assert_eq!(
+            load_theme_from(&dir.join("light.json"), "light").name,
+            "light"
+        );
+        let rewritten: Theme =
+            serde_json::from_slice(&std::fs::read(dir.join("neon.json")).unwrap()).unwrap();
+        assert_eq!(rewritten.name, "neon");
+        let corrupt = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+            .count();
+        assert_eq!(corrupt, 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

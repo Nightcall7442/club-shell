@@ -14,7 +14,8 @@ namespace ClubShell.Server.Admin;
 /// club (D-107, <see cref="AutomationService.BirthdaysAsync"/>). Tests call <see cref="RunOnceAsync"/>.
 /// </summary>
 public sealed class ClubTickWorker(
-    NpgsqlDataSource db, AutomationService automation, CommandDispatcher commands, AgentSocketHub hub, TimeProvider clock, ILogger<ClubTickWorker> logger)
+    NpgsqlDataSource db, AutomationService automation, CommandDispatcher commands, AgentSocketHub hub, TimeProvider clock, WorkerLocks locks,
+    ILogger<ClubTickWorker> logger)
     : BackgroundService
 {
     public static readonly long LockKey = AdvisoryLocks.Key("CSClub");
@@ -39,8 +40,21 @@ public sealed class ClubTickWorker(
     {
         IReadOnlyList<(Guid PcId, ServerCommandEnvelope Command)> queued = [];
         await using (var c = await db.OpenConnectionAsync(cancellationToken))
+        {
+            // D-121: read without a lock first — the set changes once a day at most, and the row lock (FOR UPDATE, which also
+            // holds up every insert that references the club) is taken only then.
+            var (current, zone, last) = await c.QuerySingleAsync<(string, string, string?)>(
+                "SELECT settings::text, time_zone, banners_hash FROM clubs WHERE id = @clubId", new { clubId });
+            if (ClubSettingsEndpoints.BannersHash(current, DateOnly.FromDateTime(ClubTime.Local(clock.GetUtcNow(), zone))) == last)
+            {
+                return;
+            }
+        }
+
+        await using (var c = await db.OpenConnectionAsync(cancellationToken))
         await using (var tx = await c.BeginTransactionAsync(cancellationToken))
         {
+            await c.ExecuteAsync("SET LOCAL lock_timeout = '2s'", transaction: tx);
             var now = clock.GetUtcNow();
             var (settings, timeZone, stored) = await c.QuerySingleAsync<(string, string, string?)>(
                 "SELECT settings::text, time_zone, banners_hash FROM clubs WHERE id = @clubId FOR UPDATE", new { clubId }, tx);
@@ -68,13 +82,15 @@ public sealed class ClubTickWorker(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await using var held = await db.OpenConnectionAsync(stoppingToken);
-        await held.ExecuteAsync(new CommandDefinition("SELECT pg_advisory_lock(@key)", new { key = LockKey }, cancellationToken: stoppingToken));
+        await using var held = locks.For(LockKey, "Club minute");
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await RunOnceAsync(stoppingToken);
+                if (await held.HoldAsync(stoppingToken))
+                {
+                    await RunOnceAsync(stoppingToken);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

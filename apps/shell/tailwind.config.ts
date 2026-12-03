@@ -24,6 +24,15 @@ export default {
         'danger-solid': themeColor('danger-solid'),
         success: themeColor('success'),
       },
+      // Coloured text paints the colour's text shade (`--c-<key>-ink`, `themePalette`): the same hue, moved in
+      // lightness until it reads on the panels and on its own tint (`bg-accent/15` badges). Fills and lines keep the
+      // colour itself.
+      textColor: {
+        primary: themeColor('primary-ink'),
+        accent: themeColor('accent-ink'),
+        danger: themeColor('danger-ink'),
+        success: themeColor('success-ink'),
+      },
       borderRadius: {
         DEFAULT: 'var(--radius)',
         sm: 'calc(var(--radius) * 0.5)',

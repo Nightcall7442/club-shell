@@ -173,18 +173,20 @@ export function onServer(url: string | null, anchors: readonly (string | null | 
 export const TINT_CONTRAST = 4.5;
 
 /**
- * The owner's plate tint made safe for the theme's text: unchanged when the text already reads on it at
+ * The owner's plate tint made safe for the theme's text and grey labels: unchanged when both already read on it at
  * {@link TINT_CONTRAST}, else darkened (light text) or lightened (dark text) just enough. `null` for no or a malformed
  * tint — the theme's background stays.
  */
-export function safeTint(tint: string | null | undefined, text: string): string | null {
+export function safeTint(tint: string | null | undefined, text: string, muted?: string): string | null {
   if (!tint || !/^#[0-9a-f]{6}$/i.test(tint) || !hexToRgb(text)) {
     return null;
   }
+  // The grey labels (`muted`) sit on the plates too: the tint carries both.
+  const inks = muted && hexToRgb(muted) ? [text, muted] : [text];
   const toward = isLight(text) ? -1 : 1;
   for (let i = 0; i <= 40; i += 1) {
     const candidate = shade(tint, (toward * i) / 40);
-    if (contrastRatio(text, candidate) >= TINT_CONTRAST) {
+    if (inks.every((c) => contrastRatio(c, candidate) >= TINT_CONTRAST)) {
       return candidate.toUpperCase();
     }
   }
@@ -204,16 +206,31 @@ export function displayFontStack(font: string | null | undefined): string {
 }
 
 /**
+ * The least dimming of the desktop's picture (the owner's `dim`, D-105): unlike the lock and idle screens, whose text
+ * sits on plates, the desktop has headings, tabs and labels right on the picture, and white text keeps 4.5:1 over a
+ * light grey picture only from here on.
+ */
+export const DESKTOP_MIN_DIM = 0.45;
+
+/**
+ * The theme's floor under every veil (`--veil-floor`, `veilFloor` in theme/colors.ts): an even layer of the background
+ * colour on top of the gradient. `0` in a dark theme; in a light one the dark text needs a pale backing over
+ * whatever picture is behind it.
+ */
+const VEIL_FLOOR = 'linear-gradient(rgb(var(--c-bg) / var(--veil-floor, 0)), rgb(var(--c-bg) / var(--veil-floor, 0)))';
+
+/**
  * The veil over the picture as a CSS gradient: `dim` darkens the middle; the top and bottom never go under 55%/80%,
  * so the header and footer (the clock, the prices, the buttons) read at any dimming; `null` — `fallback`, today's.
+ * Either way the theme's {@link VEIL_FLOOR} lies on top.
  */
 export function veil(dim: number | null, fallback: string): string {
   if (dim === null) {
-    return fallback;
+    return `${VEIL_FLOOR}, ${fallback}`;
   }
   const top = Math.min(1, Math.max(0.55, dim + 0.15));
   const bottom = Math.min(1, Math.max(0.8, dim + 0.3));
-  return `linear-gradient(180deg, rgb(var(--c-bg) / ${top.toFixed(2)}) 0%, rgb(var(--c-bg) / ${dim.toFixed(2)}) 35%, rgb(var(--c-bg) / ${dim.toFixed(2)}) 60%, rgb(var(--c-bg) / ${bottom.toFixed(2)}) 100%)`;
+  return `${VEIL_FLOOR}, linear-gradient(180deg, rgb(var(--c-bg) / ${top.toFixed(2)}) 0%, rgb(var(--c-bg) / ${dim.toFixed(2)}) 35%, rgb(var(--c-bg) / ${dim.toFixed(2)}) 60%, rgb(var(--c-bg) / ${bottom.toFixed(2)}) 100%)`;
 }
 
 /** The blur over the picture: the owner's (16px or none), else the theme's own (`fallback`). */

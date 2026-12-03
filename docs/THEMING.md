@@ -75,6 +75,18 @@ So `bg-primary/50` compiles to `rgb(var(--c-primary) / 0.5)` and follows the act
 scrollbar colours). `tokens.css` defines the defaults on `:root` so the boot splash is already themed
 before the first `applyTheme`.
 
+The whole set is `themePalette(colors)` (`theme/themes.ts`, colour math in `theme/colors.ts`), which keeps every
+pair readable whatever the theme file or the club's accent:
+
+| Variable | What it is |
+|----------|------------|
+| `--c-accent` | the accent (the club's, `club.accent`, wins), moved in lightness only until it shows at 3:1 on `bg` and `surface` as a line, a ring or an icon (`readableOn`, WCAG 1.4.11): a pale orange club accent in the light theme becomes a deeper orange |
+| `--c-on-primary`, `--c-on-accent` | the label on a fill: the theme `bg` or white, whichever reads better; the theme `text` when neither reaches 4.5:1 (`onColor`) |
+| `--c-danger-solid` | danger darkened until white text reaches 4.6:1 (`solidFill`) |
+| `--c-primary-ink`, `--c-accent-ink`, `--c-danger-ink`, `--c-success-ink` | the colour as **text**: moved in lightness until it reads at 4.6:1 on `bg`, `surface` and its own 20 % tint (`ink`). Tailwind's `textColor` maps `text-primary`, `text-accent`, `text-danger`, `text-success` to these; fills (`bg-*`) and lines (`border-*`) keep the colour itself |
+| `--veil-floor` | an even layer of `bg` under every wallpaper veil (`veil()` in `lib/look.ts`, the top bar's scrim): `0` in a dark theme; in a light one the opacity at which `muted` reads at 4.5:1 over a black picture (`veilFloor`, about 0.8 for Daylight), so dark text never lands on dark club art |
+| `--field-edge` | the opacity of `text` for a text field's edge (`.field`): 3:1 on the panels (`edgeAlpha`, WCAG 1.4.11) |
+
 ### 2.2 Radius, font, blur
 
 | Theme field | CSS variable | Tailwind |
@@ -111,6 +123,12 @@ constants, not theme fields; a theme only influences them through the colour var
 
 With neither set (the default theme) the backdrop is the plain `bg` colour. The lock screen does not use this backdrop when the club has art:
 it plays the still images of `shell.json → ads.playlist` (the attract screen's playlist) under a dark veil.
+
+Every veil (`veil()` in `lib/look.ts`) keeps text readable over any picture: the top and bottom never go under
+55 %/80 %, the theme's `--veil-floor` (§2.1) lies over the whole veil (a light theme's dark text needs a pale backing
+over dark club art), and the owner's dimming of the desktop (D-105) goes no lower than `DESKTOP_MIN_DIM` (45 %),
+since the desktop has headings, tabs and labels right on the picture. The lock and idle screens keep the owner's
+dimming as set: their text sits on plates (`bg` at 70–90 %).
 
 Paths are
 resolved by `useResolvedAsset` (`components/media/GameArtwork.tsx`) → `assetUrl(path)` (`lib/tauri.ts`):
@@ -180,7 +198,7 @@ bundled (`@fontsource-variable/unbounded`, `jetbrains-mono`, `doto`), so they re
 | primary | `#A855F7` | purple actions (dark text: white would be 3.96:1) |
 | accent | `#F0ABFC` | pink highlight |
 | text | `#FAF5FF` | lavender-white |
-| muted | `#9A92BE` | dusty violet |
+| muted | `#B2ABD6` | dusty violet |
 | danger | `#FB7185` | rose |
 | success | `#34D399` | mint |
 
@@ -275,21 +293,26 @@ backgrounds (OLED smear, banding on cheap panels) and very saturated `text` colo
 
 ### 7.1 Contrast and accessibility
 
-The UI relies on the palette for every text/background pair, so the theme author owns contrast:
+The theme author owns `text`, `muted`, `bg` and `surface`; the coloured keys are kept readable by `themePalette`
+(§2.1). The bundled themes, as `colors.test.ts` holds them:
 
-| Pair | Minimum (WCAG 2.1) | Default theme | Neon theme |
-|------|--------------------|---------------|------------|
-| `text` on `bg` | 4.5:1 (AA body text) | 17.4:1 | 18.8:1 |
-| `text` on `surface` | 4.5:1 | 15.7:1 | 17.5:1 |
-| `muted` on `surface` | 4.5:1 for hints, 3:1 for decorative | 5.6:1 | 5.5:1 |
-| `text` on `primary` (buttons) | 4.5:1 body, 3:1 large/bold | 3.3:1 | 3.7:1 |
-| `primary` on `surface` (focus ring, links) | 3:1 (non-text) | 4.7:1 | 4.7:1 |
-| `danger` on `bg` (timer warning) | 3:1 (large) | 5.1:1 | 7.5:1 |
+| Pair | Minimum (WCAG 2.2) | Obsidian | Daylight | Neon |
+|------|--------------------|----------|----------|------|
+| `text` on `bg` | 4.5:1 (AA body text) | 17.4:1 | 15.9:1 | 18.8:1 |
+| `text` on `surface` | 4.5:1 | 16.5:1 | 17.9:1 | 17.5:1 |
+| `muted` on `surface` | 6:1 (it also sits on tints and glass) | 7.6:1 | 7.8:1 | 6.5:1 |
+| `on-primary` on `primary` (buttons) | 4.5:1 | 18.1:1 | 17.9:1 | 5.1:1 |
+| `on-accent` on `accent` | 4.5:1 | 13.6:1 | 5.9:1 | 11.5:1 |
+| `accent` on `surface` (focus ring, active tab) | 3:1 (non-text) | 13.0:1 | 5.9:1 | 10.7:1 |
+| `*-ink` on `bg`, `surface` and its 20 % tint (worst key) | 4.5:1 | 4.7:1 | 5.1:1 | 4.7:1 |
+| `.field` edge on the panel | 3:1 (non-text) | 3.0:1 | 3.0:1 | 3.0:1 |
 
-Ratios are computed with the WCAG relative-luminance formula; verify your own palette with a checker (e.g. the WebAIM contrast checker) before deploying. Button labels are bold and ≥ 18 px, so 3:1 on `primary` is the bar to clear. Keep
+`e2e: contrast.spec.ts` measures every text on the lock screen, the desktop, the wallet, the bar and the HUD in all three
+themes (with and without the club's picture and accent) against the pixels under it, so a colour, an opacity or a veil
+that slips under AA fails the run. Keep
 `primary` and `danger` distinguishable for red–green colour blindness (the UI also uses icons and text,
 never colour alone, but the session timer is red-coded). The focus ring is `--shadow-glow` built from
-`primary`: make sure `primary` is visible against `surface`, since gamepad/keyboard users navigate by it.
+`accent`, which `themePalette` keeps at 3:1 on `bg` and `surface`, since gamepad/keyboard users navigate by it.
 `animations: false` is the reduced-motion switch; `blur: 0` improves legibility on low-contrast panels.
 
 ---

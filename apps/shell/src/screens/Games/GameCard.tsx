@@ -129,7 +129,7 @@ export const GameCard = forwardRef<HTMLButtonElement, GameCardProps>(function Ga
             )}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-bg/95 via-bg/45 to-transparent"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-bg/95 via-bg/60 to-transparent"
             />
             {onLaunch && game.installed && !running && (
               // A mouse shortcut, not a second control: a button inside the card's button is invalid HTML, and

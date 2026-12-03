@@ -499,6 +499,35 @@ public sealed class PcRepository(NpgsqlDataSource db, ILogger<PcRepository> logg
             new { id, now, reason });
     }
 
+    /// <summary>
+    /// D-118: an unplanned end of the PC's WebSocket (<c>telemetry_events kind=linkDrop</c>, <c>data</c> = who ended it,
+    /// why, close status, seconds up); «Состояние ПК» counts them per PC over 24 h. Kept as long as the other events.
+    /// </summary>
+    public async Task RecordLinkDropAsync(Guid clubId, Guid pcId, DateTimeOffset now, object data)
+    {
+        await using var c = await db.OpenConnectionAsync();
+        await c.ExecuteAsync(
+            "INSERT INTO telemetry_events (club_id, pc_id, kind, at, data, received_at) VALUES (@clubId, @pcId, 'linkDrop', @now, @data::jsonb, @now)",
+            new { clubId, pcId, now, data = JsonSerializer.Serialize(data) });
+    }
+
+    /// <summary>
+    /// D-118: the agent's account of its previous link (<c>X-ClubShell-Link</c>) goes with the last drop the server recorded
+    /// for the PC within the hour that has none yet; without such a drop (a server restart, a planned reconnect) it is only logged.
+    /// </summary>
+    public async Task AttachLinkReportAsync(Guid pcId, DateTimeOffset now, string report)
+    {
+        await using var c = await db.OpenConnectionAsync();
+        await c.ExecuteAsync(
+            """
+            UPDATE telemetry_events SET data = data || jsonb_build_object('agent', @report::text)
+            WHERE id = (SELECT id FROM telemetry_events
+                        WHERE pc_id = @pcId AND kind = 'linkDrop' AND at >= @since AND data -> 'agent' IS NULL
+                        ORDER BY at DESC, id DESC LIMIT 1)
+            """,
+            new { pcId, report, since = now - TimeSpan.FromHours(1) });
+    }
+
     public async Task RecordHeartbeatAsync(Guid id, HeartbeatRequest request, DateTimeOffset now)
     {
         await using var c = await db.OpenConnectionAsync();
@@ -526,6 +555,10 @@ public sealed class PcRepository(NpgsqlDataSource db, ILogger<PcRepository> logg
     {
         await using var c = await db.OpenConnectionAsync();
         await using var tx = await c.BeginTransactionAsync();
+
+        // D-121: telemetry is written best effort — a stall answers 503 soon (the agent sends the batch again) rather than
+        // holding a pooled connection.
+        await c.ExecuteAsync("SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '10s'", transaction: tx);
         await c.ExecuteAsync(
             """
             INSERT INTO pc_metrics (pc_id, at, data)

@@ -12,6 +12,7 @@ using ClubShell.Contracts.Sessions;
 using ClubShell.Contracts.Users;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Windows.Registry;
 using ClubShell.Windows.Sessions;
 using ClubShell.Windows.Users;
@@ -551,7 +552,7 @@ public sealed class WindowsStaffSignInHost : IStaffSignInHost
     {
         // The mark first: whatever fails after it, the next start (or the window's end) puts the kiosk's auto-logon back.
         Directory.CreateDirectory(Path.GetDirectoryName(MarkPath)!);
-        File.WriteAllText(MarkPath, DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        AtomicFile.WriteAllText(MarkPath, DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
         _ = _users.EnsureTechUser(TechAccount, out string password);
         _shell.SetAutoLogon(TechAccount, password);
     }

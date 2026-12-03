@@ -45,7 +45,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
           // focus glow never rendered.
           'focus-within:border-accent/60 focus-within:[box-shadow:var(--shadow-glow)]',
           hasError && 'border-danger/70 focus-within:border-danger focus-within:[box-shadow:var(--shadow-glow-danger)]',
-          disabled && 'opacity-50',
+          disabled && 'opacity-70',
           SIZE[size],
         )}
       >

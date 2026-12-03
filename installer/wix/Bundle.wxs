@@ -5,17 +5,27 @@
     ClubShellSetup.exe                                        interactive (license, install folder)
     ClubShellSetup.exe /quiet SERVERURL=https://club.example.uz CLUBAPIKEY=... KIOSKUSER=player INSTALLSHELL=1
     ClubShellSetup.exe /quiet ... INSTALLDISKLESS=1 DISKLESSSERVERURL=https://club-server DISKLESSCLUBKEY=... (DisklessHelper.wxs)
-    ClubShellSetup.exe /layout C:\offline                     download the WebView2 bootstrapper next to the bundle
+    ClubShellSetup.exe /repair /quiet                         rewrites ClubShell's files; WebView2 is never touched
     ClubShellSetup.exe /uninstall /quiet
 
-  Chain: WebView2 Evergreen bootstrapper (remote payload, skipped when a per-machine runtime exists — always on
-         Windows 11 — or INSTALLSHELL=0) ->
-         ClubShell.msi (vital, per-machine, public properties passed through from the bundle variables).
+  Chain: WebView2 Evergreen bootstrapper (embedded; skipped when the runtime is installed — always on Windows 11 — or
+         INSTALLSHELL=0) ->
+         ClubShell-<version>.msi (vital, per-machine, public properties passed through from the bundle variables).
   No .NET runtime: the Agent is published self-contained (SHELL_CHANGES 38), so on a PC that has WebView2 the bundle
   installs without internet.
 
-  Payload URL/size/SHA-512 defines come from ClubShell.Installer.wixproj (WebView2* properties).
+  D-125 (SHELL_CHANGES 100): until 1.0.34 the bootstrapper was a remote payload, downloaded from Microsoft's fwlink and
+  checked against a SHA-512 pinned at build time. Microsoft re-publishes that file under the same link, so every
+  install, repair (RepairArguments made the present runtime "repairable", so /repair downloaded it too) and new PC
+  failed with 0x80091007 "Hash mismatch ... WebView2Runtime". Now the bootstrapper is embedded: tools/scripts/package.ps1
+  fetches it once (CI caches it) and checks its Microsoft Authenticode signature, WiX hashes the embedded copy, and
+  nothing is downloaded by the bundle. The package has no RepairArguments, so a repair skips it.
+  The MSI is cached under its release name (ClubShell-<version>.msi), the name Windows Installer then keeps as its
+  source: msiexec /fvamus ClubShell-<version>.msi from the release works without renaming (1603 SECREPAIR before).
+
+  The bootstrapper path (WebView2Bootstrapper) and ReleaseVersion come from ClubShell.Installer.wixproj.
   Built with:  dotnet build installer/wix/ClubShell.Installer.wixproj -c Bundle   (after -c Release produced the MSI)
+  tests/ClubShell.Core.Tests/InstallerBundleTests.cs checks these settings on every CI run.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
@@ -63,42 +73,57 @@
     <Variable Name="DISKLESSCLUBKEY" Hidden="yes" bal:Overridable="yes" />
     <Variable Name="DISKLESSCACERT" Type="string" Value="" bal:Overridable="yes" />
 
-    <!-- Prerequisite detection -->
-    <util:RegistrySearch Id="WebView2Search"
-                         Variable="WebView2Version"
+    <!-- Prerequisite detection: the WebView2 Runtime's version (pv) in the three places Microsoft documents
+         (learn.microsoft.com, "Detect if a WebView2 Runtime is already installed"): per-machine on 64-bit Windows
+         (WOW6432Node), per-machine on 32-bit Windows / the native view, and per-user. Installed = pv present, not empty
+         and not 0.0.0.0. -->
+    <util:RegistrySearch Id="WebView2MachineSearch"
+                         Variable="WebView2MachineVersion"
                          Root="HKLM"
                          Key="SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
                          Value="pv"
                          Result="value"
                          Bitness="always64" />
+    <util:RegistrySearch Id="WebView2MachineNativeSearch"
+                         Variable="WebView2MachineNativeVersion"
+                         Root="HKLM"
+                         Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+                         Value="pv"
+                         Result="value"
+                         Bitness="always64" />
+    <util:RegistrySearch Id="WebView2UserSearch"
+                         Variable="WebView2UserVersion"
+                         Root="HKCU"
+                         Key="Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+                         Value="pv"
+                         Result="value" />
 
     <Chain>
 
-      <!-- Microsoft Edge WebView2 Runtime (Tauri shell). The Evergreen bootstrapper downloads the current runtime. -->
+      <!-- Microsoft Edge WebView2 Runtime (Tauri shell). The embedded Evergreen bootstrapper downloads the current
+           runtime, so only a PC without the runtime needs internet. No RepairArguments: the runtime updates itself, and a
+           repair must never fetch or run it (D-125). -->
       <ExePackage Id="WebView2Runtime"
                   DisplayName="Microsoft Edge WebView2 Runtime"
-                  DetectCondition="WebView2Version AND WebView2Version &lt;&gt; &quot;0.0.0.0&quot;"
+                  DetectCondition="(WebView2MachineVersion AND WebView2MachineVersion &lt;&gt; &quot;0.0.0.0&quot;) OR (WebView2MachineNativeVersion AND WebView2MachineNativeVersion &lt;&gt; &quot;0.0.0.0&quot;) OR (WebView2UserVersion AND WebView2UserVersion &lt;&gt; &quot;0.0.0.0&quot;)"
                   InstallCondition="INSTALLSHELL &lt;&gt; &quot;0&quot;"
                   InstallArguments="/silent /install"
-                  RepairArguments="/silent /install"
                   PerMachine="yes"
                   Permanent="yes"
                   Vital="yes"
-                  Cache="remove">
-        <ExePackagePayload Name="MicrosoftEdgeWebView2Setup.exe"
-                           DownloadUrl="$(var.WebView2Url)"
-                           Hash="$(var.WebView2Sha512)"
-                           Size="$(var.WebView2Size)"
-                           Version="$(var.WebView2FileVersion)"
-                           ProductName="Microsoft Edge Update"
-                           Description="Microsoft Edge Update Setup" />
+                  Compressed="yes"
+                  Cache="remove"
+                  Name="MicrosoftEdgeWebView2Setup.exe"
+                  SourceFile="$(var.WebView2Bootstrapper)">
         <ExitCode Value="0" Behavior="success" />
         <ExitCode Value="3010" Behavior="scheduleReboot" />
       </ExePackage>
 
       <!-- ClubShell itself -->
+      <!-- Name: cached under the release file name, which Windows Installer keeps as the package's source (D-125). -->
       <MsiPackage Id="ClubShellMsi"
                   SourceFile="$(var.MsiPath)"
+                  Name="ClubShell-$(var.ReleaseVersion).msi"
                   DisplayName="ClubShell"
                   Vital="yes"
                   ForcePerMachine="yes"

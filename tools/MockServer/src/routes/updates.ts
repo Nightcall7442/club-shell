@@ -1,6 +1,6 @@
 /**
  * «Обновления ClubShell» (beyond the contract, as the server: server/src/ClubShell.Server/Admin/Updates): a demo release
- * of the stable channel, the owner's «Обновлять автоматически», and «Обновить ClubShell» — an `update` command per
+ * of the stable channel, the owner's «Обновлять автоматически» and «Автоочистка» (D-122), and «Обновить ClubShell» — an `update` command per
  * component a connected PC is behind on (Shell first), journalled as `pcCommand` · `update`. In memory: a restart forgets
  * the switch.
  */
@@ -32,6 +32,7 @@ function manifest(component: 'agent' | 'shell'): UpdateManifest {
 }
 
 let auto = false;
+let autoCleanup = true;
 
 /** Semver order; an unparsable version is older than any. */
 function compare(a: string, b: string): number {
@@ -51,6 +52,7 @@ export function updatesRoutes(app: FastifyInstance): void {
     requireStaff(req, 'owner');
     return {
       auto,
+      autoCleanup,
       releases: [
         {
           channel: 'stable',
@@ -77,9 +79,13 @@ export function updatesRoutes(app: FastifyInstance): void {
   app.patch('/admin/updates', async (req) => {
     requireStaff(req, 'owner');
     const b = (req.body ?? {}) as Record<string, unknown>;
-    if (typeof b['auto'] !== 'boolean') throw errors.validation('auto', 'required');
-    auto = b['auto'];
-    return { ok: true, auto };
+    if (b['auto'] !== undefined && typeof b['auto'] !== 'boolean') throw errors.validation('auto', 'type');
+    if (b['autoCleanup'] !== undefined && typeof b['autoCleanup'] !== 'boolean')
+      throw errors.validation('autoCleanup', 'type');
+    if (b['auto'] === undefined && b['autoCleanup'] === undefined) throw errors.validation('auto', 'required');
+    if (typeof b['auto'] === 'boolean') auto = b['auto'];
+    if (typeof b['autoCleanup'] === 'boolean') autoCleanup = b['autoCleanup'];
+    return { ok: true, auto, autoCleanup };
   });
 
   app.post('/admin/updates/apply', async (req) => {

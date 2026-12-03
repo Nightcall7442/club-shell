@@ -418,14 +418,23 @@ via the `tracing-subscriber` JSON layer; the frontend forwards `console.error` t
   download to `cache\updates\<component>-<version>.msi` (resumable, `Range`) → verify size + sha256 + RSA-PSS
   signature → stage to `pending-update\` → IPC `update.ready` → apply when no session is open and the apply
   window allows (or after a 60 s notice if `mandatory`) → Shell MSI applied by the Agent via
-  `msiexec /i /qn /norestart` after a backup of the Shell directory; Agent self-update is detached
-  (`ClubShell.Updater.exe` helper when present next to the Agent, otherwise `msiexec` directly; the MSI's
-  service actions stop/restart `ClubShellAgent`, SCM recovery covers a crash). Rollback markers
+  `msiexec /i /qn /norestart` after a backup of the Shell directory; Agent self-update runs outside the
+  service (D-119): a copy of the Agent executable in `pending-update\runner\` started by the one-shot SYSTEM scheduled
+  task `\ClubShell\AgentUpdate` (`--run-update <job>`, `AgentUpdateRunner`) stops the service with a 3-minute wait, runs
+  `msiexec … MSIRESTARTMANAGERCONTROL=Disable` and, whatever the installer returned, starts the service again and
+  leaves `pending-update\agent-update-result.json` for the next start. Up to 1.0.33 the Agent ran `msiexec` as a child
+  of its own service and a failed install left the PC with the service stopped; the server sends those Agents no
+  package (`agentManual`), they are updated by hand once (`tools/scripts/recover-agent.ps1`). Rollback markers
   `pending-update\rollback-<component>.json` are reconciled at the next start: a Shell that never sent
   `auth.hello` with the new version is restored from `cache\updates\shell-backup\`, a failed Agent install is
   left at the previous (Windows Installer rolled back) version; the version is suppressed for 6 h.
+- Automatic cleanup (D-122, the owner's «Автоочистка», `storage.cleanup`): at every Agent start, after a Shell update
+  and daily the Agent ends ClubShell processes of an old path, a stuck runner copy and orphaned WebView2 processes of the
+  Shell (never the current Agent or Shell, never a game), deletes the runner's copy and task once done, packages of
+  versions up to the running one and logs past 14 days / 500 MB — only inside ClubShell's own folders, never through a
+  link. The server keeps the last 3 releases per channel in `Updates:StoragePath`.
 
-See `UPDATES.md` for the detailed state machine.
+See `UPDATES.md` for the detailed state machine (§5.6 for the cleanup).
 
 ---
 
@@ -548,6 +557,14 @@ unless the key ends with `Ms`.
       "enabled": true,
       "videos": false,                            // trailers too: tens of MB per game from every PC
       "maxMb": 4096                               // 64..65536, least recently used first
+    },
+    "cleanup": {                                  // D-122: what old versions left behind (UPDATES.md §5.6)
+      "enabled": true,                            // the owner's «Автоочистка» (server config); false = nothing deleted
+      "logRetainDays": 14,
+      "lowDiskLogRetainDays": 7,                  // while the system drive has less than lowDiskFreeGb free
+      "logsMaxMb": 500,                           // the oldest logs go above it
+      "keepNewestLogs": 5,                        // never deleted
+      "lowDiskFreeGb": 5
     }
   },
   "updates": {

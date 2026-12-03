@@ -252,6 +252,33 @@ function Invoke-Sign {
     if ($LASTEXITCODE -ne 0) { throw "sign.ps1 failed with exit code $LASTEXITCODE" }
 }
 
+function Get-WebView2Bootstrapper {
+    <#
+    .SYNOPSIS
+        D-125: the WebView2 Evergreen bootstrapper the setup bundle embeds (installer\assets\MicrosoftEdgeWebView2Setup.exe).
+        Downloaded once from Microsoft's fwlink when missing (CI keeps it in its cache), and accepted only with a valid
+        Authenticode signature of Microsoft Corporation. No pinned hash: Microsoft re-publishes the file under the same
+        link, which is what broke every 1.0.33 install and repair (0x80091007, SHELL_CHANGES 100); WiX hashes the
+        embedded copy itself, so the bundle never downloads or re-checks anything.
+    #>
+    param([Parameter(Mandatory)][string] $Path)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+        $download = "$Path.download"
+        Write-Host "    > downloading the WebView2 bootstrapper to $Path" -ForegroundColor DarkGray
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $download -UseBasicParsing
+        Move-Item -LiteralPath $download -Destination $Path -Force
+    }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+        Remove-Item -LiteralPath $Path -Force
+        throw "WebView2 bootstrapper $Path is not signed by Microsoft (status $($signature.Status), signer $($signature.SignerCertificate.Subject)); removed"
+    }
+    Write-Ok "WebView2 bootstrapper: $Path ($((Get-Item -LiteralPath $Path).Length) bytes, signed by Microsoft)"
+    return $Path
+}
+
 function Write-TextFile {
     <#
     .SYNOPSIS
@@ -411,7 +438,10 @@ try {
             if (-not $agentMsi) { throw "WiX build produced no .msi under $msiOut" }
             # The bundle embeds the MSI, so the MSI is signed first; the bundle exe is signed with the release folder.
             if ($env:CODESIGN_PFX_PATH) { Invoke-Sign -Files @($agentMsi.FullName) }
-            Invoke-Native -Command 'dotnet' -Arguments (@('build', $wixproj, '-c', 'Bundle', '-o', $bundleOut, "-p:MsiPath=$($agentMsi.FullName)") + $wixProps)
+            # D-125: the bootstrapper is embedded, and the MSI is cached under its release name (ReleaseVersion), so
+            # `msiexec /fvamus ClubShell-<version>.msi` from the release repairs without renaming.
+            $webView2 = Get-WebView2Bootstrapper -Path (Join-Path $RepoRoot 'installer\assets\MicrosoftEdgeWebView2Setup.exe')
+            Invoke-Native -Command 'dotnet' -Arguments (@('build', $wixproj, '-c', 'Bundle', '-o', $bundleOut, "-p:MsiPath=$($agentMsi.FullName)", "-p:ReleaseVersion=$Version", "-p:WebView2Bootstrapper=$webView2") + $wixProps)
 
             $agentMsiName = "ClubShell-$Version.msi"
             Copy-Item -LiteralPath $agentMsi.FullName -Destination (Join-Path $releaseDir $agentMsiName) -Force

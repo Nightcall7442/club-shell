@@ -10,6 +10,7 @@ using ClubShell.Contracts.Users;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
 using ClubShell.Core.Http;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using Microsoft.Extensions.Options;
 
@@ -589,8 +590,8 @@ public sealed class PlayerSettingsSync : IPlayerSettingsFlush, IHostedService, I
         try
         {
             Directory.CreateDirectory(OutboxDir);
-            File.Copy(zip, OutboxZip(userId, game.Id), overwrite: true);
-            File.WriteAllText(Path.ChangeExtension(OutboxZip(userId, game.Id), ".json"), JsonSerializer.Serialize(new Pending(userId, game.Id, game.Title, _clock.UtcNow), MarkerJson));
+            AtomicFile.Copy(zip, OutboxZip(userId, game.Id));
+            AtomicFile.WriteAllText(Path.ChangeExtension(OutboxZip(userId, game.Id), ".json"), JsonSerializer.Serialize(new Pending(userId, game.Id, game.Title, _clock.UtcNow), MarkerJson));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -611,9 +612,9 @@ public sealed class PlayerSettingsSync : IPlayerSettingsFlush, IHostedService, I
             Pending? pending = null;
             try
             {
-                pending = JsonSerializer.Deserialize<Pending>(File.ReadAllText(meta), MarkerJson);
+                pending = StateFile.Read(meta, static bytes => JsonSerializer.Deserialize<Pending>(bytes, MarkerJson), _logger);
             }
-            catch (Exception ex) when (ex is IOException or JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogDebug(ex, "Outbox entry {Meta} unreadable", meta);
             }
@@ -730,9 +731,9 @@ public sealed class PlayerSettingsSync : IPlayerSettingsFlush, IHostedService, I
         string path = MarkerPath(gameId);
         try
         {
-            return File.Exists(path) ? JsonSerializer.Deserialize<LaidOut>(File.ReadAllText(path), MarkerJson) : null;
+            return StateFile.Read(path, static bytes => JsonSerializer.Deserialize<LaidOut>(bytes, MarkerJson), _logger);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Player settings marker {Path} unreadable", path);
             return null;
@@ -762,9 +763,7 @@ public sealed class PlayerSettingsSync : IPlayerSettingsFlush, IHostedService, I
     {
         Directory.CreateDirectory(BundleRoot);
         string path = MarkerPath(gameId);
-        string temp = path + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(marker, MarkerJson));
-        File.Move(temp, path, overwrite: true);
+        AtomicFile.WriteAllText(path, JsonSerializer.Serialize(marker, MarkerJson));
     }
 
     private static async Task CopyBoundedAsync(Stream source, Stream destination, long maxBytes, CancellationToken cancellationToken)

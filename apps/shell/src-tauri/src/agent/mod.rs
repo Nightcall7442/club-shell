@@ -931,6 +931,19 @@ impl MockTransport {
                 )
             }
             AgentCommand::SysResetProfile => Some(json!({ "started": true })),
+            // D-127: the dev mock has an NVIDIA card with its panel installed; nothing is started or saved.
+            AgentCommand::SysGpuPanels => Some(json!({ "items": [
+                { "kind": "nvidia", "installed": true, "open": false, "players": true, "rolledBack": true },
+            ] })),
+            AgentCommand::SysOpenGpuPanel => Some(json!({
+                "kind": p["kind"].as_str().unwrap_or("nvidia"),
+                "alreadyOpen": false,
+                "pids": [],
+                "byAdmin": p["adminToken"].is_string(),
+            })),
+            AgentCommand::SysSaveGpuBaseline => Some(
+                json!({ "capturedAt": in_secs(0), "driverSettings": true, "displayValues": 2 }),
+            ),
             AgentCommand::SysLogClientError => {
                 tracing::warn!(target: "webview", level = %p["level"], message = %p["message"], route = %p["route"], "client error (mock agent)");
                 None

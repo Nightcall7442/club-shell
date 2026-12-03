@@ -26,7 +26,7 @@ namespace ClubShell.Server.Agents;
 /// </summary>
 public sealed class PcStatusWorker(
     NpgsqlDataSource db, PcRepository pcs, AgentSocketHub hub, AgentOptions agents, AutomationService automation, TimeProvider clock,
-    ILogger<PcStatusWorker> logger) : BackgroundService
+    Realtime.WorkerLocks locks, ILogger<PcStatusWorker> logger) : BackgroundService
 {
     public static readonly long LockKey = AdvisoryLocks.Key("CSPcSt");
 
@@ -139,13 +139,15 @@ public sealed class PcStatusWorker(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await using var held = await db.OpenConnectionAsync(stoppingToken);
-        await held.ExecuteAsync(new CommandDefinition("SELECT pg_advisory_lock(@key)", new { key = LockKey }, cancellationToken: stoppingToken));
+        await using var held = locks.For(LockKey, "PC status watcher");
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await RunOnceAsync();
+                if (await held.HoldAsync(stoppingToken))
+                {
+                    await RunOnceAsync();
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

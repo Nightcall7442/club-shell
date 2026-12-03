@@ -250,8 +250,20 @@ During a game the Shell never activates itself: `kiosk_focus` is ignored (except
 ClubShell": the player asked, and the click counts as their input below), display changes wait for the game's end,
 and entering game mode also clears tao's ALWAYS_ON_TOP flag (`set_always_on_top(false)`), which would otherwise put
 `WS_EX_TOPMOST` back on its next style change. Should the Shell's window get the focus anyway (a game re-creating its
-window on a display-mode change), the game's window is brought back — unless the player caused it (input within the
-last second: Alt+Tab, a click), the Shell is locked, or the HUD/lock overlay is up.
+window on a display-mode change, a launcher's window closing: Windows activates the next window down, the Shell's),
+the game's window is brought back — unless the Shell is locked, the HUD/lock overlay is up, or the player came to the
+Shell (D-123, `kiosk/focus_policy.rs`): Alt+Tab to the Shell or the HUD's "back", a click on the Shell's own window
+(a mouse button down with the cursor over the Shell the moment it is activated), or Alt held with the kiosk's switcher
+off. Recent input alone never counts: 1.0.33 took any input in the last second for the player — a mouse moving over
+the game, an RTS player's clicks, the `Alt` that `force_foreground` injects all reset `GetLastInputInfo` — and left
+Steam or Zero Hour behind the Shell every second or two. The game is its family (the reported pid and its children),
+the processes of its own folder (GenTool's `GenToolUpdater.exe`) and the launchers' helpers by image name
+(`steamwebhelper.exe`, Battle.net, EA, Epic, Riot, Ubisoft, GOG, Easy Anti-Cheat): the foreground moving among them is
+still the game, and a window of theirs in front is never taken over. Bringing the game back by itself — this handler
+and the D-120 game watch together — happens at most 6 times a minute and not within 5 s of the player's choice; the
+watch acts on a nobody's foreground only once it lasted two looks. Every foreground change during a game is logged
+(`foreground during the game`: window class, title, pid, image, owner), and `focus changed during the game` names
+the window and the input instead of 1.0.33's constant `pid 0`.
 
 Programs from the "Apps" screen (SHELL_CHANGES 87) are started the same way and would stay under the Shell, its
 topmost guard taking the screen back within 250 ms. `apps_launch` therefore gives `ASFW_ANY` before the request,
@@ -461,6 +473,8 @@ Run on a real PC (not a VM) with the release build, `policies.example.json` appl
 | `blockCtrlAltDel` | false | informational only (cannot be hooked) |
 | `hideCursorAfterSec` | 0 | React (`apps/shell/src/main.tsx`) hides the cursor after N s without pointer movement (0 = never) |
 | `overlayOnLock` | true | `set_locked` overlay |
+| `gameFrontWatch` | true | D-120 game watch (`front::spawn_watch`): a game's (or its launcher's child's) window up without the foreground gets it back, as Alt+Tab twice did; `false` turns it off |
+| `toastsOverExclusiveFullscreen` | false | D-120: passive toasts / ads also over a Direct3D exclusive-fullscreen game (off: chime only) |
 | `allowVirtualKeyboard` | true | `kiosk_virtual_keyboard` (policy `kiosk.allowVirtualKeyboard` wins) |
 | `exitHotkey` | `Ctrl+Alt+Shift+F12` | `default_hotkeys` (empty = only `Ctrl+Alt+Shift+A`) |
 | `adminPinHash` | null | ignored (SHELL_CHANGES 40): the PIN is `secure\admin-pin`, set with `set-admin-pin.ps1` |

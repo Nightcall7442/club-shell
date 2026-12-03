@@ -6,7 +6,19 @@
  */
 import type { Theme, ThemeColors } from '@clubshell/contracts';
 import { api } from '@/lib/tauri';
-import { hexToRgb, isLight, onColor, shade, solidFill } from './colors';
+import {
+  edgeAlpha,
+  hexToRgb,
+  ink,
+  isLight,
+  mix,
+  onColor,
+  readableOn,
+  shade,
+  solidFill,
+  UI_CONTRAST,
+  veilFloor,
+} from './colors';
 import { displayFontStack } from '@/lib/look';
 
 export { contrastRatio, hexToRgb, isLight, luminance, onColor, shade, solidFill } from './colors';
@@ -50,7 +62,7 @@ export const NEON_THEME: Theme = {
     primary: '#A855F7',
     accent: '#F0ABFC',
     text: '#FAF5FF',
-    muted: '#9A92BE',
+    muted: '#B2ABD6',
     danger: '#FB7185',
     success: '#34D399',
   },
@@ -172,6 +184,33 @@ export function currentTheme(): Theme | null {
   return current;
 }
 
+/** Theme colours that also have a text shade (`--c-<key>-ink`, painted by `text-<key>`). */
+const INK_KEYS = ['primary', 'accent', 'danger', 'success'] as const;
+
+/**
+ * Every `--c-*` colour of a palette (CSS name without `--c-` → hex): the eight theme colours, the accent moved in
+ * lightness until it shows as a line or a ring ({@link UI_CONTRAST}: a club accent need not suit the theme), the
+ * primary's hover/active shades, the labels on filled controls, the solid danger fill and the text shades of the
+ * coloured keys ({@link ink}).
+ */
+export function themePalette(c: ThemeColors): Record<string, string> {
+  const accent = readableOn(c.accent, [c.bg, c.surface], UI_CONTRAST);
+  const colors: ThemeColors = { ...c, accent };
+  const out: Record<string, string> = { ...colors };
+  // Light primaries (white buttons) darken on hover; dark ones lighten. Text on them flips likewise.
+  const dir = isLight(colors.primary) ? -1 : 1;
+  out['primary-hover'] = shade(colors.primary, 0.1 * dir);
+  out['primary-active'] = shade(colors.primary, 0.2 * dir);
+  for (const key of ['primary', 'accent'] as const) {
+    out[`on-${key}`] = onColor(colors[key], colors.bg, colors.text);
+  }
+  out['danger-solid'] = solidFill(colors.danger);
+  for (const key of INK_KEYS) {
+    out[`${key}-ink`] = ink(colors[key], colors.bg, colors.surface);
+  }
+  return out;
+}
+
 /** Writes the theme to `:root` CSS variables and data attributes. Safe to call repeatedly. */
 export function applyTheme(theme: Theme): void {
   const base = normalizeTheme(theme);
@@ -181,20 +220,24 @@ export function applyTheme(theme: Theme): void {
     return;
   }
   const root = document.documentElement;
+  const colors = { ...t.colors };
   for (const key of THEME_COLOR_KEYS) {
-    const rgb = hexToRgb(t.colors[key]) ?? hexToRgb(DEFAULT_THEME.colors[key]);
-    if (rgb) {
-      root.style.setProperty(`--c-${key}`, rgb);
+    if (!hexToRgb(colors[key])) {
+      colors[key] = DEFAULT_THEME.colors[key];
     }
   }
-  // Light primaries (white buttons) darken on hover; dark ones lighten. Text on them flips likewise.
-  const dir = isLight(t.colors.primary) ? -1 : 1;
-  root.style.setProperty('--c-primary-hover', hexToRgb(shade(t.colors.primary, 0.1 * dir)) ?? '');
-  root.style.setProperty('--c-primary-active', hexToRgb(shade(t.colors.primary, 0.2 * dir)) ?? '');
-  for (const key of ['primary', 'accent'] as const) {
-    root.style.setProperty(`--c-on-${key}`, hexToRgb(onColor(t.colors[key], t.colors.bg)) ?? '255 255 255');
+  for (const [name, hex] of Object.entries(themePalette(colors))) {
+    const rgb = hexToRgb(hex);
+    if (rgb) {
+      root.style.setProperty(`--c-${name}`, rgb);
+    }
   }
-  root.style.setProperty('--c-danger-solid', hexToRgb(solidFill(t.colors.danger)) ?? '');
+  root.style.setProperty('--veil-floor', String(veilFloor(colors.bg, colors.muted)));
+  // A text field's edge (`.field`) at 3:1 on the panels and on its own recessed well (`bg` at 55 % on the panel).
+  root.style.setProperty(
+    '--field-edge',
+    String(edgeAlpha(colors.text, [colors.surface, colors.bg, mix(colors.bg, colors.surface, 0.55)], UI_CONTRAST)),
+  );
   root.style.setProperty('--radius', `${t.radius}px`);
   root.style.setProperty('--font', `"${t.font.replace(/"/g, '')}"`);
   root.style.setProperty('--blur', `${t.blur}px`);

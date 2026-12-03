@@ -18,6 +18,12 @@ public sealed class UpdateOptions
     public string StoragePath { get; set; } = "data/updates";
 
     /// <summary>
+    /// D-122: release folders kept per channel, the current one included (<see cref="ReleaseStorageCleanup"/>); older ones
+    /// are deleted unless a PC still runs them.
+    /// </summary>
+    public int KeepReleases { get; set; } = 3;
+
+    /// <summary>
     /// The release publisher's token (<c>publishToken</c> of the contract, <c>CLUBSHELL_PUBLISH_TOKEN</c> of publish.ps1), at
     /// least <see cref="MinTokenLength"/> characters; without one the server hosts no releases (<c>501</c>).
     /// </summary>

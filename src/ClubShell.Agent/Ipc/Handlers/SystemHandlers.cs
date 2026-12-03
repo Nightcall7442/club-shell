@@ -170,6 +170,9 @@ public sealed class SystemHandlers : IIpcHandlerGroup
         dispatcher.Register<SysAdminExitRequest, SysAdminExitResponse>(IpcMessages.Sys.AdminExit, (_, request, _) => Task.FromResult(AdminExit(request)));
         dispatcher.Register<SysResetProfileRequest, ResetProfileResult>(IpcMessages.Sys.ResetProfile, (_, request, ct) => ResetProfileAsync(request, ct));
         dispatcher.Register<SysStaffSignInRequest, SysStaffSignInResponse>(IpcMessages.Sys.StaffSignIn, (_, request, ct) => StaffSignInAsync(request, ct));
+        dispatcher.Register<SysGpuPanelsRequest, SysGpuPanelsResponse>(IpcMessages.Sys.GpuPanels, (_, request, ct) => GpuPanels(IpcMessages.Sys.GpuPanels).ListAsync(request, IsAdminTokenValid, ct));
+        dispatcher.Register<SysOpenGpuPanelRequest, SysOpenGpuPanelResponse>(IpcMessages.Sys.OpenGpuPanel, (_, request, ct) => GpuPanels(IpcMessages.Sys.OpenGpuPanel).OpenAsync(request, IsAdminTokenValid, ct));
+        dispatcher.Register<SysSaveGpuBaselineRequest, SysSaveGpuBaselineResponse>(IpcMessages.Sys.SaveGpuBaseline, (_, request, ct) => SaveGpuBaselineAsync(request, ct));
         dispatcher.Register<SysLogClientErrorRequest, OkResponse>(IpcMessages.Sys.LogClientError, (_, request, _) => Task.FromResult(LogClientError(request)));
         dispatcher.Register<SysAckAdminMessageRequest, OkResponse>(IpcMessages.Sys.AckAdminMessage, (_, request, _) => Task.FromResult(AckAdminMessage(request)));
         dispatcher.RegisterNoPayload<UpdateCheckResponse>(IpcMessages.Update.Check, UpdateCheckAsync);
@@ -248,6 +251,49 @@ public sealed class SystemHandlers : IIpcHandlerGroup
         }
 
         return signIn.SignInAsync(request, cancellationToken);
+    }
+
+    /// <summary>
+    /// D-127: <c>sys.gpuPanels</c> / <c>sys.openGpuPanel</c> — the administrator (this group's PIN token) or a player in a
+    /// session; resolved here, not injected, like the profile reset.
+    /// </summary>
+    private Policy.GpuPanelService GpuPanels(string message) =>
+        _services?.GetService(typeof(Policy.GpuPanelService)) as Policy.GpuPanelService
+        ?? throw IpcError.UnknownMessage(message).ToException();
+
+    /// <summary>
+    /// <c>sys.saveGpuBaseline</c> (D-127): «Сохранить настройки видеокарты как стандарт ПК» — the administrator's settings
+    /// become what the Agent puts back after every boot.
+    /// </summary>
+    public async Task<SysSaveGpuBaselineResponse> SaveGpuBaselineAsync(SysSaveGpuBaselineRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!IsAdminTokenValid(request.AdminToken))
+        {
+            throw IpcError.Unauthorized("invalid or expired admin token").ToException();
+        }
+
+        if (_services?.GetService(typeof(Policy.GpuBaselineService)) is not Policy.GpuBaselineService baseline)
+        {
+            throw IpcError.UnknownMessage(IpcMessages.Sys.SaveGpuBaseline).ToException();
+        }
+
+        HardwareInfo hardware = await _hardware.GetAsync(cancellationToken).ConfigureAwait(false);
+        if (!Policy.GpuPanelService.VendorsOf(hardware.Gpu).Contains(GpuPanelKind.Nvidia))
+        {
+            throw IpcError.Of(ErrorCode.NotFound, "No NVIDIA video card", new ReasonDetails("noGpu")).ToException();
+        }
+
+        try
+        {
+            Policy.GpuBaselineFile saved = await baseline.CaptureAsync("admin", cancellationToken).ConfigureAwait(false);
+            return new SysSaveGpuBaselineResponse(saved.CapturedAt, saved.DrsSha256 is not null, saved.Display.Count);
+        }
+        catch (Exception ex) when (ex is Policy.GpuSettingsException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "GPU baseline could not be saved");
+            throw IpcError.Internal(Guid.NewGuid().ToString("N")).ToException();
+        }
     }
 
     /// <summary>Best-effort master volume on the default render endpoint (Core Audio); persisted to <c>shell.json</c> either way.</summary>

@@ -242,7 +242,8 @@ public sealed class BonusAccountTests(ServerFixture server) : LedgerCheckedTest(
             z.GetProperty("bonuses").GetInt64(), z.GetProperty("bonusSpent").GetInt64()));
         Assert.Equal(5_050_000, closed.GetProperty("expectedCash").GetInt64());
 
-        var totals = (await RawExpectAsync(Server, 200, HttpMethod.Get, "/reports?days=1", owner)).GetProperty("totals");
+        // Two club days: run near the club's midnight, the 30 minutes above can straddle it (CI at 23:37 Tashkent).
+        var totals = (await RawExpectAsync(Server, 200, HttpMethod.Get, "/reports?days=2", owner)).GetProperty("totals");
         Assert.True(totals.GetProperty("bonusSpent").GetInt64() >= 250_000);
         Assert.True(totals.GetProperty("bonuses").GetInt64() >= 250_000);
         Assert.Equal(JsonValueKind.Number, totals.GetProperty("sessions").ValueKind);

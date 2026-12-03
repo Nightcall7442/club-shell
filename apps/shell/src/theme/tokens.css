@@ -12,15 +12,23 @@
   --c-accent: 154 223 255;
   --c-on-accent: 3 16 24;
   --c-text: 232 241 246;
-  --c-muted: 139 152 165;
+  --c-muted: 154 166 178;
   --c-danger: 239 68 68;
   /* Fill for white text on danger (solid badges, danger buttons): danger darkened to 4.6:1, see solidFill(). */
   --c-danger-solid: 210 60 60;
   --c-success: 34 197 94;
+  /* Text shades (`text-primary`, `text-accent` …): the colour moved in lightness until it reads at 4.6:1 on the
+     panels and on its own 20 % tint, see ink(). Default theme: only red needs it (4.1:1 on a `bg-danger/15` alert). */
+  --c-primary-ink: 244 244 245;
+  --c-accent-ink: 154 223 255;
+  --c-danger-ink: 241 90 90;
+  --c-success-ink: 34 197 94;
 
   --radius: 10px;
   --font: "Inter";
   --blur: 0px;
+  /* Opacity of a text field's edge (`.field`): 3:1 on the panels, see edgeAlpha(). Default theme: 0.37. */
+  --field-edge: 0.37;
   /* Obsidian HUD faces (bundled): wide display for titles, mono for telemetry labels, dot matrix for numbers. */
   --font-display: "Unbounded Variable", "Unbounded", var(--font), sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Mono", monospace;
@@ -145,13 +153,14 @@ html {
   /* Text field well: recessed into the panel it sits on (a field the colour of its card read as a second card). */
   .field {
     background-color: rgb(var(--c-bg) / 0.55);
-    border: 1px solid rgb(var(--c-text) / 0.1);
+    /* The edge is all that marks out an empty field: 3:1 on the panel (`--field-edge`, set per theme by applyTheme). */
+    border: 1px solid rgb(var(--c-text) / var(--field-edge));
     transition:
       border-color var(--dur-fast) var(--ease-out),
       box-shadow var(--dur-fast) var(--ease-out);
   }
   :where(.field):hover {
-    border-color: rgb(var(--c-text) / 0.18);
+    border-color: rgb(var(--c-text) / calc(var(--field-edge) + 0.15));
   }
 
   /* Soft edge on a horizontally scrolling row, set by useOverflowFade only on the side that has more to show. */
@@ -390,10 +399,10 @@ html {
 
   /* Session timer states. */
   .timer-warning {
-    color: rgb(var(--c-danger));
+    color: rgb(var(--c-danger-ink));
   }
   .timer-critical {
-    color: rgb(var(--c-danger));
+    color: rgb(var(--c-danger-ink));
     animation: timer-pulse 1s ease-in-out infinite;
   }
 

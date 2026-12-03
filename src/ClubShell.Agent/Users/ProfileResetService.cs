@@ -14,6 +14,7 @@ using ClubShell.Agent.Server;
 using ClubShell.Agent.Session;
 using ClubShell.Agent.Watchdog;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using ClubShell.Windows.Hardware;
 using ClubShell.Windows.Power;
 using ClubShell.Windows.Sessions;
@@ -96,7 +97,7 @@ public interface IShellRelauncher
 /// </para>
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class ProfileResetService : IProfileResetTrigger, IHostedService, IDisposable
+public sealed class ProfileResetService : IProfileResetTrigger, IHostedService, IDisposable, Updates.IUpdateBlocker
 {
     /// <summary><c>MSFT_PhysicalDisk.BusType</c> of an iSCSI disk.</summary>
     private const int IscsiBusType = 9;
@@ -159,8 +160,10 @@ public sealed class ProfileResetService : IProfileResetTrigger, IHostedService, 
         ShellUserContext? users = null,
         OfflineSessionStore? outbox = null,
         AdminMaintenance? maintenance = null,
-        IGameSessionCleanup? games = null)
+        IGameSessionCleanup? games = null,
+        Updates.UpdateBlockers? updateBlockers = null)
     {
+        updateBlockers?.Add(this);
         ArgumentNullException.ThrowIfNull(reset);
         ArgumentNullException.ThrowIfNull(provisioner);
         ArgumentNullException.ThrowIfNull(relauncher);
@@ -220,6 +223,9 @@ public sealed class ProfileResetService : IProfileResetTrigger, IHostedService, 
 
     /// <summary><see langword="true"/> while a reset is running.</summary>
     public bool IsResetting => _lock.CurrentCount == 0;
+
+    /// <inheritdoc />
+    public bool BlocksAgentUpdate => IsResetting;
 
     /// <inheritdoc />
     public Task RequestResetAsync(string reason, CancellationToken cancellationToken) => RequestResetAsync(reason, force: false, cancellationToken);
@@ -847,7 +853,7 @@ public sealed class ProfileResetService : IProfileResetTrigger, IHostedService, 
         {
             string path = DebtRebootMarker();
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, _clock.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            AtomicFile.WriteAllText(path, _clock.UtcNow.ToString("O", CultureInfo.InvariantCulture));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

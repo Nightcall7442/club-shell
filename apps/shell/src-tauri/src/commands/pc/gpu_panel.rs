@@ -345,6 +345,13 @@ impl PanelHost {
         });
     }
 
+    /// One more process of the open panel (the Agent found it running already, D-127).
+    pub fn add_pid(&self, pid: u32) {
+        if let Some(session) = self.session.lock().as_ref() {
+            session.targets.add(pid);
+        }
+    }
+
     /// The launch failed: re-arm the guard unless an earlier panel is still open.
     pub fn launch_failed(&self, kiosk: &Kiosk) {
         if self.session.lock().is_none() {

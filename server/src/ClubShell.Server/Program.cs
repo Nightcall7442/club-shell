@@ -83,6 +83,7 @@ builder.Services.AddSingleton(corsOptions);
 builder.Services.AddSingleton(maintenanceOptions);
 builder.Services.AddSingleton(updateOptions);
 builder.Services.AddSingleton<Releases>();
+builder.Services.AddSingleton<ReleaseStorageCleanup>();
 builder.Services.AddSingleton(trailerOptions);
 builder.Services.AddSingleton<TrailerStore>();
 builder.Services.AddSingleton<ITrailerWeb, TrailerWeb>();
@@ -90,7 +91,7 @@ builder.Services.AddSingleton<ITrailerFinder, SteamTrailerFinder>();
 builder.Services.AddSingleton<TrailerWorker>();
 builder.Services.AddSingleton(gitHubReleaseOptions);
 builder.Services.AddSingleton<GitHubImport>();
-builder.Services.AddClubDatabase(connectionString);
+builder.Services.AddClubDatabase(connectionString, builder.Configuration.GetSection("Database").Get<DatabaseOptions>() ?? new DatabaseOptions());
 builder.Services.AddSingleton<ClubRepository>();
 builder.Services.AddSingleton<PcRepository>();
 builder.Services.AddSingleton<TokenService>();
@@ -113,9 +114,13 @@ builder.Services.AddSingleton<ClubTickWorker>();
 builder.Services.AddSingleton<WebhookWorker>();
 builder.Services.AddSingleton<MaintenanceWorker>();
 var workers = builder.Configuration.GetValue("Workers:Enabled", true);
+
+// Taken only with the workers (below), which run only while it is held (D-121, WorkerLock).
+builder.Services.AddSingleton(sp => new HubLock(sp.GetRequiredService<Npgsql.NpgsqlDataSource>(), sp.GetRequiredService<ILogger<HubLock>>(),
+    TimeSpan.FromSeconds(builder.Configuration.GetValue("Realtime:HubLockWaitSec", 90))));
+builder.Services.AddSingleton<WorkerLocks>();
 if (workers)
 {
-    builder.Services.AddSingleton<HubLock>();
     builder.Services.AddHostedService(sp => sp.GetRequiredService<SessionTickWorker>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<PcStatusWorker>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<HealthWorker>());
@@ -141,7 +146,9 @@ var app = builder.Build();
 // Single-instance guard (DESIGN §6.8) before anything below writes shared state: migrations, enrollment key, policy seed.
 if (workers)
 {
-    await app.Services.GetRequiredService<HubLock>().AcquireAsync();
+    var hubLock = app.Services.GetRequiredService<HubLock>();
+    await hubLock.AcquireAsync();
+    hubLock.Monitor(app.Lifetime);
 }
 
 if (builder.Configuration.GetValue("Database:MigrateOnStart", true))

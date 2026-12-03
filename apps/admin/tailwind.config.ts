@@ -19,6 +19,9 @@ export default {
         line: hairline(0.1),
         'line-strong': hairline(0.16),
         'line-hover': hairline(0.26),
+        // A text field's edge: all that marks out an empty field, so 3:1 on the panels (WCAG 1.4.11; the hairline is 1.4:1).
+        'line-field': hairline(0.42),
+        'line-field-hover': hairline(0.56),
         accent: rgb('accent'),
         'accent-hi': rgb('accent-hi'),
         'on-accent': rgb('on-accent'),
@@ -32,6 +35,7 @@ export default {
         muted: rgb('muted'),
         danger: rgb('danger'),
         'danger-ink': rgb('danger-ink'),
+        'danger-solid': rgb('danger-solid'),
         warning: rgb('warning'),
         success: rgb('success'),
       },

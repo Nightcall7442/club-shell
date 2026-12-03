@@ -476,7 +476,7 @@ export const GlobalSearch = forwardRef<
           aria-activedescendant={open && active >= 0 ? `${id}-list-${active}` : undefined}
           aria-autocomplete="list"
           autoComplete="off"
-          className="glass-field focus-ring h-10 w-full pl-10 pr-10 text-[13px] text-text placeholder:text-muted hover:border-accent/[0.26] focus-visible:border-transparent [&::-webkit-search-cancel-button]:hidden"
+          className="glass-field focus-ring h-10 w-full border-line-field pl-10 pr-10 text-[13px] text-text placeholder:text-muted hover:border-line-field-hover focus-visible:border-transparent [&::-webkit-search-cancel-button]:hidden"
           value={q}
           placeholder={t('Клиент: имя, телефон, карта')}
           onFocus={() => setOpen(true)}

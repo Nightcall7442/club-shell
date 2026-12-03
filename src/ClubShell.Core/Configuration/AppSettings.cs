@@ -616,6 +616,26 @@ public sealed class GamesSettings
     /// <summary>The PC's web browsers: always private (D-112).</summary>
     [Required]
     public BrowserPrivacySettings Browser { get; set; } = new();
+
+    /// <summary>The video card control panel over the Shell (D-127).</summary>
+    [Required]
+    public GpuPanelSettings GpuPanel { get; set; } = new();
+}
+
+/// <summary>
+/// <c>agent.json → games.gpuPanel</c> (D-127). Players open NVIDIA's panel when the club allows it (shell.json
+/// <c>features.gpuPanel</c>); its settings are rolled back to the club's baseline at the first Agent start after every
+/// boot. AMD's and Intel's panels have no documented way to roll their settings back, so players see them only when the
+/// owner also turns <see cref="OtherVendorsForPlayers"/> on («Игроки могут открывать панели AMD и Intel»; the server
+/// sends it); the administrator menu always offers them.
+/// </summary>
+public sealed class GpuPanelSettings
+{
+    /// <summary>Players may open AMD's and Intel's panels too (their settings are not rolled back).</summary>
+    public bool OtherVendorsForPlayers { get; set; }
+
+    /// <summary>Roll NVIDIA's settings back to the baseline at the first Agent start after a boot.</summary>
+    public bool RollbackAtBoot { get; set; } = true;
 }
 
 /// <summary>
@@ -781,6 +801,43 @@ public sealed class StorageSettings
     /// <summary>Local copies of the catalogue's art and trailers.</summary>
     [Required]
     public MediaCacheSettings MediaCache { get; set; } = new();
+
+    /// <summary>Automatic cleanup of what old versions left behind (D-122).</summary>
+    [Required]
+    public CleanupSettings Cleanup { get; set; } = new();
+}
+
+/// <summary>
+/// <c>agent.json → storage.cleanup</c> (D-122, the owner's «Автоочистка» on the admin console's updates page, delivered as
+/// <c>storage.cleanup.enabled</c> of the server config): at every Agent start, after a Shell update and once a day the
+/// Agent ends ClubShell processes of an old version or path, deletes update packages, the update runner's copy and its
+/// scheduled task once they are done with, and ClubShell logs past their age or over the size cap. Off — nothing is
+/// deleted (not even the stale-package pruning of earlier versions).
+/// </summary>
+public sealed class CleanupSettings
+{
+    /// <summary>On unless the owner turned «Автоочистка» off.</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Logs older than this many days are deleted.</summary>
+    [Range(1, 3650)]
+    public int LogRetainDays { get; set; } = 14;
+
+    /// <summary>Log age kept while the system drive is low on space (<see cref="LowDiskFreeGb"/>).</summary>
+    [Range(1, 3650)]
+    public int LowDiskLogRetainDays { get; set; } = 7;
+
+    /// <summary>Total size of the logs folder; the oldest go first above it.</summary>
+    [Range(10, 1_000_000)]
+    public int LogsMaxMb { get; set; } = 500;
+
+    /// <summary>The newest log files that are never deleted, whatever their age or size.</summary>
+    [Range(1, 1000)]
+    public int KeepNewestLogs { get; set; } = 5;
+
+    /// <summary>Below this much free space on the system drive the cleanup is more aggressive.</summary>
+    [Range(0, 10_000)]
+    public int LowDiskFreeGb { get; set; } = 5;
 }
 
 /// <summary>

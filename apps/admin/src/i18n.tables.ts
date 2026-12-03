@@ -122,6 +122,16 @@ export const UZ: Record<string, string> = {
   'Перегрев процессора, °C': 'Protsessor qizib ketishi, °C',
   Проблемы: 'Muammolar',
   'Пропадал из сети {drops} раз за сутки': 'Bir sutkada {drops} marta tarmoqdan uzildi',
+  'Связь за сутки': 'Bir sutkadagi aloqa',
+  'Обрывов: {n}': 'Uzilishlar: {n}',
+  'офлайн: {n}': 'oflayn: {n}',
+  'последний {time}: {reason}': 'oxirgisi {time}: {reason}',
+  'ПК перестал отвечать серверу': 'kompyuter serverga javob bermay qoldi',
+  'соединение оборвалось (сеть клуба или провайдер)': 'ulanish uzildi (klub tarmogʻi yoki provayder)',
+  'ПК сам переподключился: связь подвисла': 'kompyuter oʻzi qayta ulandi: aloqa qotib qoldi',
+  'ПК перестал слышать сервер': 'kompyuter serverni eshitmay qoldi',
+  'ПК не успел обновить ключ доступа': 'kompyuter kirish kalitini yangilashga ulgurmadi',
+  'слишком большое сообщение от ПК': 'kompyuterdan juda katta xabar',
   'Пропаданий из сети за сутки': 'Bir sutkada tarmoqdan uzilishlar',
   'Процессор {temp} °C — перегрев': 'Protsessor {temp} °C — qizib ketish',
   'Процессор греется на {rise} °C сильнее обычного — пора чистить':
@@ -221,6 +231,8 @@ export const UZ: Record<string, string> = {
   'Кнопки «Выключить» и «Перезагрузить» на экране входа':
     'Kirish ekranida «Oʻchirish» va «Qayta ishga tushirish» tugmalari',
   '{n} ПК офлайн — не отправлено': '{n} ta kompyuter oflayn — yuborilmadi',
+  'на {n} ПК службу клуба нужно один раз обновить вручную: recover-agent.ps1 от администратора':
+    '{n} ta kompyuterda klub xizmatini bir marta qoʻlda yangilash kerak: recover-agent.ps1 administrator sifatida',
   '{n} ПК — после конца сеанса': '{n} ta kompyuter — seans tugagach',
   'Автообновление включено: свободные ПК поставят новую версию ночью (04:00–07:00)':
     'Avtoyangilash yoqildi: boʻsh kompyuterlar yangi versiyani tunda (04:00–07:00) oʻrnatadi',
@@ -241,6 +253,14 @@ export const UZ: Record<string, string> = {
   'Обновления ClubShell': 'ClubShell yangilanishlari',
   'Обновлять автоматически ночью (04:00–07:00), когда за ПК никого нет':
     'Kompyuterda hech kim boʻlmaganda tunda (04:00–07:00) avtomatik yangilash',
+  Автоочистка: 'Avtotozalash',
+  'После обновления и при каждом запуске ПК удаляют остатки старых версий: их процессы, скачанные пакеты, журналы старше двух недель. Запущенные игры и текущая оболочка не трогаются.':
+    'Yangilanishdan keyin va har safar ishga tushganda kompyuterlar eski versiyalar qoldiqlarini oʻchiradi: ularning jarayonlari, yuklab olingan paketlar, ikki haftadan eski jurnallar. Ishlayotgan oʻyinlar va joriy qobiqqa tegilmaydi.',
+  'Автоочистка включена: ПК удаляют остатки старых версий после обновления и при каждом запуске':
+    'Avtotozalash yoqildi: kompyuterlar eski versiyalar qoldiqlarini yangilanishdan keyin va har safar ishga tushganda oʻchiradi',
+  'Автоочистка выключена: ПК ничего не удаляют сами':
+    'Avtotozalash oʻchirildi: kompyuterlar oʻzi hech narsani oʻchirmaydi',
+  'освобождено {n} МБ': '{n} MB boʻshatildi',
   Оболочка: 'Qobiq',
   'Опубликовано {date}': '{date} da chiqarilgan',
   Состояние: 'Holat',
@@ -521,7 +541,11 @@ export const UZ: Record<string, string> = {
   'Окна времени': 'Vaqt oraliqlari',
   Операций: 'Operatsiyalar',
   'Операций нет': 'Operatsiyalar yoʻq',
-  'Панель видеокарты (NVIDIA / AMD / Intel)': 'Videokarta paneli (NVIDIA / AMD / Intel)',
+  'Игроки могут открывать панель видеокарты': 'Oʻyinchilar videokarta panelini ocha oladi',
+  'Видеокарта на ПК': 'Kompyuterdagi videokarta',
+  'Игроки могут открывать панели AMD и Intel': 'Oʻyinchilar AMD va Intel panellarini ocha oladi',
+  'Панель NVIDIA: всё, что игрок поменял, вернётся после перезагрузки ПК к стандарту, который сохранил администратор (ПИН администратора → «Сохранить настройки видеокарты как стандарт ПК»). Настройки AMD и Intel не откатываются, поэтому игрокам эти панели видны только с этим переключателем.':
+    'NVIDIA paneli: oʻyinchi oʻzgartirgan hamma narsa kompyuter qayta yuklangach administrator saqlagan standartga qaytadi (administrator PIN-kodi → «Videokarta sozlamalarini kompyuter standarti sifatida saqlash»). AMD va Intel sozlamalari qaytarilmaydi, shuning uchun bu panellar oʻyinchilarga faqat shu almashtirgich bilan koʻrinadi.',
   'Агент {agent} · Оболочка {shell}': 'Agent {agent} · Qobiq {shell}',
   'На старой версии ({newest} есть): {list}': 'Eski versiyada ({newest} bor): {list}',
   Играет: 'Oʻynayapti',
@@ -1568,6 +1592,16 @@ export const UZ: Record<string, string> = {
   'Процессы игры — только имена файлов, например war3.exe': 'Oʻyin jarayonlari — faqat fayl nomlari, masalan war3.exe',
   'Нужны права администратора — откройте и включите запуск без них':
     'Administrator huquqi kerak — oching va ularsiz ishga tushirishni yoqing',
+  // Warcraft III / iCCup setups known to fail online (D-126)
+  'Путь ведёт к самому Warcraft III, а не к iCCup Launcher.exe: игра пойдёт на старые серверы Battle.net и покажет «Не удалось установить соединение с Battle.net». Укажите путь к iCCup Launcher.exe в папке игры.':
+    'Yoʻl iCCup Launcher.exe ga emas, Warcraft III ning oʻziga olib boradi: oʻyin eski Battle.net serverlariga ulanadi va «Battle.net bilan ulanib boʻlmadi» xatosini chiqaradi. Oʻyin papkasidagi iCCup Launcher.exe yoʻlini kiriting.',
+  'iCCup Launcher просит права администратора: без «Запускать с правами администратора» он не запускается или не настраивает war3.exe, и в игре «Не удалось установить соединение с Battle.net».':
+    'iCCup Launcher administrator huquqini soʻraydi: «Administrator huquqi bilan ishga tushirish»siz u ishga tushmaydi yoki war3.exe ni sozlamaydi va oʻyinda «Battle.net bilan ulanib boʻlmadi» xatosi chiqadi.',
+  'Впишите war3.exe в «Процессы игры»: лаунчер передаёт игру ему и может закрыться.':
+    '«Oʻyin jarayonlari»ga war3.exe ni yozing: launcher oʻyinni unga topshiradi va yopilishi mumkin.',
+  'Применить рекомендованные настройки': 'Tavsiya etilgan sozlamalarni qoʻllash',
+  'iCCup настроен так, что онлайн не заработает — откройте, что исправить':
+    'iCCup onlayn ishlamaydigan qilib sozlangan — oching, nimani tuzatish kerakligini koʻring',
   // A game that quits right after its start (D-117)
   'На {pc} игра закрылась через {sec} с после запуска ({time}).':
     '{pc} da oʻyin ishga tushgandan {sec} soniyadan keyin yopildi ({time}).',
@@ -2038,6 +2072,16 @@ export const EN: Record<string, string> = {
   'Перегрев процессора, °C': 'CPU overheat, °C',
   Проблемы: 'Problems',
   'Пропадал из сети {drops} раз за сутки': 'Dropped off the network {drops} times in 24 h',
+  'Связь за сутки': 'Link, last 24 h',
+  'Обрывов: {n}': 'Drops: {n}',
+  'офлайн: {n}': 'offline: {n}',
+  'последний {time}: {reason}': 'last {time}: {reason}',
+  'ПК перестал отвечать серверу': 'the PC stopped answering the server',
+  'соединение оборвалось (сеть клуба или провайдер)': 'the connection broke (club network or provider)',
+  'ПК сам переподключился: связь подвисла': 'the PC reconnected by itself: the link stalled',
+  'ПК перестал слышать сервер': 'the PC stopped hearing the server',
+  'ПК не успел обновить ключ доступа': 'the PC did not renew its access key in time',
+  'слишком большое сообщение от ПК': 'a message from the PC was too large',
   'Пропаданий из сети за сутки': 'Network drop-outs per day',
   'Процессор {temp} °C — перегрев': 'CPU {temp} °C — overheating',
   'Процессор греется на {rise} °C сильнее обычного — пора чистить':
@@ -2136,6 +2180,8 @@ export const EN: Record<string, string> = {
   'Точно списать {sum}? Денег в кассу не будет': 'Write off {sum}? No money goes into the drawer',
   'Кнопки «Выключить» и «Перезагрузить» на экране входа': '«Shut down» and «Restart» buttons on the sign-in screen',
   '{n} ПК офлайн — не отправлено': '{n} PC(s) offline — nothing sent',
+  'на {n} ПК службу клуба нужно один раз обновить вручную: recover-agent.ps1 от администратора':
+    'the club service on {n} PC(s) must be updated by hand once: recover-agent.ps1 as administrator',
   '{n} ПК — после конца сеанса': '{n} PC(s) — after the session ends',
   'Автообновление включено: свободные ПК поставят новую версию ночью (04:00–07:00)':
     'Automatic updates on: free PCs install a new version at night (04:00–07:00)',
@@ -2156,6 +2202,13 @@ export const EN: Record<string, string> = {
   'Обновления ClubShell': 'ClubShell updates',
   'Обновлять автоматически ночью (04:00–07:00), когда за ПК никого нет':
     'Update automatically at night (04:00–07:00) when nobody is at the PC',
+  Автоочистка: 'Auto cleanup',
+  'После обновления и при каждом запуске ПК удаляют остатки старых версий: их процессы, скачанные пакеты, журналы старше двух недель. Запущенные игры и текущая оболочка не трогаются.':
+    'After an update and at every start the PCs delete what old versions left behind: their processes, downloaded packages, logs older than two weeks. Running games and the current shell are never touched.',
+  'Автоочистка включена: ПК удаляют остатки старых версий после обновления и при каждом запуске':
+    'Auto cleanup is on: the PCs delete what old versions left behind after an update and at every start',
+  'Автоочистка выключена: ПК ничего не удаляют сами': 'Auto cleanup is off: the PCs delete nothing by themselves',
+  'освобождено {n} МБ': '{n} MB freed',
   Оболочка: 'Shell',
   'Опубликовано {date}': 'Published {date}',
   Состояние: 'State',
@@ -2437,7 +2490,11 @@ export const EN: Record<string, string> = {
   'Окна времени': 'Time windows',
   Операций: 'Transactions',
   'Операций нет': 'No transactions',
-  'Панель видеокарты (NVIDIA / AMD / Intel)': 'Graphics panel (NVIDIA / AMD / Intel)',
+  'Игроки могут открывать панель видеокарты': 'Players may open the video card panel',
+  'Видеокарта на ПК': 'Video card on the PCs',
+  'Игроки могут открывать панели AMD и Intel': 'Players may open the AMD and Intel panels',
+  'Панель NVIDIA: всё, что игрок поменял, вернётся после перезагрузки ПК к стандарту, который сохранил администратор (ПИН администратора → «Сохранить настройки видеокарты как стандарт ПК»). Настройки AMD и Intel не откатываются, поэтому игрокам эти панели видны только с этим переключателем.':
+    "NVIDIA panel: whatever a player changed goes back after the PC restarts to the standard the administrator saved (admin PIN → «Save the video card settings as this PC's standard»). AMD and Intel settings are not rolled back, so players see those panels only with this switch.",
   'Агент {agent} · Оболочка {shell}': 'Agent {agent} · Shell {shell}',
   'На старой версии ({newest} есть): {list}': 'On an older version ({newest} is out): {list}',
   Играет: 'Playing',
@@ -3478,6 +3535,16 @@ export const EN: Record<string, string> = {
   'Процессы игры — только имена файлов, например war3.exe': 'Game processes are file names only, for example war3.exe',
   'Нужны права администратора — откройте и включите запуск без них':
     'Needs administrator rights: open it and turn on running without them',
+  // Warcraft III / iCCup setups known to fail online (D-126)
+  'Путь ведёт к самому Warcraft III, а не к iCCup Launcher.exe: игра пойдёт на старые серверы Battle.net и покажет «Не удалось установить соединение с Battle.net». Укажите путь к iCCup Launcher.exe в папке игры.':
+    'The path leads to Warcraft III itself, not to iCCup Launcher.exe: the game will reach for the old Battle.net servers and show «Unable to connect to Battle.net». Enter the path to iCCup Launcher.exe in the game folder.',
+  'iCCup Launcher просит права администратора: без «Запускать с правами администратора» он не запускается или не настраивает war3.exe, и в игре «Не удалось установить соединение с Battle.net».':
+    'The iCCup Launcher asks for administrator rights: without «Run as administrator» it does not start or does not set war3.exe up, and the game shows «Unable to connect to Battle.net».',
+  'Впишите war3.exe в «Процессы игры»: лаунчер передаёт игру ему и может закрыться.':
+    'Add war3.exe to «Game processes»: the launcher hands the game over to it and may close.',
+  'Применить рекомендованные настройки': 'Apply the recommended settings',
+  'iCCup настроен так, что онлайн не заработает — откройте, что исправить':
+    'iCCup is set up so that online play will not work — open to see what to fix',
   // A game that quits right after its start (D-117)
   'На {pc} игра закрылась через {sec} с после запуска ({time}).':
     'On {pc} the game closed {sec} s after it started ({time}).',

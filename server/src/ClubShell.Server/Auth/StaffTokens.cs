@@ -192,16 +192,54 @@ public sealed class StaffTokens(NpgsqlDataSource db, AuthOptions options, TimePr
         }
 
         var now = clock.GetUtcNow();
+        var hash = Hash(token);
         var staff = await c.QuerySingleOrDefaultAsync<StaffRow>(
-            $"""
-            UPDATE staff_tokens t SET last_used_at = @now
-            FROM staff s JOIN clubs cl ON cl.id = s.club_id
-            WHERE t.token_hash = @hash AND s.id = t.staff_id AND s.active AND NOT cl.disabled AND t.revoked_at IS NULL
-              AND t.expires_at > @now AND t.last_used_at > @idle
-            RETURNING s.id, s.name, s.role, s.club_id, cl.network_id
+            """
+            SELECT s.id, s.name, s.role, s.club_id, cl.network_id, t.last_used_at <= @touchBefore AS stale
+            FROM staff_tokens t JOIN staff s ON s.id = t.staff_id JOIN clubs cl ON cl.id = s.club_id
+            WHERE t.token_hash = @hash AND s.active AND NOT cl.disabled AND t.revoked_at IS NULL AND t.expires_at > @now AND t.last_used_at > @idle
             """,
-            new { hash = Hash(token), now, idle = now.AddHours(-options.StaffTokenSlidingHours) });
+            new { hash, now, idle = now.AddHours(-options.StaffTokenSlidingHours), touchBefore = now - TouchEvery });
+        if (staff is { Stale: true })
+        {
+            await TouchAsync(c, hash, now);
+        }
+
         return staff?.ToContext();
+    }
+
+    /// <summary>
+    /// D-121: how often a token's <c>last_used_at</c> (its sliding lifetime of hours) is written. The console asks a dozen
+    /// endpoints at once with one token, and each request wrote that one row: they queued on its lock, and any hiccup of the
+    /// database held all of them for the full command timeout.
+    /// </summary>
+    public static readonly TimeSpan TouchEvery = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// The sliding touch, never waiting (D-121): the row is taken with <c>SKIP LOCKED</c> — a parallel request of the same
+    /// console that is touching it already is enough — under a 1 s lock and 2 s statement limit, and committed without
+    /// waiting for the WAL flush (losing one touch in a crash costs nothing). Any failure only logs: the request it belongs to
+    /// was already authenticated by the read.
+    /// </summary>
+    private async Task TouchAsync(NpgsqlConnection c, byte[] hash, DateTimeOffset now)
+    {
+        try
+        {
+            await using var tx = await c.BeginTransactionAsync();
+            await c.ExecuteAsync("SET LOCAL lock_timeout = '1s'; SET LOCAL statement_timeout = '2s'; SET LOCAL synchronous_commit = off", transaction: tx);
+            await c.ExecuteAsync(
+                """
+                UPDATE staff_tokens t SET last_used_at = @now
+                FROM (SELECT token_hash FROM staff_tokens WHERE token_hash = @hash AND last_used_at < @now FOR NO KEY UPDATE SKIP LOCKED) due
+                WHERE t.token_hash = due.token_hash
+                """,
+                new { hash, now }, tx);
+            await tx.CommitAsync();
+        }
+        catch (NpgsqlException ex)
+        {
+            logger.LogDebug(ex, "Staff token touch skipped");
+        }
     }
 
     /// <summary>Revokes a PIN token; an unknown or already revoked one (and <c>ck_</c>) is a no-op.</summary>
@@ -444,6 +482,9 @@ public sealed class StaffTokens(NpgsqlDataSource db, AuthOptions options, TimePr
         public Guid ClubId { get; init; }
         public Guid NetworkId { get; init; }
         public bool PcService { get; init; }
+
+        /// <summary>The token's <c>last_used_at</c> is older than <see cref="TouchEvery"/> (read by <see cref="ValidateAsync"/>).</summary>
+        public bool Stale { get; init; }
 
         public StaffContext ToContext() => new(Id, Name, Role, ClubId, NetworkId);
     }

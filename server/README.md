@@ -265,6 +265,51 @@ Directory — корень репозитория, config path `/server/railway.
 7. `ServerUrl` в MSI агента — этот адрес; ключ регистрации — `Club__EnrollmentKey`. Первый ПК ждёт одобрения владельца в кассе.
 8. Включить автоматические бэкапы volume у PostgreSQL и у `/app/data` (тариф Pro).
 
+### Зависания базы и блокировки (D-121)
+
+Сервер ставит каждому соединению пула `lock_timeout = 5s` и `statement_timeout = 25s` (`Database:LockTimeoutMs` /
+`StatementTimeoutMs`, в `Options` строки подключения; `-1` — не задавать, например за PgBouncer, который не принимает startup
+options). Запрос, который ждал блокировку дольше, отвечает `503 serverUnavailable` (`Retry-After: 2`), агенты его повторяют; в
+лог сервера (не чаще раза в 30 с) пишется `Database stall (lockTimeout|statementTimeout) at …` со списком «кто кого ждёт»
+(`waiting pid … <- blocked by pid … (application_name, состояние, возраст транзакции): запрос`) и транзакций старше 5 с. Каждое
+соединение сервера подписано `application_name = clubshell/<окружение:сервис Railway>/<деплой>`.
+
+На Postgres Railway (один раз, от `postgres`; переживает рестарт):
+
+```sql
+ALTER SYSTEM SET log_lock_waits = on;          -- в лог Postgres: «process N still waiting for ShareLock … after 1000 ms», кто держит
+ALTER SYSTEM SET deadlock_timeout = '1s';      -- через сколько писать это (и проверять deadlock)
+ALTER SYSTEM SET idle_in_transaction_session_timeout = '60s';  -- брошенная открытая транзакция не держит строки вечно
+ALTER SYSTEM SET log_min_duration_statement = '2s';            -- медленные запросы в лог
+ALTER SYSTEM SET log_checkpoints = on;         -- уже включено с PG 15; строки «checkpoint complete … write=… sync=…»
+SELECT pg_reload_conf();
+```
+
+Во время зависания (Railway → Postgres → Data/Query или `railway connect Postgres`):
+
+```sql
+-- кто кого ждёт
+SELECT w.pid, now() - w.query_start AS waited, w.wait_event_type, w.wait_event, left(w.query, 120) AS waiting,
+       b.pid AS blocker, b.application_name, b.state, now() - b.xact_start AS blocker_tx_age, left(b.query, 200) AS blocker_query
+FROM pg_stat_activity w CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) bp(pid) JOIN pg_stat_activity b ON b.pid = bp.pid;
+-- длинные транзакции и чем заняты все соединения
+SELECT pid, application_name, client_addr, state, now() - xact_start AS tx_age, wait_event_type, wait_event, left(query, 200)
+FROM pg_stat_activity WHERE datname = current_database() ORDER BY xact_start NULLS LAST;
+-- сколько соединений от каждого экземпляра сервера (два разных clubshell/… — два сервера на одной базе)
+SELECT application_name, client_addr, count(*) FROM pg_stat_activity GROUP BY 1, 2 ORDER BY 3 DESC;
+```
+
+Если ожидания `wait_event_type` — `IO`/`LWLock` (`WALWrite`, `DataFileRead`), а `pg_blocking_pids` пуст, это не блокировки, а
+диск/CPU базы: смотреть метрики Postgres в Railway и строки `checkpoint complete` (большие `write=`/`sync=` секунды). Убить
+зависшую транзакцию: `SELECT pg_terminate_backend(<pid>)`.
+
+**Один сервер на базу.** Фоновые задачи и WebSocket-хаб работают только в экземпляре, который держит `CSHub`; второй ждёт
+до 90 с и не стартует (Critical в логе с тем, кто держит). Если держащее соединение порвалось, задачи сразу останавливаются,
+блокировка берётся заново, а если её успел взять другой экземпляр — этот останавливается. Держатель раз в минуту пишет
+`A second ClubShell server is connected to this database: …`, если видит чужой `clubshell/…`. Два окружения/сервиса Railway
+(например «clubshell / production» и «production») с одним `DATABASE_URL` — так быть не должно: у второго удалить переменную
+базы или сам сервис.
+
 Файлы обновлений агента (MSI) сервер не раздаёт: когда `getUpdateManifest` перестанет отвечать 204, MSI лежат в GitHub Releases
 или S3, сервер отдаёт только манифест (лимит HTTP-запроса Railway — 15 минут).
 
@@ -301,7 +346,7 @@ Playwright сам запускает `dotnet run` (Development, `Seed:Dev`, CORS
 ## Конфигурация
 
 Все ключи и значения по умолчанию — таблица в DESIGN §2.5. Используются: `ConnectionStrings:Club`,
-`Database:MigrateOnStart`, `Contracts:OpenApiPath`, `Auth:Issuer` / `Audience` / `SigningKeyPath` /
+`Database:MigrateOnStart` / `LockTimeoutMs` / `StatementTimeoutMs` / `MigrationLockTimeoutMs`, `Contracts:OpenApiPath`, `Auth:Issuer` / `Audience` / `SigningKeyPath` /
 `AgentTokenMinutes` / `RefreshTokenDays` / `SignatureWindowSec` / `UserTokenHours` / `PepperPath` / `OwnerPinPath` /
 `StaffTokenSlidingHours` / `StaffTokenAbsoluteDays`, `Club:Name` / `TimeZone` / `EnrollmentKey` / `PreviousEnrollmentKey` / `AutoApprovePcs` /
 `OwnerPin` / `OfflineLogin` / `GuestLogin`, `Realtime:PingSec` / `PongTimeoutSec` / `MaxFrameBytes`, `Agents:HeartbeatSec` /

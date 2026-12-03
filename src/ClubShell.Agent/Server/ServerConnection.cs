@@ -6,6 +6,7 @@ using ClubShell.Contracts.Pcs;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
 using ClubShell.Core.Http;
+using ClubShell.Core.IO;
 using ClubShell.Core.Realtime;
 using ClubShell.Core.Security;
 using ClubShell.Windows.Hardware;
@@ -80,6 +81,21 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
 
     private static readonly TimeSpan MaxTimerWait = TimeSpan.FromDays(1);
 
+    /// <summary>
+    /// D-118: how long a dropped WebSocket may stay down before the PC counts as offline (the Shell's «нет связи», the
+    /// offline paths of sign-in and of starting time). A socket replaced for a fresh token, a proxy closing a connection,
+    /// a redeploy of the server are all back within seconds; before, each of them flipped the PC offline for that moment,
+    /// and a player who pressed «Войти» or whose time was about to start right then got «нет связи с сервером клуба».
+    /// Within the grace REST calls are made as usual and fall back to their own offline paths if they fail.
+    /// </summary>
+    public static TimeSpan OfflineGrace { get; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// D-118: reconnect backoff of the WebSocket: 1 s, then full jitter up to 10 s (was 60 s). One server and a few dozen
+    /// PCs are no reconnect storm, and a PC waiting up to a minute after the server was back stayed «нет связи» for it.
+    /// </summary>
+    public static ReconnectorOptions ReconnectOptions => new() { MinDelay = TimeSpan.FromSeconds(1), MaxDelay = TimeSpan.FromSeconds(10) };
+
     private readonly IServerClient _server;
     private readonly ITokenStore _tokens;
     private readonly RealtimeClient _realtime;
@@ -94,6 +110,13 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
     private readonly IOfflineQueueDepth _queueDepth;
     private readonly ILogger<ServerConnection> _logger;
     private readonly Reconnector _reconnector;
+    private readonly ServerCircuit? _circuit;
+    private readonly object _linkLock = new();
+    private CancellationTokenSource? _grace;
+    private DateTimeOffset? _downSince;
+    private string? _dropReason;
+    private int _failedAttempts;
+    private volatile bool _stopping;
 
     private CancellationTokenSource? _cts;
     private Task? _runner;
@@ -117,7 +140,8 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
         IConnectivityEventSink connectivitySink,
         IOfflineQueueDepth queueDepth,
         ILogger<ServerConnection> logger,
-        ILogger<Reconnector> reconnectorLogger)
+        ILogger<Reconnector> reconnectorLogger,
+        ServerCircuit? circuit = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(tokens);
@@ -147,7 +171,8 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
         _connectivitySink = connectivitySink;
         _queueDepth = queueDepth;
         _logger = logger;
-        _reconnector = new Reconnector(clock, reconnectorLogger);
+        _reconnector = new Reconnector(clock, reconnectorLogger, ReconnectOptions);
+        _circuit = circuit;
         _connectivitySince = clock.UtcNow;
     }
 
@@ -188,6 +213,10 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
     /// <inheritdoc />
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        // Before the cancel: the close the socket sends now says the agent is going (a goodbye), not reconnecting.
+        _stopping = true;
+        _realtime.MarkStopping();
+        CancelGrace();
         _reconnector.StateChanged -= OnReconnectorStateChanged;
         _realtime.ConnectivityChanged -= OnRealtimeConnectivityChanged;
         _realtime.PushReceived -= OnPushReceived;
@@ -226,6 +255,7 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
         }
 
         _cts?.Dispose();
+        CancelGrace();
         _reconnector.Dispose();
         GC.SuppressFinalize(this);
     }
@@ -408,6 +438,57 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
 
     private async Task ConnectAndRunAsync(CancellationToken cancellationToken)
     {
+        var before = _realtime.LastDrop;
+        try
+        {
+            await ConnectAndPumpAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            NoteDrop(before);
+        }
+    }
+
+    /// <summary>
+    /// D-118: one line per dropped connection (how long it was up, what ended it); failed attempts are counted for the
+    /// line logged when the link is back, and reported to the server with the next handshake
+    /// (<see cref="RealtimeClient.LinkReport"/>), which keeps them with the drop for «Состояние ПК».
+    /// </summary>
+    private void NoteDrop(LinkDrop? before)
+    {
+        if (_realtime.LastDrop is not { } drop || ReferenceEquals(drop, before) || _stopping)
+        {
+            return;
+        }
+
+        lock (_linkLock)
+        {
+            if (drop.ConnectedFor is { } up)
+            {
+                _dropReason = drop.Reason;
+                _failedAttempts = 0;
+                if (drop.Reason is "closed by the agent")
+                {
+                    _logger.LogInformation("WebSocket replaced after {Up} (token refresh or reconnect)", up);
+                }
+                else
+                {
+                    _logger.LogWarning("WebSocket dropped after {Up}: {Reason}", up, drop.Reason);
+                }
+            }
+            else
+            {
+                _failedAttempts++;
+                _dropReason ??= drop.Reason;
+            }
+
+            var down = _downSince is { } since ? _clock.UtcNow - since : TimeSpan.Zero;
+            _realtime.LinkReport = FormattableString.Invariant($"down={(long)down.TotalMilliseconds};attempts={_failedAttempts};reason={_dropReason}");
+        }
+    }
+
+    private async Task ConnectAndPumpAsync(CancellationToken cancellationToken)
+    {
         await EnsureFreshTokenAsync(cancellationToken).ConfigureAwait(false);
 
         using var connection = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -433,7 +514,7 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
     {
         try
         {
-            await RefreshBeforeExpiryAsync(_tokens, RefreshOrReregisterAsync, _reconnector.TriggerReconnect, _clock, () => _server.ServerNow, TokenRefreshLeeway, cancellationToken).ConfigureAwait(false);
+            await RefreshBeforeExpiryAsync(_tokens, RefreshOrReregisterAsync, ReconnectForFreshToken, _clock, () => _server.ServerNow, TokenRefreshLeeway, cancellationToken).ConfigureAwait(false);
             _logger.LogInformation("Agent token refreshed before expiry; reconnecting the WebSocket with the new token");
         }
         catch (OperationCanceledException)
@@ -477,15 +558,147 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
         }
     }
 
-    private void OnRealtimeConnectivityChanged(object? sender, ConnectivityState state) => SetConnectivity(state);
+    /// <summary>The socket is replaced for a refreshed token: its close says so, the server counts no drop and no goodbye.</summary>
+    private void ReconnectForFreshToken()
+    {
+        _realtime.SetNextCloseReason(AgentStopReason.Refresh);
+        _reconnector.TriggerReconnect();
+    }
+
+    private void OnRealtimeConnectivityChanged(object? sender, ConnectivityState state)
+    {
+        if (state == ConnectivityState.Online)
+        {
+            OnSocketUp();
+        }
+        else
+        {
+            OnSocketDown();
+        }
+    }
+
+    private void OnSocketUp()
+    {
+        CancelGrace();
+        lock (_linkLock)
+        {
+            if (_downSince is { } since)
+            {
+                var down = _clock.UtcNow - since;
+                if (_failedAttempts > 0 || down > TimeSpan.FromSeconds(5))
+                {
+                    _logger.LogInformation("Server link back after {Down} ({Attempts} failed attempts; it dropped: {Reason})", down, _failedAttempts, _dropReason ?? "unknown");
+                }
+            }
+
+            _downSince = null;
+            _dropReason = null;
+            _failedAttempts = 0;
+            _realtime.LinkReport = null;
+        }
+
+        // The server is plainly reachable: requests must not keep failing fast on a breaker the outage opened.
+        if (_circuit is { } circuit)
+        {
+            _ = circuit.CloseAsync();
+        }
+
+        SetConnectivity(ConnectivityState.Online);
+    }
+
+    private void OnSocketDown()
+    {
+        lock (_linkLock)
+        {
+            _downSince ??= _clock.UtcNow;
+        }
+
+        if (_stopping || _connectivity != ConnectivityState.Online)
+        {
+            SetConnectivity(ConnectivityState.Offline);
+            return;
+        }
+
+        StartGrace();
+    }
+
+    private void StartGrace()
+    {
+        CancellationTokenSource grace;
+        lock (_linkLock)
+        {
+            if (_grace is not null)
+            {
+                return;
+            }
+
+            grace = new CancellationTokenSource();
+            _grace = grace;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _clock.Delay(OfflineGrace, grace.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            lock (_linkLock)
+            {
+                if (!ReferenceEquals(_grace, grace))
+                {
+                    return;
+                }
+
+                _grace = null;
+            }
+
+            grace.Dispose();
+            if (!_realtime.IsConnected)
+            {
+                _logger.LogWarning("Server link down for {Grace}; the PC is offline until it is back (it dropped: {Reason})", OfflineGrace, _dropReason ?? "unknown");
+                SetConnectivity(ConnectivityState.Offline);
+            }
+        });
+    }
+
+    private void CancelGrace()
+    {
+        CancellationTokenSource? grace;
+        lock (_linkLock)
+        {
+            grace = _grace;
+            _grace = null;
+        }
+
+        if (grace is null)
+        {
+            return;
+        }
+
+        try
+        {
+            grace.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // It fired concurrently.
+        }
+
+        grace.Dispose();
+    }
 
     private void OnReconnectorStateChanged(object? sender, ConnectionState state)
     {
-        // The Reconnector reports backoff/disconnect independently of the socket; treat anything but Connected as offline
-        // only when the socket itself is not connected, so a brief handoff does not flap the Shell overlay.
-        if (state != ConnectionState.Connected && !_realtime.IsConnected)
+        // The Reconnector reports backoff/disconnect independently of the socket. A drop of an open socket is already in
+        // its grace (OnSocketDown); this only covers a state the socket did not report, and goes through the same grace.
+        if (state != ConnectionState.Connected && !_realtime.IsConnected && _connectivity == ConnectivityState.Online)
         {
-            SetConnectivity(ConnectivityState.Offline);
+            OnSocketDown();
         }
     }
 
@@ -497,7 +710,8 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
         }
 
         _connectivity = state;
-        _connectivitySince = _clock.UtcNow;
+        // Offline since the socket dropped, not since the grace ran out.
+        _connectivitySince = state == ConnectivityState.Offline && _downSince is { } since ? since : _clock.UtcNow;
         _logger.LogInformation("Server connectivity: {State}", state);
 
         try
@@ -555,12 +769,7 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
         var path = IdentityPath();
         try
         {
-            if (!File.Exists(path))
-            {
-                return null;
-            }
-
-            var node = JsonNode.Parse(File.ReadAllText(path));
+            var node = StateFile.Read(path, static bytes => JsonNode.Parse(bytes), _logger);
             var value = node?["pcId"]?.GetValue<string>();
             return Guid.TryParse(value, out var pcId) ? pcId : null;
         }
@@ -583,9 +792,7 @@ public sealed class ServerConnection : IHostedService, IServerLinkState, IDispos
                 ["updatedAt"] = _clock.UtcNow.ToString("O"),
             };
             // Atomic (temp + move, D-110): a crash or power cut mid-write must not leave a torn file that reads as no PC id.
-            var temp = path + ".tmp";
-            await File.WriteAllTextAsync(temp, node.ToJsonString(), cancellationToken).ConfigureAwait(false);
-            File.Move(temp, path, overwrite: true);
+            await AtomicFile.WriteAllTextAsync(path, node.ToJsonString(), cancellationToken: cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

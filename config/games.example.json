@@ -82,7 +82,7 @@
     "coverUrl": "",
     "heroUrl": null,
     "videoUrl": null,
-    "description": "DotA Allstars on the iCCup ladder: Warcraft III: The Frozen Throne 1.26a through the iCCup Launcher.",
+    "description": "DotA Allstars on the iCCup ladder: Warcraft III: The Frozen Throne 1.26a through the iCCup Launcher. Classic Battle.net no longer serves 1.26a: start the iCCup Launcher (not war3.exe), with administrator rights.",
     "ageRating": 12,
     "popularity": 80,
     "lastPlayedAt": null,
@@ -91,7 +91,7 @@
     "minSpec": null,
     "sizeGb": 1.5,
     "version": "1.26a",
-    "runAsAdmin": false,
+    "runAsAdmin": true,
     "gameProcessNames": [
       "war3.exe"
     ]

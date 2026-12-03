@@ -190,3 +190,46 @@ public sealed class BrowserIncognitoConfigTests(ServerFixture server) : IClassFi
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("games").GetProperty("browser").GetProperty("incognito").GetBoolean();
     }
 }
+
+/// <summary>
+/// D-127: «Игроки могут открывать панель видеокарты» (<c>features.gpuPanel</c>) on by default, and «Игроки могут
+/// открывать панели AMD и Intel» (<c>limits.gpuPanelOtherVendors</c>, beyond the contract) off by default; saving either
+/// bumps the config version so the PCs get it.
+/// </summary>
+public sealed class GpuPanelConfigTests(ServerFixture server) : IClassFixture<ServerFixture>
+{
+    [Fact]
+    public async Task Served_gpu_panel_switches_follow_the_owner()
+    {
+        var owner = await Staff.LoginAsync(server, Staff.OwnerPin);
+        var agent = await TestAgent.CreateAsync(server);
+        var club = await Staff.ExpectAsync(server, 200, HttpMethod.Get, "/club", owner);
+        Assert.False(club.GetProperty("limits").GetProperty("gpuPanelOtherVendors").GetBoolean());
+        var config = await ConfigAsync(agent);
+        Assert.False(config.GetProperty("games").GetProperty("gpuPanel").GetProperty("otherVendorsForPlayers").GetBoolean());
+
+        var version = await Players.ScalarAsync<int>(server, "SELECT config_version FROM clubs");
+        var limits = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(club.GetProperty("limits").GetRawText())!;
+        object Limits(object on) => new { limits = new Dictionary<string, object>(limits.Select(p => KeyValuePair.Create(p.Key, (object)p.Value))) { ["gpuPanelOtherVendors"] = on } };
+        await Staff.ExpectAsync(server, 200, HttpMethod.Patch, "/club", owner, Limits(true));
+        Assert.True((await ConfigAsync(agent)).GetProperty("games").GetProperty("gpuPanel").GetProperty("otherVendorsForPlayers").GetBoolean());
+        Assert.Equal(version + 1, await Players.ScalarAsync<int>(server, "SELECT config_version FROM clubs"));
+        await Staff.ExpectAsync(server, 400, HttpMethod.Patch, "/club", owner, Limits("yes"));
+        await Staff.ExpectAsync(server, 200, HttpMethod.Patch, "/club", owner, Limits(false));
+
+        object Features(bool gpuPanel) => new
+        {
+            features = new { shop = false, chat = false, booking = false, tournaments = false, profile = true, topup = false, apps = false, callAdmin = true, gpuPanel },
+        };
+        await Staff.ExpectAsync(server, 200, HttpMethod.Patch, "/club", owner, Features(false));
+        Assert.False((await ConfigAsync(agent)).GetProperty("shell").GetProperty("features").GetProperty("gpuPanel").GetBoolean());
+        await Staff.ExpectAsync(server, 200, HttpMethod.Patch, "/club", owner, Features(true));
+        Assert.True((await ConfigAsync(agent)).GetProperty("shell").GetProperty("features").GetProperty("gpuPanel").GetBoolean());
+    }
+
+    private static async Task<JsonElement> ConfigAsync(TestAgent agent)
+    {
+        using var response = await agent.SendAsync(HttpMethod.Get, agent.Path("config"));
+        return await response.Content.ReadFromJsonAsync<JsonElement>();
+    }
+}

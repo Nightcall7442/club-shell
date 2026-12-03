@@ -103,7 +103,7 @@ export function ClubBrand({ screen, logo, className }: ClubBrandProps): JSX.Elem
         data-position={logo.position}
         data-size={logo.size}
         className={clsx(
-          'flex min-w-0 max-w-full items-center gap-4 rounded-2xl bg-bg/55 backdrop-blur-md',
+          'flex min-w-0 max-w-full items-center gap-4 rounded-2xl bg-bg/85 backdrop-blur-md',
           stacked ? 'flex-col px-6 py-4' : clsx('py-2 pr-5', logo.show ? 'pl-3' : 'pl-5'),
           className,
         )}

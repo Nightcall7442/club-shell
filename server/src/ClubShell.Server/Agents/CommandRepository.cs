@@ -34,8 +34,8 @@ public sealed class CommandRepository(NpgsqlDataSource db, TimeProvider clock)
         await using var own = tx is null ? await db.OpenConnectionAsync() : null;
         var c = tx?.Connection ?? own!;
 
-        // The id comes from PostgreSQL 18 uuidv7(): sub-millisecond and monotonic within a backend, so "oldest first"
-        // (created_at, id) keeps the enqueue order of commands issued within one millisecond (lock → unlock).
+        // "Oldest first" is (created_at, seq): seq is an identity (D-118), monotonic across database backends, so commands
+        // issued within one millisecond (lock → unlock) keep their enqueue order; uuidv7() is monotonic only within a backend.
         var id = await c.QuerySingleAsync<Guid>(
             """
             WITH inserted AS (
@@ -58,7 +58,7 @@ public sealed class CommandRepository(NpgsqlDataSource db, TimeProvider clock)
         var rows = await c.QueryAsync<Row>(
             $"""
             SELECT id, name, payload::text AS payload, supersedes, created_at, expires_at FROM agent_commands
-            WHERE {Pending} ORDER BY created_at, id
+            WHERE {Pending} ORDER BY created_at, seq
             """,
             new { pcId, now = clock.GetUtcNow() });
         return rows.Select(r => new ServerCommandEnvelope(

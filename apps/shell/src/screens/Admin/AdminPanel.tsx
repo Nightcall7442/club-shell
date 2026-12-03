@@ -1,8 +1,9 @@
 /**
  * The hidden administrator panel (exit hotkey from shell.json or `kiosk://hotkey exit`, mounted once by
  * `GlobalListeners`): admin PIN → reboot / shutdown / exit to the desktop / quit / devtools / reload / reset the player
- * profile (SHELL_CHANGES 76: asks twice, the game closes and the Shell comes back in the same session). Errors surface
- * as toasts.
+ * profile (SHELL_CHANGES 76: asks twice, the game closes and the Shell comes back in the same session) / open the video
+ * card's panel over the Shell and save its settings as the PC's standard (D-127: «Панель NVIDIA», «Настройки AMD», shown
+ * only for the PC's card and an installed panel, as the Agent reports them). Errors surface as toasts.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -11,7 +12,7 @@ import { Input } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
 import { useLocale } from '@/hooks/useLocale';
 import { formatTime } from '@/lib/format';
-import { api, toShellApiError } from '@/lib/tauri';
+import { api, toShellApiError, type GpuVendor } from '@/lib/tauri';
 import { secondsUntil } from '@/lib/time';
 import { describeError, useNotificationsStore, useSettingsStore } from '@/store';
 
@@ -27,7 +28,24 @@ interface AdminToken {
   expiresAt: string;
 }
 
-type AdminAction = 'reboot' | 'shutdown' | 'explorer' | 'quit' | 'devtools' | 'reload' | 'resetProfile';
+type GpuAction = 'gpuNvidia' | 'gpuAmd' | 'gpuIntel';
+type AdminAction =
+  | 'reboot'
+  | 'shutdown'
+  | 'explorer'
+  | 'quit'
+  | 'devtools'
+  | 'reload'
+  | 'resetProfile'
+  | GpuAction
+  | 'gpuBaseline';
+
+const GPU_ACTIONS: Readonly<Record<GpuVendor, GpuAction>> = { nvidia: 'gpuNvidia', amd: 'gpuAmd', intel: 'gpuIntel' };
+const GPU_VENDOR: Readonly<Record<GpuAction, GpuVendor>> = { gpuNvidia: 'nvidia', gpuAmd: 'amd', gpuIntel: 'intel' };
+
+function isGpuAction(action: AdminAction): action is GpuAction {
+  return action in GPU_VENDOR;
+}
 
 const POWER_DELAY_SEC = 30;
 
@@ -47,6 +65,24 @@ export function AdminPanel({ open, onClose }: AdminPanelProps): JSX.Element {
   const [admin, setAdmin] = useState<AdminToken | null>(null);
   const [busy, setBusy] = useState<AdminAction | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  /** Video card panels installed on this PC (D-127), asked once the PIN is accepted. */
+  const [gpuPanels, setGpuPanels] = useState<GpuVendor[]>([]);
+  const adminToken = admin?.token ?? null;
+
+  useEffect(() => {
+    if (!adminToken) {
+      setGpuPanels([]);
+      return undefined;
+    }
+    let active = true;
+    api.system.gpuPanels(adminToken).then(
+      (items) => active && setGpuPanels(items.filter((p) => p.installed).map((p) => p.kind)),
+      () => active && setGpuPanels([]),
+    );
+    return () => {
+      active = false;
+    };
+  }, [adminToken]);
 
   useEffect(() => {
     if (open) {
@@ -129,6 +165,22 @@ export function AdminPanel({ open, onClose }: AdminPanelProps): JSX.Element {
         case 'reload':
           await api.kiosk.reload();
           break;
+        case 'gpuNvidia':
+        case 'gpuAmd':
+        case 'gpuIntel':
+          await api.system.openGpuPanel(admin.token, GPU_VENDOR[action]);
+          onClose();
+          break;
+        case 'gpuBaseline':
+          await api.system.saveGpuBaseline(admin.token);
+          push({
+            id: 'gpuBaseline',
+            title: t('admin.gpuBaselineSaved'),
+            body: t('admin.gpuBaselineSavedBody'),
+            level: 'success',
+            source: 'system',
+          });
+          break;
         case 'resetProfile':
           await api.system.resetProfile(admin.token);
           push({
@@ -143,26 +195,49 @@ export function AdminPanel({ open, onClose }: AdminPanelProps): JSX.Element {
           break;
       }
     } catch (err) {
-      pushError(err, t('settings.adminPanel'));
+      const shell = toShellApiError(err);
+      const reason = (shell.details as { reason?: unknown } | null | undefined)?.reason;
+      if (isGpuAction(action) && shell.code === 'notFound' && reason === 'notInstalled') {
+        pushError(err, t(`admin.gpuNotInstalled.${GPU_VENDOR[action]}`));
+      } else {
+        pushError(err, t('settings.adminPanel'));
+      }
     } finally {
       setBusy(null);
     }
   };
 
-  const actions: { key: AdminAction; label: string; variant: 'primary' | 'secondary' | 'danger'; hidden?: boolean }[] =
-    [
-      { key: 'reload', label: t('settings.reload'), variant: 'secondary' },
-      { key: 'devtools', label: t('settings.devtools'), variant: 'secondary', hidden: !devtoolsAllowed },
-      { key: 'explorer', label: t('settings.exitExplorer'), variant: 'primary' },
-      { key: 'quit', label: t('settings.exitQuit'), variant: 'primary' },
-      {
-        key: 'resetProfile',
-        label: confirmReset ? t('settings.resetProfileConfirm') : t('settings.resetProfile'),
-        variant: 'danger',
-      },
-      { key: 'reboot', label: t('settings.reboot'), variant: 'danger' },
-      { key: 'shutdown', label: t('settings.shutdown'), variant: 'danger' },
-    ];
+  const actions: {
+    key: AdminAction;
+    label: string;
+    variant: 'primary' | 'secondary' | 'danger';
+    hidden?: boolean;
+    wide?: boolean;
+  }[] = [
+    { key: 'reload', label: t('settings.reload'), variant: 'secondary' },
+    { key: 'devtools', label: t('settings.devtools'), variant: 'secondary', hidden: !devtoolsAllowed },
+    { key: 'explorer', label: t('settings.exitExplorer'), variant: 'primary' },
+    { key: 'quit', label: t('settings.exitQuit'), variant: 'primary' },
+    ...gpuPanels.map((vendor) => ({
+      key: GPU_ACTIONS[vendor],
+      label: t(`admin.gpuPanel.${vendor}`),
+      variant: 'secondary' as const,
+    })),
+    {
+      key: 'gpuBaseline',
+      label: t('admin.gpuBaseline'),
+      variant: 'secondary',
+      hidden: !gpuPanels.includes('nvidia'),
+      wide: true,
+    },
+    {
+      key: 'resetProfile',
+      label: confirmReset ? t('settings.resetProfileConfirm') : t('settings.resetProfile'),
+      variant: 'danger',
+    },
+    { key: 'reboot', label: t('settings.reboot'), variant: 'danger' },
+    { key: 'shutdown', label: t('settings.shutdown'), variant: 'danger' },
+  ];
 
   if (!admin) {
     return (
@@ -225,6 +300,8 @@ export function AdminPanel({ open, onClose }: AdminPanelProps): JSX.Element {
           .map((a) => (
             <Button
               key={a.key}
+              data-action={a.key}
+              className={a.wide ? 'col-span-2' : undefined}
               variant={a.variant}
               size="lg"
               block

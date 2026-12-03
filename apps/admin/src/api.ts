@@ -822,6 +822,11 @@ export interface UpdatePc {
 export interface UpdatesState {
   /** The club's PCs check for a new release by themselves and install it at night with nobody on them. */
   auto: boolean;
+  /**
+   * «Автоочистка» (D-122): the PCs delete what old ClubShell versions left behind — processes, update packages, old logs
+   * (absent from an older server, which never cleans: shown as on, the PCs' own default).
+   */
+  autoCleanup?: boolean;
   releases: UpdateRelease[];
   pcs: UpdatePc[];
   /** «Проверить обновления» is on: the server takes new releases from GitHub itself (absent from an older server). */
@@ -839,7 +844,7 @@ export interface UpdateCheck {
 }
 
 /** What «Обновить ClubShell» did on one PC. */
-export type UpdateResult = 'sent' | 'afterSession' | 'upToDate' | 'offline';
+export type UpdateResult = 'sent' | 'afterSession' | 'upToDate' | 'offline' | 'manual';
 
 export interface ShiftTotals {
   topUpCash: number;
@@ -1289,6 +1294,8 @@ export interface ClubSettings {
     minorCurfewEnd?: string;
     /** D-112: the PCs' browsers (Chrome, Edge, Yandex) always private; absent — on. */
     browserIncognito?: boolean;
+    /** D-127: players may open AMD's and Intel's panels too (their settings are not rolled back); absent — off. */
+    gpuPanelOtherVendors?: boolean;
   };
   /** D-107: the birthday gift («День рождения» of «Автоматизация»); absent from an older server. */
   birthdayGift?: BirthdayGift;
@@ -1434,6 +1441,35 @@ export interface PcHealth {
   ticket: HealthTicket | null;
   /** The games disk of the PC's last heartbeat (D-73); null — never reported; absent from an older server. */
   gamesVolume?: HeartbeatGamesVolume | null;
+  /** The PC's link to the server over the last 24 h (D-118); absent from an older server. */
+  link?: PcLink;
+  /** The agent's last automatic cleanup (D-122); null — none yet or an older agent; absent from an older server. */
+  cleanup?: PcCleanup | null;
+}
+
+/** D-122: what the agent's last automatic cleanup of old ClubShell versions freed, as its heartbeat carried it. */
+export interface PcCleanup {
+  at: string;
+  freedBytes: number;
+  files: number;
+  processes: number;
+  /** The system drive was low on space (under 5 GB): it cleaned harder. */
+  lowDisk: boolean;
+  freeBytes?: number | null;
+}
+
+/**
+ * D-118: unplanned drops of the PC's WebSocket in the last 24 h (a server restart, a stop or reboot of the PC and the
+ * hourly socket swap for a fresh token are not counted), times it went offline, and the last drop: when, who ended it
+ * (`server`, `agent`, `network`), why, and the agent's own account (`down=ms;attempts=n;reason=…`).
+ */
+export interface PcLink {
+  drops: number;
+  offline: number;
+  lastAt: string | null;
+  lastBy: string | null;
+  lastReason: string | null;
+  lastAgent: string | null;
 }
 
 export interface HealthReport {
@@ -1652,6 +1688,11 @@ export interface AdminGame {
   earlyExit?: { pc: string; at: string; playedSec: number; exitCode: number | null } | null;
   /** D-114: `settingsPaths` are the preset of the game (the owner never set their own); absent from an older server. */
   settingsPathsPreset?: boolean;
+  /**
+   * D-126: a setup known to fail (Warcraft III / iCCup: `iccupBypassed`, `iccupNotElevated`, `iccupNoGameProcess`);
+   * absent from an older server or the mock.
+   */
+  advice?: string[];
 }
 
 /**
@@ -1768,13 +1809,17 @@ export const clubApi = {
   /** ClubShell updates (owner only, beyond the contract). */
   updates: (): Promise<UpdatesState> => call('/admin/updates'),
   setAutoUpdate: (auto: boolean): Promise<unknown> => patch('/admin/updates', { auto }),
+  setAutoCleanup: (autoCleanup: boolean): Promise<unknown> => patch('/admin/updates', { autoCleanup }),
   /** The server looks for a new release on GitHub and takes it, in the background (`check` of {@link UpdatesState}). */
   checkUpdates: (): Promise<{ started: boolean; check: UpdateCheck }> => post('/admin/updates/check', {}),
   applyUpdate: (input: {
     channel?: 'stable' | 'beta';
     pcIds?: string[];
-  }): Promise<{ channel: string; version: string; results: { pcId: string; name: string; result: UpdateResult }[] }> =>
-    post('/admin/updates/apply', input),
+  }): Promise<{
+    channel: string;
+    version: string;
+    results: { pcId: string; name: string; result: UpdateResult; agentManual?: boolean }[];
+  }> => post('/admin/updates/apply', input),
 
   /** `expectedCash` — what the open shift's drawer should hold now (absent from an older server). */
   shift: (): Promise<{ shift: Shift | null; x: ShiftTotals | null; history: Shift[]; expectedCash?: number | null }> =>

@@ -50,10 +50,12 @@ public sealed class AgentHarness : IAsyncDisposable
 
     public Guid PcId => Tokens.Agent!.PcId;
 
-    public static async Task<AgentHarness> CreateAsync(ServerFixture server)
+    /// <param name="server">The server.</param>
+    /// <param name="via">D-118: talk to the Kestrel server through this address instead (a relay in between).</param>
+    public static async Task<AgentHarness> CreateAsync(ServerFixture server, Uri? via = null)
     {
         var kestrel = server as KestrelServerFixture;
-        var root = kestrel?.BaseAddress.ToString().TrimEnd('/') ?? "http://localhost";
+        var root = (via ?? kestrel?.BaseAddress)?.ToString().TrimEnd('/') ?? "http://localhost";
         var dir = Path.Combine(Path.GetTempPath(), "clubshell-agent-" + Guid.NewGuid().ToString("N"));
         var clock = new FakeClock();
         clock.Advance(server.Clock.GetUtcNow() - clock.GetUtcNow());

@@ -3,7 +3,7 @@ namespace ClubShell.Contracts.Games;
 /// <summary>
 /// Rules for <see cref="Game.SettingsPaths"/> shared by the club server (the owner's edits, the presets) and the Agent
 /// (what it packs and unpacks), D-114. A player's game settings travel between PCs that other players use next, so a
-/// path that holds a launcher's sign-in (Steam, Riot, Epic, Battle.net, EA, Ubisoft, Minecraft accounts) is never
+/// path that holds a launcher's sign-in (Steam, Riot, Epic, Battle.net, EA, Ubisoft, iCCup, Minecraft accounts) is never
 /// carried: a copy of it would sign the next player into someone else's account. Whatever the owner types, those files
 /// are left out.
 /// </summary>
@@ -28,6 +28,7 @@ public static class GameSettingsPaths
         "/electronic arts/ea desktop",
         "/origin/",
         "/ubisoft game launcher",
+        "/iccup",                    // D-126: the iCCup Launcher's files (its remembered login, its anti-hack's state)
         "launcher_accounts",
         "launcher_msa_credentials",
         "launcher_profiles",

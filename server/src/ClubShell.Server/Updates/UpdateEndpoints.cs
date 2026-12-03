@@ -77,6 +77,13 @@ public static class UpdateEndpoints
             {
                 return Results.NoContent();
             }
+
+            // D-119: an Agent up to 1.0.33 installs its own package as a child of its service, and a failed install left the
+            // PC without the service — never at night on its own. It is updated by hand once (recover-agent.ps1).
+            if (component == "agent" && Admin.UpdateAdminEndpoints.NeedsManualAgentUpdate(current))
+            {
+                return Results.NoContent();
+            }
         }
 
         var entry = await releases.LatestAsync(channel) is { } release

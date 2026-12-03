@@ -572,6 +572,8 @@ export function clubRoutes(app: FastifyInstance): void {
         minorCurfewEnd: c.limits.minorCurfewEnd ?? '06:00',
         // D-112: the PCs' browsers always private unless the owner turned it off.
         browserIncognito: c.limits.browserIncognito ?? true,
+        // D-127: AMD's and Intel's panels for players only once the owner turned it on.
+        gpuPanelOtherVendors: c.limits.gpuPanelOtherVendors ?? false,
       },
       catalog: c.catalog,
       banners: c.banners,
@@ -626,6 +628,7 @@ export function clubRoutes(app: FastifyInstance): void {
         'selfSignup',
         'minorCurfewEnabled',
         'browserIncognito',
+        'gpuPanelOtherVendors',
       ]) {
         const v = limits[name];
         if (v !== undefined && v !== null && typeof v !== 'boolean')
@@ -653,6 +656,7 @@ export function clubRoutes(app: FastifyInstance): void {
     const selfSignupBefore = c.limits.selfSignup === true;
     const marksBefore = warningMinutesOf(c.limits.warningMinutes).join(',');
     const incognitoBefore = c.limits.browserIncognito !== false;
+    const gpuOthersBefore = c.limits.gpuPanelOtherVendors === true;
     for (const k of keys) {
       if (k in b) (c as unknown as Record<string, unknown>)[k] = b[k];
     }
@@ -662,6 +666,8 @@ export function clubRoutes(app: FastifyInstance): void {
     else if (warningMinutesOf(c.limits.warningMinutes).join(',') !== marksBefore) bumpCatalog();
     // ... and so does the browser switch (games.browser.incognito, D-112).
     else if ((c.limits.browserIncognito !== false) !== incognitoBefore) bumpCatalog();
+    // ... and so does the AMD / Intel panel switch (games.gpuPanel.otherVendorsForPlayers, D-127).
+    else if ((c.limits.gpuPanelOtherVendors === true) !== gpuOthersBefore) bumpCatalog();
     if ('control' in b) {
       // Thresholds must stay usable numbers whatever the client sent.
       const n = (v: unknown, fallback: number, min: number, max: number): number =>

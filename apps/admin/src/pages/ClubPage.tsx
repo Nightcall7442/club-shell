@@ -36,8 +36,8 @@ const FEATURES: { key: keyof ShellFeatures; label: string }[] = [
   { key: 'apps', label: 'Приложения' },
   // The kiosk's «Позвать администратора» button: its calls ring at the desk (the bell in the top bar).
   { key: 'callAdmin', label: 'Вызов администратора (кнопка на ПК, звонок на кассе)' },
-  // Off by default: the panel pauses the kiosk guard while open, and its driver settings stay for the next player.
-  { key: 'gpuPanel', label: 'Панель видеокарты (NVIDIA / AMD / Intel)' },
+  // D-127: on by default (the owner's request); NVIDIA's settings are rolled back to the PC's standard at every boot.
+  { key: 'gpuPanel', label: 'Игроки могут открывать панель видеокарты' },
   // On unless switched off (SHELL_CHANGES 93): power without the PIN, only while nobody plays.
   { key: 'lockScreenPower', label: 'Кнопки «Выключить» и «Перезагрузить» на экране входа' },
 ];
@@ -417,6 +417,22 @@ export default function ClubPage(): JSX.Element {
               <p className="-mt-1 pl-14 text-[11.5px] leading-4 text-muted">
                 {t(
                   'Chrome, Edge и Яндекс Браузер на ПК всегда открываются в режиме инкогнито, как бы их ни запустили: из каталога, из лаунчера игры, по ссылке. Вход в аккаунт браузера, синхронизация и сохранение паролей выключены — после игрока не остаются история, cookie и входы на сайты.',
+                )}
+              </p>
+            </div>
+          </Section>
+
+          <Section title={t('Видеокарта на ПК')}>
+            {/* D-127: AMD's and Intel's settings are not rolled back at boot, so players get their panels only on request. */}
+            <div className="flex flex-col gap-3 md:max-w-xl">
+              <Toggle
+                label={t('Игроки могут открывать панели AMD и Intel')}
+                checked={s.limits.gpuPanelOtherVendors === true}
+                onChange={(v) => st.set('limits', { ...s.limits, gpuPanelOtherVendors: v })}
+              />
+              <p className="-mt-1 pl-14 text-[11.5px] leading-4 text-muted">
+                {t(
+                  'Панель NVIDIA: всё, что игрок поменял, вернётся после перезагрузки ПК к стандарту, который сохранил администратор (ПИН администратора → «Сохранить настройки видеокарты как стандарт ПК»). Настройки AMD и Intel не откатываются, поэтому игрокам эти панели видны только с этим переключателем.',
                 )}
               </p>
             </div>

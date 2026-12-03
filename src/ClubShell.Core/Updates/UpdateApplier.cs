@@ -1,15 +1,42 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Xml.Linq;
 using ClubShell.Contracts.Commands;
 using ClubShell.Contracts.Ipc;
 using ClubShell.Contracts.Serialization;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace ClubShell.Core.Updates;
+
+/// <summary>
+/// D-124: whether an update is between its install and its confirmation (the new version started). A power action then
+/// is postponed (<c>PowerCommands</c>): a PC switched off seconds after Windows Installer returned had its new files zeroed.
+/// </summary>
+public interface IUpdateInFlight
+{
+    /// <summary>What is in flight, for the log and the Shell's message; <see langword="null"/> when nothing is.</summary>
+    string? Describe();
+}
+
+/// <summary>An <see cref="IUpdateInFlight"/> that never reports an update.</summary>
+public sealed class NoUpdateInFlight : IUpdateInFlight
+{
+    /// <summary>The instance.</summary>
+    public static readonly NoUpdateInFlight Instance = new();
+
+    private NoUpdateInFlight()
+    {
+    }
+
+    /// <inheritdoc />
+    public string? Describe() => null;
+}
 
 /// <summary>Outcome of a process run by <see cref="IProcessStarter.RunAsync"/>.</summary>
 /// <param name="ExitCode">Exit code.</param>
@@ -189,6 +216,9 @@ public interface IUpdateApplier
 
     /// <summary>Deletes the rollback marker.</summary>
     Task ClearRollbackMarkerAsync(UpdateComponent component, CancellationToken cancellationToken);
+
+    /// <summary>The outcome <see cref="AgentUpdateRunner"/> left for this start (read once, then deleted); <see langword="null"/> when none.</summary>
+    Task<AgentUpdateResult?> TakeAgentUpdateResultAsync(CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -196,13 +226,19 @@ public interface IUpdateApplier
 /// (<c>&lt;component&gt;.json</c>, <c>rollback-&lt;component&gt;.json</c>, <c>failed-&lt;component&gt;.json</c>), packages
 /// under <c>pending-update\&lt;component&gt;\</c>. Installer logs go to <c>logs\update-&lt;component&gt;-&lt;version&gt;.log</c>.
 /// </summary>
-public sealed class UpdateApplier : IUpdateApplier, IDisposable
+public sealed class UpdateApplier : IUpdateApplier, IUpdateInFlight, IDisposable
 {
     /// <summary>Windows Installer executable.</summary>
     public const string MsiExec = "msiexec.exe";
 
     /// <summary>Helper that stops the service, installs the Agent MSI and restarts it.</summary>
     public const string UpdaterHelperFileName = "ClubShell.Updater.exe";
+
+    /// <summary>Scheduled task that runs <see cref="AgentUpdateRunner"/> outside the service's process tree (D-119).</summary>
+    public const string AgentUpdateTaskName = @"\ClubShell\AgentUpdate";
+
+    /// <summary>Folder under <c>pending-update\</c> holding the runner's copy of the Agent executable.</summary>
+    public const string RunnerDirectoryName = "runner";
 
     /// <summary><c>ERROR_SUCCESS_REBOOT_REQUIRED</c>.</summary>
     public const int MsiRebootRequired = 3010;
@@ -229,7 +265,23 @@ public sealed class UpdateApplier : IUpdateApplier, IDisposable
         _clock = clock;
         _logger = logger;
         UpdaterHelperPath = Path.Combine(AppContext.BaseDirectory, UpdaterHelperFileName);
+        RunnerSourcePath = Path.Combine(AppContext.BaseDirectory, "ClubShellAgent.exe");
     }
+
+    /// <summary>
+    /// The Agent executable copied to <c>pending-update\runner\</c> to run <see cref="AgentUpdateRunner"/> (the installed one is
+    /// replaced by the MSI while the runner waits for it); without it the old direct <c>msiexec</c> start is the fallback.
+    /// </summary>
+    public string? RunnerSourcePath { get; set; }
+
+    /// <summary>How long a job without a result counts as an update the runner is still busy with.</summary>
+    public TimeSpan RunnerBusyWindow { get; set; } = TimeSpan.FromMinutes(30);
+
+    /// <summary>Job file of the runner.</summary>
+    public string AgentJobPath => Path.Combine(PendingDirectory, "agent-update-job.json");
+
+    /// <summary>Result file the runner leaves for the next Agent start.</summary>
+    public string AgentResultPath => Path.Combine(PendingDirectory, "agent-update-result.json");
 
     /// <summary>Path of the helper updater used for Agent self-update; msiexec is used directly when the file does not exist.</summary>
     public string UpdaterHelperPath { get; set; }
@@ -248,10 +300,10 @@ public sealed class UpdateApplier : IUpdateApplier, IDisposable
         {
             var directory = Path.Combine(PendingDirectory, ComponentName(manifest.Component));
             Directory.CreateDirectory(directory);
-            var staged = Path.Combine(directory, Path.GetFileName(packagePath));
+            var staged = Path.Combine(directory, StagedFileName(manifest, packagePath));
             if (!string.Equals(Path.GetFullPath(staged), Path.GetFullPath(packagePath), StringComparison.OrdinalIgnoreCase))
             {
-                File.Copy(packagePath, staged, overwrite: true);
+                AtomicFile.Copy(packagePath, staged);
             }
 
             var pending = new PendingUpdate(manifest.Component, manifest.Version, staged, manifest.Sha256, manifest.Mandatory, _clock.UtcNow, currentVersion, 0);
@@ -263,6 +315,84 @@ public sealed class UpdateApplier : IUpdateApplier, IDisposable
         {
             _lock.Release();
         }
+    }
+
+    /// <summary>
+    /// Name of the staged package: the Agent's MSI under its release name <c>ClubShell-&lt;version&gt;.msi</c> (the setup EXE
+    /// under <c>ClubShellSetup-&lt;version&gt;.exe</c>), the name Windows Installer then keeps as the package's source, so a
+    /// repair from the release file (<c>msiexec /fvamus ClubShell-1.0.34.msi</c>) is accepted. Until 1.0.34 it was the
+    /// download name <c>agent-&lt;version&gt;.msi</c>, and a repair from the release file failed with 1603 (SECREPAIR,
+    /// SHELL_CHANGES 100). Anything else keeps its download name.
+    /// </summary>
+    public static string StagedFileName(UpdateManifest manifest, string packagePath)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentException.ThrowIfNullOrEmpty(packagePath);
+        var name = Path.GetFileName(packagePath);
+        if (manifest.Component != UpdateComponent.Agent)
+        {
+            return name;
+        }
+
+        var version = manifest.PackageFileName();
+        version = version[(version.IndexOf('-', StringComparison.Ordinal) + 1)..^Path.GetExtension(version).Length];
+        return Path.GetExtension(name).ToLowerInvariant() switch
+        {
+            ".msi" => $"{AgentMsiPrefix}{version}.msi",
+            ".exe" => $"{AgentSetupPrefix}{version}.exe",
+            _ => name,
+        };
+    }
+
+    /// <summary>
+    /// D-124: what the Agent MSI writes, flushed and checked by the update runner after the install: this Agent's folder,
+    /// the Shell's folder next to it, and the themes in ProgramData.
+    /// </summary>
+    public IReadOnlyList<string> InstalledDirectories()
+    {
+        var agentDir = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+        var directories = new List<string> { agentDir };
+        if (Path.GetDirectoryName(agentDir) is { Length: > 0 } root && Directory.Exists(Path.Combine(root, "Shell")))
+        {
+            directories.Add(Path.Combine(root, "Shell"));
+        }
+
+        directories.Add(_settings.CurrentValue.ThemesDir);
+        return directories;
+    }
+
+    /// <summary>Release file name prefix of the Agent MSI (<c>ClubShell-&lt;version&gt;.msi</c>, tools/scripts/package.ps1).</summary>
+    public const string AgentMsiPrefix = "ClubShell-";
+
+    /// <summary>Release file name prefix of the setup bundle (<c>ClubShellSetup-&lt;version&gt;.exe</c>).</summary>
+    public const string AgentSetupPrefix = "ClubShellSetup-";
+
+    /// <inheritdoc />
+    public string? Describe()
+    {
+        var since = _clock.UtcNow.UtcDateTime - RunnerBusyWindow;
+        try
+        {
+            foreach (var component in new[] { UpdateComponent.Agent, UpdateComponent.Shell })
+            {
+                var marker = RollbackPath(component);
+                if (File.Exists(marker) && File.GetLastWriteTimeUtc(marker) > since)
+                {
+                    return $"the {ComponentName(component)} update is not confirmed yet";
+                }
+            }
+
+            if (File.Exists(AgentJobPath) && !File.Exists(AgentResultPath) && File.GetLastWriteTimeUtc(AgentJobPath) > since)
+            {
+                return "the agent update runner is installing";
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Update state not checked");
+        }
+
+        return null;
     }
 
     /// <inheritdoc />
@@ -300,6 +430,13 @@ public sealed class UpdateApplier : IUpdateApplier, IDisposable
 
             if (component == UpdateComponent.Agent)
             {
+                // D-119: never msiexec as a child of this service (the MSI stops and deletes it; a failed install left the PC
+                // without its service). The runner stops the service, installs and always starts it again.
+                if (await TryLaunchRunnerAsync(pending, logPath, cancellationToken).ConfigureAwait(false))
+                {
+                    return new UpdateApplyResponse(true, now);
+                }
+
                 if (File.Exists(UpdaterHelperPath))
                 {
                     fileName = UpdaterHelperPath;
@@ -307,7 +444,7 @@ public sealed class UpdateApplier : IUpdateApplier, IDisposable
                 }
 
                 var pid = _processStarter.StartDetached(fileName, arguments, Path.GetDirectoryName(pending.PackagePath));
-                _logger.LogInformation("Agent update {Version} handed to {FileName} (pid {Pid}); the service will be restarted by the installer", pending.Version, fileName, pid);
+                _logger.LogWarning("Agent update {Version} handed to {FileName} (pid {Pid}) without the runner; the service will be restarted by the installer", pending.Version, fileName, pid);
                 return new UpdateApplyResponse(true, now);
             }
 
@@ -399,6 +536,134 @@ public sealed class UpdateApplier : IUpdateApplier, IDisposable
         DeleteAsync(RollbackPath(component), cancellationToken);
 
     /// <inheritdoc />
+    public Task<AgentUpdateResult?> TakeAgentUpdateResultAsync(CancellationToken cancellationToken)
+    {
+        var result = AgentUpdateRunner.ReadResult(AgentResultPath);
+        if (result is not null)
+        {
+            _ = DeleteAsync(AgentResultPath, cancellationToken);
+            _ = DeleteAsync(AgentJobPath, cancellationToken);
+        }
+
+        return Task.FromResult(result);
+    }
+
+    /// <summary>
+    /// Task Scheduler definition of the runner: SYSTEM, highest privileges, started on demand only, never stopped for
+    /// batteries or idleness, at most an hour, one instance.
+    /// </summary>
+    public static string BuildRunnerTaskXml(string runnerExe, string jobPath, string workingDirectory)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(runnerExe);
+        ArgumentException.ThrowIfNullOrEmpty(jobPath);
+        ArgumentException.ThrowIfNullOrEmpty(workingDirectory);
+        XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+        var task = new XElement(ns + "Task",
+            new XAttribute("version", "1.2"),
+            new XElement(ns + "RegistrationInfo", new XElement(ns + "Description", "ClubShell: installs an Agent update outside the service and starts the service again (D-119)")),
+            new XElement(ns + "Principals",
+                new XElement(ns + "Principal", new XAttribute("id", "Author"),
+                    new XElement(ns + "UserId", "S-1-5-18"),
+                    new XElement(ns + "RunLevel", "HighestAvailable"))),
+            new XElement(ns + "Settings",
+                new XElement(ns + "MultipleInstancesPolicy", "IgnoreNew"),
+                new XElement(ns + "DisallowStartIfOnBatteries", "false"),
+                new XElement(ns + "StopIfGoingOnBatteries", "false"),
+                new XElement(ns + "AllowHardTerminate", "true"),
+                new XElement(ns + "StartWhenAvailable", "true"),
+                new XElement(ns + "AllowStartOnDemand", "true"),
+                new XElement(ns + "Enabled", "true"),
+                new XElement(ns + "Hidden", "false"),
+                new XElement(ns + "IdleSettings",
+                    new XElement(ns + "StopOnIdleEnd", "false"),
+                    new XElement(ns + "RestartOnIdle", "false")),
+                new XElement(ns + "ExecutionTimeLimit", "PT1H"),
+                new XElement(ns + "Priority", "4")),
+            new XElement(ns + "Actions", new XAttribute("Context", "Author"),
+                new XElement(ns + "Exec",
+                    new XElement(ns + "Command", runnerExe),
+                    new XElement(ns + "Arguments", $"{AgentUpdateRunner.Switch} \"{jobPath}\""),
+                    new XElement(ns + "WorkingDirectory", workingDirectory))));
+        return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" + task.ToString();
+    }
+
+    /// <summary>
+    /// Copies the Agent executable to <c>pending-update\runner\</c>, writes the job and starts the runner through a SYSTEM
+    /// scheduled task — outside this service's process tree, so the MSI stopping the service cannot take it down. When
+    /// Task Scheduler refuses, the runner is started directly (it stops the service itself and outlives it).
+    /// <see langword="false"/> when there is no executable to copy.
+    /// </summary>
+    private async Task<bool> TryLaunchRunnerAsync(PendingUpdate pending, string logPath, CancellationToken cancellationToken)
+    {
+        var source = RunnerSourcePath;
+        if (string.IsNullOrEmpty(source) || !File.Exists(source))
+        {
+            _logger.LogWarning("Update runner source {Path} not found", source);
+            return false;
+        }
+
+        // One runner per update: the decision loop may come back to a staged package before the service has stopped.
+        if (AgentUpdateRunner.ReadJob(AgentJobPath) is { } running
+            && string.Equals(running.Version, pending.Version, StringComparison.OrdinalIgnoreCase)
+            && File.GetLastWriteTimeUtc(AgentJobPath) > _clock.UtcNow.UtcDateTime - RunnerBusyWindow
+            && !File.Exists(AgentResultPath))
+        {
+            _logger.LogInformation("Agent update {Version} is already with the update runner", pending.Version);
+            return true;
+        }
+
+        var runnerDir = Path.Combine(PendingDirectory, RunnerDirectoryName);
+        var runnerExe = Path.Combine(runnerDir, Path.GetFileName(source));
+        try
+        {
+            Directory.CreateDirectory(runnerDir);
+            AtomicFile.Copy(source, runnerExe);
+            await DeleteAsync(AgentResultPath, cancellationToken).ConfigureAwait(false);
+            AgentUpdateRunner.WriteJob(AgentJobPath, new AgentUpdateJob(pending.PackagePath, pending.Version, logPath, AgentResultPath, AgentUpdateTaskName, InstalledDirectories()));
+            var xmlPath = Path.Combine(runnerDir, "agent-update-task.xml");
+            await AtomicFile.WriteAllTextAsync(xmlPath, BuildRunnerTaskXml(runnerExe, AgentJobPath, runnerDir), Encoding.Unicode, cancellationToken).ConfigureAwait(false);
+
+            var created = await _processStarter.RunAsync("schtasks.exe", ["/Create", "/F", "/TN", AgentUpdateTaskName, "/XML", xmlPath], TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
+            if (created.ExitCode == 0)
+            {
+                var run = await _processStarter.RunAsync("schtasks.exe", ["/Run", "/TN", AgentUpdateTaskName], TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
+                if (run.ExitCode == 0)
+                {
+                    _logger.LogInformation("Agent update {Version} handed to the update runner (scheduled task {Task}); log {Log}", pending.Version, AgentUpdateTaskName, logPath);
+                    return true;
+                }
+
+                _logger.LogWarning("schtasks /Run exited with {ExitCode}: {Output}", run.ExitCode, run.StandardError + run.StandardOutput);
+            }
+            else
+            {
+                _logger.LogWarning("schtasks /Create exited with {ExitCode}: {Output}", created.ExitCode, created.StandardError + created.StandardOutput);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
+        {
+            _logger.LogWarning(ex, "The update runner could not be prepared through Task Scheduler");
+            if (!File.Exists(runnerExe))
+            {
+                return false;
+            }
+        }
+
+        try
+        {
+            AgentUpdateRunner.WriteJob(AgentJobPath, new AgentUpdateJob(pending.PackagePath, pending.Version, logPath, AgentResultPath, InstalledDirectories: InstalledDirectories()));
+            var pid = _processStarter.StartDetached(runnerExe, [AgentUpdateRunner.Switch, AgentJobPath], runnerDir);
+            _logger.LogInformation("Agent update {Version} handed to the update runner (pid {Pid}); log {Log}", pending.Version, pid, logPath);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            _logger.LogWarning(ex, "The update runner could not be started");
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
     public void Dispose()
     {
         if (_disposed)
@@ -441,17 +706,12 @@ public sealed class UpdateApplier : IUpdateApplier, IDisposable
     private async Task<T?> ReadAsync<T>(string path, CancellationToken cancellationToken)
         where T : class
     {
-        if (!File.Exists(path))
-        {
-            return null;
-        }
-
         try
         {
-            var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-            return JsonSerializer.Deserialize<T>(bytes, JsonOptions);
+            // D-124: a zeroed or unparsable file (pending-update\shell.json after a power cut) is moved aside.
+            return await StateFile.ReadAsync(path, static bytes => JsonSerializer.Deserialize<T>(bytes, JsonOptions), _logger, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Update state file {Path} is unreadable; ignoring it", path);
             return null;
@@ -460,15 +720,7 @@ public sealed class UpdateApplier : IUpdateApplier, IDisposable
 
     private async Task WriteAsync<T>(string path, T value, CancellationToken cancellationToken)
     {
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var temp = path + ".tmp";
-        await File.WriteAllBytesAsync(temp, JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions), cancellationToken).ConfigureAwait(false);
-        File.Move(temp, path, overwrite: true);
+        await AtomicFile.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions), cancellationToken).ConfigureAwait(false);
     }
 
     private Task DeleteAsync(string path, CancellationToken cancellationToken)

@@ -1,8 +1,10 @@
 /**
  * "Видеокарта": one button that opens the graphics-card vendor's own panel (NVIDIA Control Panel, AMD Software, Intel
  * Graphics Command Center) over the shell (`pc_gpu_panel_open`). The kiosk guard steps aside while the panel is open
- * and the shell comes back on top when it closes. Shown only when the club allows it (`features.gpuPanel`: the panel
- * pauses the kiosk guard and keeps its settings) and this PC has the panel for its card.
+ * and the shell comes back on top when it closes. Shown only when the club allows it (`features.gpuPanel`, on by
+ * default since D-127), this PC has the panel for its card and the Agent lets a player open it (`pc_gpu_panels`: AMD's and
+ * Intel's only with the owner's second switch, their settings are not rolled back). NVIDIA's settings come back to the
+ * PC's baseline at the next boot (D-127).
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -86,6 +88,12 @@ export function GpuPanelSection({ choice, className }: GpuPanelSectionProps): JS
           <span className="block truncate text-sm text-muted">{choice.panel.name}</span>
         </div>
       </div>
+      {choice.vendor === 'nvidia' && (
+        // D-127: NVIDIA's settings come back to the club's baseline at the next boot.
+        <p className="text-sm text-muted" data-testid="gpu-rollback-hint">
+          {t('pcSettings.gpuRollback')}
+        </p>
+      )}
       <Button size="lg" block className="mt-auto" loading={opening} icon={<ExternalIcon />} onClick={() => void open()}>
         {t('pcSettings.gpuOpen', { name: choice.panel.name })}
       </Button>

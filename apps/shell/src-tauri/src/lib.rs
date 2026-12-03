@@ -8,6 +8,7 @@
 //! hooks and closes the pipe; the Agent watchdog restarts the Shell when the process ends.
 
 pub mod agent;
+pub mod atomic_file;
 pub mod commands;
 pub mod config;
 pub mod game_mode;
@@ -109,6 +110,9 @@ pub fn run() {
             commands::pc::pc_audio_set_output,
             commands::pc::pc_gpu_panels,
             commands::pc::pc_gpu_panel_open,
+            commands::pc::sys_gpu_panels,
+            commands::pc::sys_open_gpu_panel,
+            commands::pc::sys_save_gpu_baseline,
             commands::display::display_list,
             commands::display::display_set_refresh_rate,
             commands::display::display_confirm,

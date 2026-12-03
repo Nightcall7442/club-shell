@@ -95,6 +95,10 @@ test('a tint the theme text cannot read on is darkened or lightened until it can
   assert.ok(fixedForLight && contrastRatio(lightText, fixedForLight) >= 4.5);
   const fixedForDark = safeTint('#203040', darkText);
   assert.ok(fixedForDark && contrastRatio(darkText, fixedForDark) >= 4.5);
+  // The grey labels on the plates count too: a blue-grey tint the text reads on is darkened for them.
+  const muted = '#9AA6B2';
+  const forBoth = safeTint('#5E7286', lightText, muted);
+  assert.ok(forBoth && contrastRatio(muted, forBoth) >= 4.5 && contrastRatio(lightText, forBoth) >= 4.5);
   assert.equal(safeTint('red', lightText), null);
   assert.equal(safeTint(null, lightText), null);
 });
@@ -103,8 +107,12 @@ test('fonts are only the bundled ones; veil and blur keep the screen’s own whe
   assert.match(displayFontStack('mono'), /JetBrains Mono/);
   assert.match(displayFontStack('inter'), /Inter/);
   assert.match(displayFontStack('https://fonts.example/x.woff2'), /Unbounded/);
-  assert.equal(veil(null, 'own'), 'own');
+  assert.match(veil(null, 'own'), /, own$/);
   assert.match(veil(0.4, 'own'), /0\.40/);
+  assert.doesNotMatch(veil(0.4, 'own'), /own/);
+  // The theme's floor (`--veil-floor`, pale backing in a light theme) lies over either.
+  for (const v of [veil(null, 'own'), veil(0.4, 'own')])
+    assert.match(v, /^linear-gradient\(rgb\(var\(--c-bg\) \/ var\(--veil-floor/);
   assert.equal(blurFilter(null, 'theme'), 'theme');
   assert.equal(blurFilter(false, 'theme'), 'none');
   assert.equal(blurFilter(true, 'theme'), 'blur(16px)');

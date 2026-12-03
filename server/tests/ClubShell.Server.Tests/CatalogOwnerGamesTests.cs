@@ -215,6 +215,48 @@ public sealed class CatalogOwnerGamesTests(ExampleCatalogFixture server) : IClas
     }
 
     /// <summary>
+    /// D-126: a Warcraft III / iCCup card set up in a way known to end in «Не удалось установить соединение с Battle.net»
+    /// carries advice codes for the console; the owner's card is never changed by it, and the recommended card has none.
+    /// </summary>
+    [Fact]
+    public async Task An_iccup_card_known_to_fail_online_carries_advice()
+    {
+        var owner = await LoginAsync(server, OwnerPin);
+        const string launcher = @"G:\Warcraft III\iCCup Launcher.exe";
+        var (status, body) = await SendRawAsync(HttpMethod.Post, "/games", owner, new { title = "DotA advice", launcher = "exe", exePath = launcher, runAsInvoker = true });
+        Assert.Equal(200, status);
+        var card = body.GetProperty("game");
+        var id = card.GetProperty("id").GetGuid();
+        Assert.Equal([GameAdvice.IccupNotElevated, GameAdvice.IccupNoGameProcess], card.GetProperty("advice").EnumerateArray().Select(x => x.GetString()));
+        Assert.True(card.GetProperty("runAsInvoker").GetBoolean());
+
+        // war3.exe itself for DotA: past the launcher.
+        (status, body) = await SendRawAsync(HttpMethod.Put, $"/games/{id}", owner, new { title = "DotA advice", launcher = "exe", exePath = @"G:\Warcraft III\war3.exe" });
+        Assert.Equal(200, status);
+        Assert.Equal([GameAdvice.IccupBypassed], body.GetProperty("game").GetProperty("advice").EnumerateArray().Select(x => x.GetString()));
+
+        // The recommended card: no advice.
+        (status, body) = await SendRawAsync(HttpMethod.Put, $"/games/{id}", owner, new { title = "DotA advice", launcher = "exe", exePath = launcher, runAsAdmin = true, gameProcessNames = new[] { "war3.exe" } });
+        Assert.Equal(200, status);
+        Assert.Empty(body.GetProperty("game").GetProperty("advice").EnumerateArray());
+        Assert.Empty((await CardAsync(owner, id)).GetProperty("advice").EnumerateArray());
+    }
+
+    [Theory]
+    [InlineData("DotA (iCCup)", "exe", @"G:\Warcraft III\iCCup Launcher.exe", true, "war3.exe", "")]
+    [InlineData("DotA (iCCup)", "exe", @"G:\Warcraft III\iCCup Launcher.exe", false, "war3.exe", GameAdvice.IccupNotElevated)]
+    [InlineData("DotA (iCCup)", "exe", @"G:\Warcraft III\iCCup Launcher.exe", true, "", GameAdvice.IccupNoGameProcess)]
+    [InlineData("DotA", "exe", @"G:\Warcraft III\Frozen Throne.exe", false, "", GameAdvice.IccupBypassed)]
+    [InlineData("Warcraft III LAN", "exe", @"G:\Warcraft III\war3.exe", false, "", "")]
+    [InlineData("Dota 2", "steam", null, false, "", "")]
+    [InlineData("Counter-Strike 1.6", "exe", @"G:\CS\cstrike.exe", false, "", "")]
+    public void Advice_names_each_known_failing_iccup_setup(string title, string launcher, string? exe, bool admin, string names, string expected)
+    {
+        IReadOnlyList<string> advice = GameAdvice.For(title, launcher, exe, admin, names.Length == 0 ? [] : names.Split(','));
+        Assert.Equal(expected.Length == 0 ? [] : expected.Split(','), advice);
+    }
+
+    /// <summary>
     /// «Запускать с правами администратора» and the game's own image names (ICCup → war3.exe) ride the card to the PCs;
     /// the two elevation flags exclude each other; a save without the fields keeps them; a launcher game never runs as
     /// administrator.

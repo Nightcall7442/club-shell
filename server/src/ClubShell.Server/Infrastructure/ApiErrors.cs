@@ -104,6 +104,15 @@ public sealed class ApiErrorMiddleware(RequestDelegate next, ILogger<ApiErrorMid
             await ApiErrorWriter.WriteAsync(context, StatusCodes.Status400BadRequest, ErrorCode.Validation, "Malformed JSON body",
                 new { field = ex.Path ?? "body", reason = ex.Path is null ? "json" : "format" });
         }
+        catch (NpgsqlException ex) when (DbStall.Is(ex) && !context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
+        {
+            // D-121: a lock wait past lock_timeout or a statement past statement_timeout — nothing of it was written, the
+            // caller repeats (the agents retry serverUnavailable). Who held the lock goes to the log (rate-limited).
+            logger.LogWarning("Database busy ({Kind}) on {Method} {Path}: {Error}", DbStall.Kind(ex), context.Request.Method, context.Request.Path, ex.Message);
+            context.RequestServices.GetService<DbDiagnostics>()?.Report($"{context.Request.Method} {context.GetEndpoint()?.DisplayName ?? context.Request.Path}", ex);
+            context.Response.Headers.RetryAfter = "2";
+            await ApiErrorWriter.WriteAsync(context, StatusCodes.Status503ServiceUnavailable, ErrorCode.ServerUnavailable, "Database busy, try again", new { reason = "database" });
+        }
         catch (NpgsqlException ex) when (ex.IsTransient && !context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
         {
             logger.LogWarning(ex, "Database unavailable");

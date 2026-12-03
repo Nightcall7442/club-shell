@@ -44,12 +44,13 @@ mod imp {
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::Shell::{SHAppBarMessage, APPBARDATA};
     use windows::Win32::UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, BringWindowToTop, EnumChildWindows, EnumWindows, GetClassNameW,
-        GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-        ASFW_ANY, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-        SW_FORCEMINIMIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+        AllowSetForegroundWindow, BringWindowToTop, EnumChildWindows, EnumWindows, GetAncestor,
+        GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
+        SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WindowFromPoint, ASFW_ANY, GA_ROOT,
+        GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_FORCEMINIMIZE,
+        SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
         WINDOW_LONG_PTR_INDEX, WS_CAPTION, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE,
         WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
         WS_THICKFRAME,
@@ -140,6 +141,30 @@ mod imp {
         }
         .ret("EnumWindows")?;
         Ok(out)
+    }
+
+    /// One window as [`enumerate_windows`] describes it; `None` when `hwnd` is 0 or no longer a window.
+    pub fn window_info(hwnd: isize) -> Option<WindowInfo> {
+        let h = hwnd_from_raw(hwnd);
+        // SAFETY: no preconditions beyond a window handle; a stale one is refused by `IsWindow`.
+        (hwnd != 0 && unsafe { IsWindow(h) }.as_bool()).then(|| unsafe { describe(h) })
+    }
+
+    /// The top-level window under the screen point `(x, y)` (`WindowFromPoint`, then its root ancestor: a WebView2
+    /// child window belongs to the browser process, its root to the window hosting it); 0 when none.
+    pub fn root_window_at(x: i32, y: i32) -> isize {
+        // SAFETY: no preconditions.
+        let child = unsafe { WindowFromPoint(windows::Win32::Foundation::POINT { x, y }) };
+        if child.0.is_null() {
+            return 0;
+        }
+        // SAFETY: no preconditions beyond a window handle.
+        let root = unsafe { GetAncestor(child, GA_ROOT) };
+        if root.0.is_null() {
+            child.0 as isize
+        } else {
+            root.0 as isize
+        }
     }
 
     /// Direct and indirect children of `parent`.
@@ -546,6 +571,14 @@ mod imp {
         Vec::new()
     }
 
+    pub fn window_info(_hwnd: isize) -> Option<WindowInfo> {
+        None
+    }
+
+    pub fn root_window_at(_x: i32, _y: i32) -> isize {
+        0
+    }
+
     pub fn find_window(_class: Option<&str>, _title: Option<&str>) -> Result<Option<isize>> {
         Err(WinUtilError::Unsupported)
     }
@@ -635,8 +668,9 @@ mod imp {
 pub use imp::{
     allow_set_foreground, child_windows, enumerate_windows, find_window, force_foreground,
     foreground_window, hide_taskbar, hide_window, is_foreground, minimize_others, place_window,
-    set_fullscreen_borderless, set_topmost, set_window_display_affinity, show_no_activate,
-    show_taskbar, taskbar_autohide, window_pid, window_rect, TopmostGuard,
+    root_window_at, set_fullscreen_borderless, set_topmost, set_window_display_affinity,
+    show_no_activate, show_taskbar, taskbar_autohide, window_info, window_pid, window_rect,
+    TopmostGuard,
 };
 
 #[cfg(test)]

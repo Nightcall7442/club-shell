@@ -21,14 +21,16 @@ namespace ClubShell.Server.Admin;
 /// the shell plays behind the game's art, and <c>zones</c>, the zones the game is offered in (empty = every zone);
 /// <c>trailer</c> — the club server's copy of it and how far it got (D-97, <see cref="AdminTrailer"/>), null for none;
 /// <c>runAsAdmin</c> — «Запускать с правами администратора» of an exe game, and <c>gameProcessNames</c> — the image names
-/// of the game's real process a launcher hands over to (ICCup → <c>war3.exe</c>).
+/// of the game's real process a launcher hands over to (ICCup → <c>war3.exe</c>); <c>advice</c> — D-126: codes of a setup
+/// known to fail (<see cref="Games.GameAdvice"/>), which the console words and offers to fix.
 /// </summary>
 public sealed record AdminGame(
     Guid Id, string Title, string? CoverUrl, bool Installed, string Launcher, IReadOnlyList<string> Category, bool Hidden, bool Featured,
     IReadOnlyList<string> SettingsPaths, string? LauncherAppId = null, string? ExePath = null, string? Args = null, string Description = "",
     bool Custom = false, string? VideoUrl = null, IReadOnlyList<string>? Zones = null, IReadOnlyList<GameRegistryValue>? RegistryValues = null,
     bool RunAsInvoker = false, AdminElevationFailure? ElevationFailure = null, AdminTrailer? Trailer = null,
-    bool RunAsAdmin = false, IReadOnlyList<string>? GameProcessNames = null, AdminEarlyExit? EarlyExit = null, bool SettingsPathsPreset = false);
+    bool RunAsAdmin = false, IReadOnlyList<string>? GameProcessNames = null, AdminEarlyExit? EarlyExit = null, bool SettingsPathsPreset = false,
+    IReadOnlyList<string>? Advice = null);
 
 /// <summary>
 /// D-117: the game's newest exit on a PC since the card was last saved (14 days at most) came within
@@ -658,6 +660,9 @@ public static partial class CatalogAdminEndpoints
 
             // D-114: what the PCs carry — the owner's list, or the preset of a game the owner never set one for.
             var effective = Games.SettingsPresets.Effective(SettingsPaths, Text("launcher") ?? "exe", Text("launcherAppId"));
+            List<string> processNames = data.TryGetProperty("gameProcessNames", out var names) && names.ValueKind == JsonValueKind.Array
+                ? [.. names.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!)]
+                : [];
             return new AdminGame(
                 Id, Title, Text("coverUrl"),
                 data.TryGetProperty("installed", out var installed) && installed.ValueKind == JsonValueKind.True,
@@ -674,10 +679,9 @@ public static partial class CatalogAdminEndpoints
                 Flag(data, "runAsInvoker") || Flag(data, "runAsAdmin") ? null : elevation,
                 TrailerStore.Wire(trailer),
                 Flag(data, "runAsAdmin"),
-                data.TryGetProperty("gameProcessNames", out var names) && names.ValueKind == JsonValueKind.Array
-                    ? [.. names.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!)]
-                    : [],
-                SettingsPathsPreset: effective.FromPreset);
+                processNames,
+                SettingsPathsPreset: effective.FromPreset,
+                Advice: Games.GameAdvice.For(Title, Text("launcher") ?? "exe", Text("exePath"), Flag(data, "runAsAdmin"), processNames));
         }
 
         private static bool Flag(JsonElement data, string name) => data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;

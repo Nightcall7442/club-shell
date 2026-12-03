@@ -7,6 +7,7 @@ using System.Security;
 using System.Text;
 using ClubShell.Contracts.Pcs;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.IO;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Win32;
@@ -136,6 +137,9 @@ public sealed class DnsFilter
         "epicgames.com", "epicgames.dev", "unrealengine.com",
         // EA, Ubisoft, Blizzard
         "ea.com", "origin.com", "ubi.com", "ubisoft.com", "battle.net", "blizzard.com",
+        // iCCup (D-126): Warcraft III 1.26a / DotA plays online only through it — its site, launcher updates, anti-hack
+        // and gateways under iccup.com
+        "iccup.com",
         // Anti-cheat vendors
         "easyanticheat.net", "kamu.gg", "battleye.com", "faceit.com", "faceit-cdn.net",
     };
@@ -292,8 +296,6 @@ public sealed class DnsFilter
             return;
         }
 
-        string temp = _hostsPath + ".clubshell-tmp";
-        await File.WriteAllTextAsync(temp, rewritten, Utf8NoBom, cancellationToken).ConfigureAwait(false);
         if (File.Exists(_hostsPath))
         {
             FileAttributes attributes = File.GetAttributes(_hostsPath);
@@ -303,7 +305,8 @@ public sealed class DnsFilter
             }
         }
 
-        File.Move(temp, _hostsPath, overwrite: true);
+        // D-124: through a flushed temporary file, never in place: a power cut must not leave an empty hosts file.
+        await AtomicFile.WriteAllTextAsync(_hostsPath, rewritten, Utf8NoBom, cancellationToken).ConfigureAwait(false);
         _logger.LogDebug("Hosts file rewritten ({Length} chars)", rewritten.Length);
     }
 
@@ -495,6 +498,6 @@ public sealed class DnsFilter
             lines.Add(name + "\t" + original);
         }
 
-        await File.WriteAllLinesAsync(_statePath, lines, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+        await AtomicFile.WriteAllLinesAsync(_statePath, lines, Utf8NoBom, cancellationToken).ConfigureAwait(false);
     }
 }

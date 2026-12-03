@@ -513,6 +513,35 @@ export interface GamesRunningResponse {
   items: RunningGame[];
 }
 
+/** A video card vendor's control panel the Shell can open over itself (D-127). */
+export const GpuPanelKind = {
+  /** NVIDIA Control Panel (the Store package `NVIDIACorp.NVIDIAControlPanel`, or a classic `nvcplui.exe`). */
+  Nvidia: 'nvidia',
+  /** AMD Software: Adrenalin Edition (`RadeonSoftware.exe`). */
+  Amd: 'amd',
+  /** Intel Graphics Command Center (the Store package `AppUp.IntelGraphicsExperience`, `IGCC.exe`). */
+  Intel: 'intel',
+} as const;
+/** A video card vendor's control panel the Shell can open over itself (D-127). */
+export type GpuPanelKind = (typeof GpuPanelKind)[keyof typeof GpuPanelKind];
+
+/** One video card control panel of this PC. */
+export interface GpuPanelState {
+  /** Which panel. */
+  kind: GpuPanelKind;
+  /** The panel is installed for the kiosk account (its button is shown only then). */
+  installed: boolean;
+  /** It was opened from the Shell and is still running. */
+  open: boolean;
+  /**
+   * A player may open it: the club allows it (`features.gpuPanel`), and for AMD and Intel also
+   * `games.gpuPanel.otherVendorsForPlayers` — their settings are not rolled back.
+   */
+  players: boolean;
+  /** Its settings come back to the PC's baseline at the next boot (NVIDIA). */
+  rolledBack: boolean;
+}
+
 /** `details` for `ErrorCode.InsufficientFunds`. */
 export interface InsufficientFundsDetails {
   /** Amount required by the operation. */
@@ -722,6 +751,14 @@ export const IpcNames = {
     StaffSignIn: 'sys.staffSignIn',
     /** `SysResetProfileRequest` → `ResetProfileResult` (SHELL_CHANGES 76). */
     ResetProfile: 'sys.resetProfile',
+    /** `SysGpuPanelsRequest` → `SysGpuPanelsResponse`: the video card control panels of this PC (D-127). */
+    GpuPanels: 'sys.gpuPanels',
+    /** `SysOpenGpuPanelRequest` → `SysOpenGpuPanelResponse`: lets one run over the Shell (D-127). */
+    OpenGpuPanel: 'sys.openGpuPanel',
+    /**
+     * `SysSaveGpuBaselineRequest` → `SysSaveGpuBaselineResponse`: the PC's GPU settings become its standard (D-127).
+     */
+    SaveGpuBaseline: 'sys.saveGpuBaseline',
     /** `SysLogClientErrorRequest` → `OkResponse`. */
     LogClientError: 'sys.logClientError',
     /** `SysAckAdminMessageRequest` → `OkResponse`. */
@@ -1037,8 +1074,8 @@ export interface ShellFeatures {
   /** QR sign-in on the lock screen (off until the server can confirm a scanned code). */
   qrLogin: boolean;
   /**
-   * Button that opens the NVIDIA / AMD / Intel panel over the Shell (off by default: the panel pauses the kiosk guard
-   * and its settings stay for the next player).
+   * Players may open the NVIDIA / AMD / Intel panel over the Shell (D-127: on unless the club turns it off; the panel's
+   * display settings are the driver's, machine-wide, and stay for the next player).
    */
   gpuPanel: boolean;
   /**
@@ -1183,6 +1220,24 @@ export interface SysCallAdminResponse {
   queuePosition?: number | null;
 }
 
+/**
+ * Request of `sys.gpuPanels` (D-127): which video card control panels this PC has. Allowed with an unexpired
+ * `sys.unlockAdmin` token (the administrator menu), or without one while a session is open and the club lets players
+ * open the panel (`features.gpuPanel`). Refusals: `unauthorized` (a token that is wrong or expired), `forbidden` with
+ * `reason: noSession` (no token and no open session), `policyDenied` with `rule: features.gpuPanel` (the club turned it
+ * off for players).
+ */
+export interface SysGpuPanelsRequest {
+  /** Token from `sys.unlockAdmin`; `null` for a player. */
+  adminToken?: string | null;
+}
+
+/** Response of `sys.gpuPanels`: one entry per vendor of the PC's video cards (hardware inventory), none without. */
+export interface SysGpuPanelsResponse {
+  /** The panels. */
+  items: GpuPanelState[];
+}
+
 /** Request of `sys.hardware`. */
 export interface SysHardwareRequest {
   /** Force a rescan instead of the cached inventory. */
@@ -1205,6 +1260,32 @@ export interface SysLogClientErrorRequest {
   stack?: string | null;
   /** Frontend route. */
   route?: string | null;
+}
+
+/**
+ * Request of `sys.openGpuPanel` (D-127), sent by the Shell right before it starts the panel itself, as the kiosk
+ * account (never elevated): the Agent checks who asks (as `sys.gpuPanels`), that the PC has a video card of that vendor
+ * and that the panel is installed, and lets the panel's processes past the process allow-list until it closes, the
+ * session ends or a session starts. Further refusals: `notFound` with `reason: noGpu` or `reason: notInstalled`,
+ * `conflict` with `reason: noKioskSession` (nobody is logged on to the kiosk).
+ */
+export interface SysOpenGpuPanelRequest {
+  /** Which panel. */
+  kind: GpuPanelKind;
+  /** Token from `sys.unlockAdmin`; `null` for a player. */
+  adminToken?: string | null;
+}
+
+/** Response of `sys.openGpuPanel`: the Shell may start the panel now. */
+export interface SysOpenGpuPanelResponse {
+  /** The panel. */
+  kind: GpuPanelKind;
+  /** It runs already: the Shell brings its window forward instead of starting a second one. */
+  alreadyOpen: boolean;
+  /** Processes of the panel running now (empty when it is not running yet). */
+  pids: number[];
+  /** Allowed for the administrator (the PIN), not for a player. */
+  byAdmin: boolean;
 }
 
 /** Request of `sys.ping`. */
@@ -1242,6 +1323,27 @@ export interface SysPowerRequest {
 export interface SysResetProfileRequest {
   /** Token from `sys.unlockAdmin`. */
   adminToken: string;
+}
+
+/**
+ * Request of `sys.saveGpuBaseline` from the administrator menu («Сохранить настройки видеокарты как стандарт ПК»,
+ * D-127): the PC's NVIDIA settings (every 3D program profile, the display scaling) become the baseline the Agent puts
+ * back at the first start after every boot. Requires an unexpired `sys.unlockAdmin` token (`unauthorized`). `notFound`
+ * with `reason: noGpu` on a PC without an NVIDIA card.
+ */
+export interface SysSaveGpuBaselineRequest {
+  /** Token from `sys.unlockAdmin`. */
+  adminToken: string;
+}
+
+/** Response of `sys.saveGpuBaseline`. */
+export interface SysSaveGpuBaselineResponse {
+  /** When the baseline was taken. */
+  capturedAt: string;
+  /** NVIDIA's 3D settings database is in it (the driver's API answered). */
+  driverSettings: boolean;
+  /** Display scaling values in it. */
+  displayValues: number;
 }
 
 /** Request of `sys.setLocale`. */
@@ -1578,6 +1680,12 @@ export const AgentCommand = {
   SysAdminExit: 'sys.adminExit',
   /** `sys.staffSignIn` */
   SysStaffSignIn: 'sys.staffSignIn',
+  /** `sys.gpuPanels` */
+  SysGpuPanels: 'sys.gpuPanels',
+  /** `sys.openGpuPanel` */
+  SysOpenGpuPanel: 'sys.openGpuPanel',
+  /** `sys.saveGpuBaseline` */
+  SysSaveGpuBaseline: 'sys.saveGpuBaseline',
   /** `sys.logClientError` */
   SysLogClientError: 'sys.logClientError',
   /** `sys.ackAdminMessage` */
@@ -1791,6 +1899,22 @@ export interface HeartbeatAntiCheat {
   faceitInstalled?: boolean | null;
 }
 
+/** The Agent's last automatic cleanup in a heartbeat (D-122, `storage.cleanup`). */
+export interface HeartbeatCleanup {
+  /** When it ran. */
+  at: string;
+  /** Bytes it freed. */
+  freedBytes: number;
+  /** Files and folders it deleted. */
+  files: number;
+  /** Old ClubShell processes it ended. */
+  processes: number;
+  /** The system drive was low on space (it cleaned harder). */
+  lowDisk: boolean;
+  /** Free space on the system drive after it, when known. */
+  freeBytes?: number | null;
+}
+
 /** Games library volume in a heartbeat. */
 export interface HeartbeatGamesVolume {
   /** Who mounts it. */
@@ -1921,6 +2045,11 @@ export interface HeartbeatRequest {
    * seat anyone on it meanwhile (omitted by older agents).
    */
   readiness?: PcReadiness | null;
+  /**
+   * The Agent's last automatic cleanup (D-122, beyond the contract): what it freed, for «Состояние ПК» (omitted by
+   * older agents and before the first run).
+   */
+  cleanup?: HeartbeatCleanup | null;
 }
 
 /** Authentication level an IPC request requires (IPC_PROTOCOL.md §7 "auth" column). */
@@ -2892,6 +3021,9 @@ export interface IpcRequestMap {
   [IpcNames.Sys.UnlockAdmin]: { request: SysUnlockAdminRequest; response: SysUnlockAdminResponse };
   [IpcNames.Sys.AdminExit]: { request: SysAdminExitRequest; response: SysAdminExitResponse };
   [IpcNames.Sys.StaffSignIn]: { request: SysStaffSignInRequest; response: SysStaffSignInResponse };
+  [IpcNames.Sys.GpuPanels]: { request: SysGpuPanelsRequest; response: SysGpuPanelsResponse };
+  [IpcNames.Sys.OpenGpuPanel]: { request: SysOpenGpuPanelRequest; response: SysOpenGpuPanelResponse };
+  [IpcNames.Sys.SaveGpuBaseline]: { request: SysSaveGpuBaselineRequest; response: SysSaveGpuBaselineResponse };
   [IpcNames.Sys.LogClientError]: { request: SysLogClientErrorRequest; response: OkResponse };
   [IpcNames.Sys.AckAdminMessage]: { request: SysAckAdminMessageRequest; response: OkResponse };
   [IpcNames.Policy.Get]: { request: null; response: Policy };

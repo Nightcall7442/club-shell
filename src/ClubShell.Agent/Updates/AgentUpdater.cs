@@ -6,11 +6,60 @@ using ClubShell.Contracts.Sessions;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
 using ClubShell.Core.Http;
+using ClubShell.Core.IO;
 using ClubShell.Core.Security;
 using ClubShell.Core.Updates;
 using Microsoft.Extensions.Options;
 
 namespace ClubShell.Agent.Updates;
+
+/// <summary>
+/// Something an Agent update must not interrupt (D-119): the profile reset after a session — stopping the service in the
+/// middle of it left the kiosk logging on to a fresh profile without its Shell, a Windows desktop.
+/// </summary>
+public interface IUpdateBlocker
+{
+    /// <summary><see langword="true"/> while the Agent may not be stopped for its update.</summary>
+    bool BlocksAgentUpdate { get; }
+}
+
+/// <summary>
+/// The <see cref="IUpdateBlocker"/>s of this Agent. They add themselves when constructed, so <see cref="AgentUpdater"/>
+/// depends on nothing they depend on.
+/// </summary>
+public sealed class UpdateBlockers
+{
+    private readonly List<IUpdateBlocker> _blockers = new();
+
+    /// <summary>Adds a blocker.</summary>
+    public void Add(IUpdateBlocker blocker)
+    {
+        ArgumentNullException.ThrowIfNull(blocker);
+        lock (_blockers)
+        {
+            _blockers.Add(blocker);
+        }
+    }
+
+    /// <summary><see langword="true"/> while any blocker holds the Agent update back.</summary>
+    public bool Blocked
+    {
+        get
+        {
+            lock (_blockers)
+            {
+                return _blockers.Exists(static b => b.BlocksAgentUpdate);
+            }
+        }
+    }
+}
+
+/// <summary>Asks for the automatic cleanup (D-122) after an update; implemented by <see cref="UpdateCleanupService"/>.</summary>
+public interface IUpdateCleanupTrigger
+{
+    /// <summary>Runs the cleanup shortly.</summary>
+    void Request(string reason);
+}
 
 /// <summary>Delivers update events to the Shell (<c>update.available</c>, <c>update.progress</c>, <c>update.ready</c>); implemented by the IPC server.</summary>
 public interface IUpdateEventSink
@@ -47,7 +96,6 @@ public sealed class AgentUpdater : BackgroundService
         !sessionOpen && (mandatory || requested || inApplyWindow);
 
     private static readonly TimeSpan EvaluateInterval = TimeSpan.FromMinutes(1);
-    private static readonly TimeSpan StalePackageAge = TimeSpan.FromDays(7);
 
     private readonly UpdateChecker _checker;
     private readonly UpdateDownloader _downloader;
@@ -60,12 +108,16 @@ public sealed class AgentUpdater : BackgroundService
     private readonly ILogger<AgentUpdater> _logger;
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly SemaphoreSlim _work = new(1, 1);
+    private readonly UpdateBlockers? _blockers;
+    private readonly IUpdateCleanupTrigger? _cleanup;
     private RSA? _publicKey;
     private bool _disposed;
 
     /// <summary>Creates the updater.</summary>
-    public AgentUpdater(UpdateChecker checker, UpdateDownloader downloader, IUpdateApplier applier, ShellUpdater shell, ISessionService sessions, IUpdateEventSink events, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<AgentUpdater> logger)
+    public AgentUpdater(UpdateChecker checker, UpdateDownloader downloader, IUpdateApplier applier, ShellUpdater shell, ISessionService sessions, IUpdateEventSink events, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<AgentUpdater> logger, UpdateBlockers? blockers = null, IUpdateCleanupTrigger? cleanup = null)
     {
+        _blockers = blockers;
+        _cleanup = cleanup;
         ArgumentNullException.ThrowIfNull(checker);
         ArgumentNullException.ThrowIfNull(downloader);
         ArgumentNullException.ThrowIfNull(applier);
@@ -225,7 +277,7 @@ public sealed class AgentUpdater : BackgroundService
             if (on)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.WriteAllText(path, _clock.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+                AtomicFile.WriteAllText(path, _clock.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
             }
             else if (File.Exists(path))
             {
@@ -368,27 +420,33 @@ public sealed class AgentUpdater : BackgroundService
         await ReconcileRollbackAsync(UpdateComponent.Agent, cancellationToken).ConfigureAwait(false);
         await ReconcileRollbackAsync(UpdateComponent.Shell, cancellationToken).ConfigureAwait(false);
 
-        var keep = new List<string>();
         foreach (var component in new[] { UpdateComponent.Agent, UpdateComponent.Shell })
         {
             if (await _applier.GetPendingAsync(component, cancellationToken).ConfigureAwait(false) is { } pending)
             {
-                keep.Add(pending.PackagePath);
                 await PublishReadyAsync(pending, cancellationToken).ConfigureAwait(false);
             }
         }
 
-        var removed = _downloader.CleanStale(StalePackageAge, keep);
-        if (removed > 0)
-        {
-            _logger.LogInformation("Removed {Count} stale update files", removed);
-        }
+        // D-122: stale packages (and the rest of what old versions left) go with the automatic cleanup, which runs a little
+        // after this start and only while the owner's «Автоочистка» is on.
     }
 
     private async Task ReconcileRollbackAsync(UpdateComponent component, CancellationToken cancellationToken)
     {
+        AgentUpdateResult? runner = null;
         if (component == UpdateComponent.Agent)
         {
+            // D-119: what the update runner saw (installer exit code, whether it got the service started again).
+            runner = await _applier.TakeAgentUpdateResultAsync(cancellationToken).ConfigureAwait(false);
+            if (runner is not null)
+            {
+                _logger.Log(
+                    runner.Succeeded ? LogLevel.Information : LogLevel.Error,
+                    "Agent update runner: {Version} exit code {ExitCode}, service running {Running}, error {Error}, {StartedAt:O} - {FinishedAt:O}",
+                    runner.Version, runner.ExitCode, runner.ServiceRunning, runner.Error ?? "-", runner.StartedAt, runner.FinishedAt);
+            }
+
             await _applier.ConfirmAppliedAsync(UpdateComponent.Agent, ClubShellVersion.Current, cancellationToken).ConfigureAwait(false);
         }
 
@@ -399,7 +457,7 @@ public sealed class AgentUpdater : BackgroundService
         }
 
         var reason = component == UpdateComponent.Agent
-            ? $"Agent still runs {ClubShellVersion.Current} after applying {marker.ToVersion} (attempt {marker.Attempts})"
+            ? $"Agent still runs {ClubShellVersion.Current} after applying {marker.ToVersion} (attempt {marker.Attempts}){(runner?.Error is { } error ? ": " + error : string.Empty)}"
             : $"Shell apply of {marker.ToVersion} did not complete (attempt {marker.Attempts})";
         _logger.LogError("{Component} update {From} -> {To} failed: {Reason}; suppressing for {Duration}", ComponentName(component), marker.FromVersion, marker.ToVersion, reason, UpdateChecker.FailedSuppression);
         await _applier.MarkFailedAsync(component, marker.ToVersion, reason, cancellationToken).ConfigureAwait(false);
@@ -494,7 +552,22 @@ public sealed class AgentUpdater : BackgroundService
         {
             if (component == UpdateComponent.Shell)
             {
-                return await _shell.ApplyAsync(cancellationToken).ConfigureAwait(false);
+                var applied = await _shell.ApplyAsync(cancellationToken).ConfigureAwait(false);
+                if (applied.Scheduled)
+                {
+                    // D-122: what the previous Shell left (its processes, its package) goes a minute after the new one starts.
+                    _cleanup?.Request("shellUpdate");
+                }
+
+                return applied;
+            }
+
+            if (_blockers?.Blocked == true)
+            {
+                // Remembered like a request under a player: the decision loop applies it within a minute of the reset.
+                SetRequested(component, true);
+                _logger.LogInformation("Agent update {Version} waits for the kiosk profile reset to finish", pending.Version);
+                return new UpdateApplyResponse(true);
             }
 
             await PublishProgressAsync(new UpdateProgress(component, pending.Version, UpdatePhase.Applying, 0, 0, 0)).ConfigureAwait(false);

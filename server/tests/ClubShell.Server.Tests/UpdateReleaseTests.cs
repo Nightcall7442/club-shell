@@ -65,7 +65,7 @@ public sealed class UpdateReleaseTests(UpdateServerFixture server) : IClassFixtu
         var owner = await LoginAsync(server, OwnerPin);
         await SetAutoAsync(raw, owner, false);
 
-        const string query = "/api/v1/updates/stable/manifest?component=agent&current=1.4.2";
+        const string query = "/api/v1/updates/stable/manifest?component=agent&current=1.0.34";
         await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, query), 204);
         var config = await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, agent.Path("config")), 200);
         Assert.False(config.GetProperty("updates").GetProperty("enabled").GetBoolean());
@@ -73,6 +73,9 @@ public sealed class UpdateReleaseTests(UpdateServerFixture server) : IClassFixtu
         await SetAutoAsync(raw, owner, true);
         var offered = await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, query), 200);
         Assert.Equal("1.5.0", offered.GetProperty("version").GetString());
+        // D-119: an Agent up to 1.0.33 is never offered its package (its own install left the PC without the service); its Shell is.
+        await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, "/api/v1/updates/stable/manifest?component=agent&current=1.0.33"), 204);
+        await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, "/api/v1/updates/stable/manifest?component=shell&current=1.0.33"), 200);
         await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, "/api/v1/updates/stable/manifest?component=agent&current=1.5.0"), 204);
         config = await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, agent.Path("config")), 200);
         Assert.True(config.GetProperty("updates").GetProperty("enabled").GetBoolean());
@@ -137,6 +140,25 @@ public sealed class UpdateReleaseTests(UpdateServerFixture server) : IClassFixtu
         Assert.Equal(1, await Players.ScalarAsync<int>(server,
             "SELECT count(*)::int FROM audit_entries WHERE pc_id = @PcId AND action = 'pcCommand' AND meta ->> 'kind' = 'update'", new { connected.PcId }));
 
+        // D-119: an Agent up to 1.0.33 installs its package as a child of its own service, and a failed install left the PC
+        // without it: only the Shell goes, the Agent is marked for a visit; forceAgent sends both anyway.
+        Assert.Equal(1, await Players.ScalarAsync<int>(server, "UPDATE pcs SET agent_version = '1.0.32' WHERE id = @PcId RETURNING 1", new { connected.PcId }));
+        using (var manual = await raw.SendAsync(Admin(HttpMethod.Post, "/updates/apply", owner, new { pcIds = new[] { connected.PcId } })))
+        {
+            var entry = (await Players.ReadAsync(manual, 200)).GetProperty("results")[0];
+            Assert.Equal("sent", entry.GetProperty("result").GetString());
+            Assert.True(entry.GetProperty("agentManual").GetBoolean());
+        }
+
+        Assert.Equal("shell", Component(await NextCommandAsync(socket)));
+        using (var forced = await raw.SendAsync(Admin(HttpMethod.Post, "/updates/apply", owner, new { pcIds = new[] { connected.PcId }, forceAgent = true })))
+        {
+            Assert.False((await Players.ReadAsync(forced, 200)).GetProperty("results")[0].GetProperty("agentManual").GetBoolean());
+        }
+
+        Assert.Equal(("shell", "agent"), (Component(await NextCommandAsync(socket)), Component(await NextCommandAsync(socket))));
+        Assert.Equal(1, await Players.ScalarAsync<int>(server, "UPDATE pcs SET agent_version = '1.4.2' WHERE id = @PcId RETURNING 1", new { connected.PcId }));
+
         // The status shows the release and the PCs with their versions; a PC on the release is up to date.
         using var status = await raw.SendAsync(Admin(HttpMethod.Get, "/updates", owner));
         var state = await Players.ReadAsync(status, 200);
@@ -147,6 +169,17 @@ public sealed class UpdateReleaseTests(UpdateServerFixture server) : IClassFixtu
         using var again = await raw.SendAsync(Admin(HttpMethod.Post, "/updates/apply", owner, new { pcIds = new[] { connected.PcId } }));
         Assert.Equal("upToDate", (await Players.ReadAsync(again, 200)).GetProperty("results")[0].GetProperty("result").GetString());
     }
+
+    [Theory]
+    [InlineData("1.0.32", true)]
+    [InlineData("1.0.33", true)]
+    [InlineData("1.0.34-beta.1", false)]
+    [InlineData("1.0.34", false)]
+    [InlineData("1.1.0", false)]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    public void An_agent_before_1_0_34_is_updated_by_hand(string? version, bool manual) =>
+        Assert.Equal(manual, ClubShell.Server.Admin.UpdateAdminEndpoints.NeedsManualAgentUpdate(version));
 
     private static string Component(JsonElement command) => command.GetProperty("payload").GetProperty("component").GetString()!;
 

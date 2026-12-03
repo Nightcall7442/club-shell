@@ -12,7 +12,8 @@ namespace ClubShell.Server.Admin;
 /// webhook (0 = network error). A webhook disabled meanwhile drops its pending deliveries. Tests call
 /// <see cref="RunOnceAsync"/> with the fixture's clock.
 /// </summary>
-public sealed class WebhookWorker(NpgsqlDataSource db, WebhookClient client, TimeProvider clock, ILogger<WebhookWorker> logger) : BackgroundService
+public sealed class WebhookWorker(NpgsqlDataSource db, WebhookClient client, TimeProvider clock, Realtime.WorkerLocks locks, ILogger<WebhookWorker> logger)
+    : BackgroundService
 {
     public static readonly long LockKey = AdvisoryLocks.Key("CSHook");
 
@@ -76,13 +77,15 @@ public sealed class WebhookWorker(NpgsqlDataSource db, WebhookClient client, Tim
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await using var held = await db.OpenConnectionAsync(stoppingToken);
-        await held.ExecuteAsync(new CommandDefinition("SELECT pg_advisory_lock(@key)", new { key = LockKey }, cancellationToken: stoppingToken));
+        await using var held = locks.For(LockKey, "Webhook delivery");
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await RunOnceAsync(stoppingToken);
+                if (await held.HoldAsync(stoppingToken))
+                {
+                    await RunOnceAsync(stoppingToken);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

@@ -167,6 +167,10 @@ public static class AgentServiceCollectionExtensions
         services.TryAddSingleton<IPlayerSettingsFlush>(sp => sp.GetRequiredService<PlayerSettingsSync>());
         services.TryAddSingleton<GameRegistryDefaults>();
         services.TryAddSingleton<GameSessionTracker>();
+        // D-126: Warcraft III / iCCup diagnostics and gateways, inbound firewall rules of exe games, the elevated-game guard.
+        services.TryAddSingleton<Warcraft3Support>();
+        services.TryAddSingleton<GameFirewall>();
+        services.TryAddSingleton<ElevatedGameGuard>();
         services.TryAddSingleton<IGameCloseRequester, TaskkillCloseRequester>();
         services.TryAddSingleton<GameLaunchService>();
         // The wait for the games disks before a player is let in (SHELL_CHANGES 86).
@@ -240,6 +244,21 @@ public static class AgentServiceCollectionExtensions
     {
         services.TryAddSingleton<ShellUpdater>();
         services.TryAddSingleton<AgentUpdater>();
+
+        // D-122: what old versions left behind (processes, packages, the runner's copy and task, logs).
+        services.TryAddSingleton<ClubShell.Core.Updates.Cleanup.ICleanupFileSystem, ClubShell.Core.Updates.Cleanup.PhysicalCleanupFileSystem>();
+        services.TryAddSingleton<ClubShell.Core.Updates.Cleanup.ICleanupTaskScheduler, ClubShell.Core.Updates.Cleanup.SchtasksCleanupTaskScheduler>();
+        services.TryAddSingleton<WindowsCleanupProcessSource>();
+        services.TryAddSingleton(sp => new ClubShell.Core.Updates.Cleanup.UpdateCleanup(
+            sp.GetRequiredService<IOptionsMonitor<AgentSettings>>(),
+            sp.GetRequiredService<ClubShell.Core.Updates.IUpdateApplier>(),
+            sp.GetRequiredService<ClubShell.Core.Updates.Cleanup.ICleanupFileSystem>(),
+            sp.GetRequiredService<ClubShell.Core.Updates.Cleanup.ICleanupTaskScheduler>(),
+            sp.GetRequiredService<IClock>(),
+            sp.GetRequiredService<ILogger<ClubShell.Core.Updates.Cleanup.UpdateCleanup>>(),
+            sp.GetRequiredService<WindowsCleanupProcessSource>()));
+        services.TryAddSingleton<UpdateCleanupService>();
+        services.TryAddSingleton<IUpdateCleanupTrigger>(sp => sp.GetRequiredService<UpdateCleanupService>());
     }
 
     // ---- Users + watchdog ------------------------------------------------------------------
@@ -250,8 +269,12 @@ public static class AgentServiceCollectionExtensions
         services.TryAddSingleton<IKioskCredentials>(sp => sp.GetRequiredService<TempUserProvisioner>());
         services.TryAddSingleton<ClubShell.Agent.Server.ServerPcFlags>();
         services.TryAddSingleton<KioskLogonGuard>();
+        // D-119: kiosk mode checked and put right at every Agent start.
+        services.TryAddSingleton<IKioskHealHost, WindowsKioskHealHost>();
+        services.TryAddSingleton<KioskSelfHeal>();
         services.TryAddSingleton<ProfileResetService>();
         services.TryAddSingleton<ClubShell.Agent.Users.IProfileResetTrigger>(sp => sp.GetRequiredService<ProfileResetService>());
+        services.TryAddSingleton<UpdateBlockers>();
 
         services.TryAddSingleton<CrashRecovery>();
         services.TryAddSingleton<AdminMaintenance>();
@@ -359,6 +382,19 @@ public static class AgentServiceCollectionExtensions
         // Processes never killed by the allowlist: the Agent itself, the Shell, and running games.
         services.TryAddSingleton<IProtectedProcesses, ProtectedProcessesAdapter>();
 
+        // D-127: the video card panel opened from the Shell is let past the allow-list while it runs.
+        services.TryAddSingleton<IGpuPanelHost, WindowsGpuPanelHost>();
+        services.TryAddSingleton<GpuPanelService>();
+        services.AddSingleton<IProtectedProcesses>(sp => sp.GetRequiredService<GpuPanelService>());
+        services.TryAddSingleton<INvidiaDrs, NvApiDrs>();
+        services.TryAddSingleton<IDisplayScalingRegistry, WindowsDisplayScalingRegistry>();
+        services.TryAddSingleton(sp => new GpuBaselineService(
+            sp.GetRequiredService<INvidiaDrs>(),
+            sp.GetRequiredService<IDisplayScalingRegistry>(),
+            GpuBaselineService.DefaultDirectory,
+            sp.GetRequiredService<IClock>(),
+            sp.GetRequiredService<ILogger<GpuBaselineService>>()));
+
         // The idle detector serves the power subsystem (idle shutdown of a free PC) only. It runs in session 0, where
         // GetLastInputInfo never sees the player, so it is not the session's idle signal (D-99): it would lock a player
         // mid-game. The Shell's own idle lock (idleTimeoutSec, paused while a game runs) does that job.
@@ -374,9 +410,12 @@ public static class AgentServiceCollectionExtensions
         // grants that SID; without it a Shell launched by the watchdog could never connect. Hosted services start
         // sequentially in this order (ServicesStartConcurrently is off), so StartAsync completes before the next starts.
         // Before it, paths.persistent gets its ACL: the kiosk password and the agent tokens are written there.
+        // D-124: themes and the Agent's own shipped files a power cut zeroed are written back before anything reads them.
+        services.AddHostedService<ShippedFiles>();
         services.AddHostedService<PersistentStateDirectory>();
         // The club key leaves agent.json (readable by every account) for secure\ (SHELL_CHANGES 41), after the ACL above.
         services.AddHostedService<ClubKeyMigration>();
+        services.AddHostedService<GpuBaselineStartup>();
         services.AddHostedService(sp => sp.GetRequiredService<TempUserProvisioner>());
         services.AddHostedService(sp => sp.GetRequiredService<PipeServer>());
         services.AddHostedService(sp => sp.GetRequiredService<ServerConnection>());
@@ -387,6 +426,7 @@ public static class AgentServiceCollectionExtensions
         services.AddHostedService(sp => sp.GetRequiredService<BrowserPrivacyService>());
         services.AddHostedService(sp => sp.GetRequiredService<AntiCheatMonitor>());
         services.AddHostedService(sp => sp.GetRequiredService<AgentUpdater>());
+        services.AddHostedService(sp => sp.GetRequiredService<UpdateCleanupService>());
         services.AddHostedService(sp => sp.GetRequiredService<ShellWatchdog>());
         services.AddHostedService<AdminMaintenanceCloser>();
         // After the watchdog, whose session watcher it listens to; resumes an auto-logon a reboot left paused.

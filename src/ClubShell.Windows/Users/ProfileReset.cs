@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.Versioning;
+using ClubShell.Core.IO;
 using ClubShell.Windows.Native;
 using ClubShell.Windows.Registry;
 using ClubShell.Windows.Sessions;
@@ -223,7 +224,7 @@ public sealed class ProfileReset
             Directory.CreateDirectory(directory);
         }
 
-        File.WriteAllText(_dirtyPath, userName);
+        AtomicFile.WriteAllText(_dirtyPath, userName);
         _logger.LogDebug("Profile of {User} marked as owing a reset", userName);
     }
 
@@ -249,7 +250,7 @@ public sealed class ProfileReset
             Directory.CreateDirectory(directory);
         }
 
-        File.WriteAllText(_markerPath, DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        AtomicFile.WriteAllText(_markerPath, DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
     }
 
     /// <summary>Logs <paramref name="userName"/> off everywhere and deletes its profile directory and registry entry.</summary>

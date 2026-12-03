@@ -1572,6 +1572,19 @@
     "shutdownScheduled": "This PC will shut down",
     "shutdownIn": "Shutting down in {{seconds}} s",
     "resetProfileStarted": "Resetting the player profile",
+    "gpuPanel": {
+      "nvidia": "NVIDIA panel",
+      "amd": "AMD settings",
+      "intel": "Intel settings"
+    },
+    "gpuNotInstalled": {
+      "nvidia": "NVIDIA Control Panel is not installed",
+      "amd": "AMD Software is not installed",
+      "intel": "Intel Graphics Command Center is not installed"
+    },
+    "gpuBaseline": "Save the video card settings as this PC's standard",
+    "gpuBaselineSaved": "Video card settings saved as this PC's standard",
+    "gpuBaselineSavedBody": "They come back after every reboot, whatever a player changes",
     "resetProfileStartedBody": "The games are closing; the shell is back in the same session in about half a minute",
     "messageFromStaff": "Staff message",
     "callAdminTitle": "Call administrator",
@@ -1596,6 +1609,8 @@
     "staging": "Preparing…",
     "failed": "Update failed",
     "failedHint": "The update could not be installed. Staff have been notified.",
+    "restartingTitle": "The club service is restarting to update",
+    "restartingHint": "Wait a couple of minutes: the screen comes back by itself.",
     "progress": "Progress",
     "version": "Version",
     "current": "Current {{version}}",
@@ -1690,6 +1705,7 @@
     },
     "gpu": "Graphics card",
     "gpuHint": "The panel opens over the shell. Close it to come back here",
+    "gpuRollback": "The video card settings go back to the club's standard when the PC restarts",
     "gpuOpen": "Open {{name}}",
     "vendor": {
       "nvidia": "NVIDIA graphics card",

@@ -106,7 +106,7 @@ export default function IdleScreen(): JSX.Element {
 
   const badge = look.freeBadge && (
     // On a pill: the wallpaper behind the corner can be any colour.
-    <span className="hud-label flex items-center gap-2 rounded-full bg-bg/70 px-3 py-1.5 text-success">
+    <span className="hud-label flex items-center gap-2 rounded-full bg-bg/90 px-3 py-1.5 text-success">
       <span aria-hidden="true" className="h-2 w-2 rounded-full bg-success" />
       {t('idle.pcFree')}
     </span>
@@ -178,7 +178,7 @@ export default function IdleScreen(): JSX.Element {
           {at === 'center' && brand}
           {/* A soft plate of the theme's own colour behind the digits: they stay readable over any slide. */}
           {look.clock && (
-            <div className="rounded-[2rem] bg-bg/55 px-[clamp(1.5rem,3vw,3rem)] py-[clamp(0.5rem,1vw,1rem)] backdrop-blur-md">
+            <div className="rounded-[2rem] bg-bg/70 px-[clamp(1.5rem,3vw,3rem)] py-[clamp(0.5rem,1vw,1rem)] backdrop-blur-md">
               <Clock
                 className={clsx(
                   'tracking-[0.02em]',
@@ -218,7 +218,7 @@ export default function IdleScreen(): JSX.Element {
                 className="anim-caret ml-2 inline-block h-[0.8em] w-[0.45em] translate-y-[0.08em] bg-accent"
               />
             </p>
-            <p className="hud-label text-text/80">{t('idle.subtitle')}</p>
+            <p className="hud-label text-text/90">{t('idle.subtitle')}</p>
           </motion.div>
         </div>
       </div>
