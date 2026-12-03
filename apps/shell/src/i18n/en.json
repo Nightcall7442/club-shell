@@ -1707,6 +1707,14 @@
     "gpuHint": "The panel opens over the shell. Close it to come back here",
     "gpuRollback": "The video card settings go back to the club's standard when the PC restarts",
     "gpuOpen": "Open {{name}}",
+    "gpuError": {
+      "noSession": "The graphics panel opens only during a session",
+      "notAllowed": "The club does not let players open the graphics panel",
+      "otherVendors": "The club lets players open only the NVIDIA panel",
+      "noGpu": "This PC has no such graphics card",
+      "launchFailed": "Windows could not open the panel: {{error}}",
+      "failed": "The panel did not open. Call the administrator"
+    },
     "vendor": {
       "nvidia": "NVIDIA graphics card",
       "amd": "AMD graphics card",

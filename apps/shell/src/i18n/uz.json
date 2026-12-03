@@ -1707,6 +1707,14 @@
     "gpuHint": "Panel qobiq ustida ochiladi. Uni yoping va bu yerga qaytasiz",
     "gpuRollback": "Kompyuter qayta yuklangach, videokarta sozlamalari klub standartiga qaytadi",
     "gpuOpen": "Ochish: {{name}}",
+    "gpuError": {
+      "noSession": "Videokarta paneli faqat seans davomida ochiladi",
+      "notAllowed": "Klub oʻyinchilarga videokarta panelini ochishga ruxsat bermaydi",
+      "otherVendors": "Klub oʻyinchilarga faqat NVIDIA panelini ochishga ruxsat beradi",
+      "noGpu": "Bu kompyuterda bunday videokarta yoʻq",
+      "launchFailed": "Windows panelni ocha olmadi: {{error}}",
+      "failed": "Panel ochilmadi. Administratorni chaqiring"
+    },
     "vendor": {
       "nvidia": "NVIDIA videokartasi",
       "amd": "AMD videokartasi",
