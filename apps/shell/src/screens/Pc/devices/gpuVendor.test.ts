@@ -1,10 +1,11 @@
 /**
- * `pnpm --filter @clubshell/shell test` (Node's own runner, which strips the types itself). The vendor and panel
- * helpers are covered by tests/shell-e2e/pc-settings.spec.ts; these are the ones the top bar uses.
+ * `pnpm --filter @clubshell/shell test` (Node's own runner, which strips the types itself). The vendor helpers are
+ * covered by tests/shell-e2e/pc-settings.spec.ts too; these are the ones the top bar uses, and when the «Видеокарта»
+ * card shows.
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { gpuShortName, primaryGpu } from './gpuVendor.ts';
+import { describeGpuChoice, gpuShortName, pickGpuPanel, primaryGpu } from './gpuVendor.ts';
 
 describe('primaryGpu', () => {
   const gpu = (model: string): { model: string } => ({ model });
@@ -41,5 +42,58 @@ describe('gpuShortName', () => {
     assert.equal(gpuShortName('Intel(R) UHD Graphics 770'), 'UHD Graphics 770');
     assert.equal(gpuShortName('AMD Radeon(TM) Graphics'), 'Radeon Graphics');
     assert.equal(gpuShortName('Microsoft Basic Display Adapter'), 'Microsoft Basic Display Adapter');
+  });
+});
+
+describe('pickGpuPanel', () => {
+  const RTX = 'NVIDIA GeForce RTX 4070';
+  type Vendor = 'nvidia' | 'amd' | 'intel';
+  const panel = (vendor: Vendor, over: Record<string, unknown> = {}) => ({
+    vendor,
+    name: vendor,
+    installed: true,
+    found: 'registered' as const,
+    players: true,
+    blocked: null,
+    ...over,
+  });
+
+  it('shows the NVIDIA button with the feature on even when pc_gpu_panels found nothing', () => {
+    const choice = pickGpuPanel([RTX], []);
+    assert.equal(choice?.vendor, 'nvidia');
+    assert.equal(choice?.model, RTX);
+    assert.equal(choice?.panel.installed, false);
+    assert.equal(choice?.panel.name, 'NVIDIA Control Panel');
+  });
+
+  it('shows it when the install check failed or the Agent refused, so the click can say why', () => {
+    for (const over of [
+      { installed: false, found: null, blocked: 'notInstalled' },
+      { players: false, blocked: 'noSession' },
+      { players: null },
+    ]) {
+      assert.equal(pickGpuPanel([RTX], [panel('nvidia', over)])?.vendor, 'nvidia', JSON.stringify(over));
+    }
+  });
+
+  it("offers AMD and Intel only with the owner's switch, and never a card the PC lacks", () => {
+    const radeon = 'AMD Radeon RX 6600';
+    assert.equal(pickGpuPanel([radeon], [panel('amd', { players: false, blocked: 'otherVendors' })]), null);
+    assert.equal(pickGpuPanel([radeon], []), null);
+    assert.equal(pickGpuPanel([radeon], [panel('amd', { installed: false })])?.vendor, 'amd');
+    assert.equal(pickGpuPanel(['Microsoft Basic Display Adapter'], [panel('nvidia')]), null);
+    assert.equal(pickGpuPanel(null, [panel('nvidia', { installed: false })]), null);
+  });
+
+  it('explains the decision in one log line', () => {
+    const line = describeGpuChoice(true, [RTX], [], pickGpuPanel([RTX], []));
+    assert.match(line, /^graphics panel card shown: nvidia/);
+    assert.match(line, /features\.gpuPanel=true/);
+    assert.match(line, /RTX 4070/);
+    assert.match(describeGpuChoice(false, [RTX], null, null), /hidden: features\.gpuPanel is off/);
+    assert.match(
+      describeGpuChoice(true, ['Microsoft Basic Display Adapter'], [], null),
+      /no NVIDIA, AMD or Intel card/,
+    );
   });
 });

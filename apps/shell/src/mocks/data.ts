@@ -1471,8 +1471,18 @@ export const PC_AUDIO_OUTPUTS: PcAudioOutputs = {
   ],
 };
 
+/** A panel found on the mock PC. */
+export type MockGpuPanel = Pick<GpuPanelInfo, 'vendor' | 'name'>;
+
 /** Panels found on the mock PC; the GPU itself comes from `HARDWARE` (NVIDIA). */
-export const PC_GPU_PANELS: GpuPanelInfo[] = [{ vendor: 'nvidia', name: 'NVIDIA Control Panel' }];
+export const PC_GPU_PANELS: MockGpuPanel[] = [{ vendor: 'nvidia', name: 'NVIDIA Control Panel' }];
+
+/** Product names of the panels, for vendors the mock PC has none of. */
+export const MOCK_GPU_PANEL_NAMES: Readonly<Record<GpuPanelInfo['vendor'], string>> = {
+  nvidia: 'NVIDIA Control Panel',
+  amd: 'AMD Software',
+  intel: 'Intel Graphics Command Center',
+};
 
 /** Programs open in the session besides a running game (`kiosk_open_windows`; the handler adds the game's window). */
 export const OPEN_WINDOWS: OpenWindow[] = [

@@ -1,7 +1,7 @@
 /**
  * The PC's graphics cards by vendor: which one games run on, its short name for the top bar, and which vendor panel
- * the "Видеокарта" card offers — the vendor of the PC's GPU (`sys_hardware`) matched against the panels installed for
- * the kiosk user (`pc_gpu_panels`). Pure, so it is unit-tested without a browser.
+ * the "Видеокарта" card offers — the vendor of the PC's GPU (`sys_hardware`) matched against what `pc_gpu_panels`
+ * knows of each vendor's panel. Pure, so it is unit-tested without a browser.
  */
 import type { GpuPanelInfo, GpuVendor } from '@/lib/tauri';
 
@@ -62,18 +62,53 @@ export interface GpuPanelChoice {
   model: string | null;
 }
 
+/** Product names of the panels, as `pc_gpu_panels` gives them. */
+export const GPU_PANEL_NAMES: Readonly<Record<GpuVendor, string>> = {
+  nvidia: 'NVIDIA Control Panel',
+  amd: 'AMD Software',
+  intel: 'Intel Graphics Command Center',
+};
+
+/** `vendor`'s entry of `panels`, or — when `pc_gpu_panels` did not list it (it failed) — nothing known of it. */
+export function panelOf(vendor: GpuVendor, panels: readonly GpuPanelInfo[]): GpuPanelInfo {
+  return (
+    panels.find((p) => p.vendor === vendor) ?? {
+      vendor,
+      name: GPU_PANEL_NAMES[vendor],
+      installed: false,
+      found: null,
+      players: null,
+      blocked: null,
+    }
+  );
+}
+
 /**
- * The best vendor that has both a GPU in `models` and an installed panel. Without a hardware list (`models === null`:
- * the Agent is offline) the first installed panel is offered; with one, a panel for a card the PC does not have never is.
+ * Whether the player gets the button for a card of `panel.vendor` (the club's `features.gpuPanel` is checked by the
+ * caller): NVIDIA's always — installed or not, a click on a panel that cannot open says why, so a failed install check
+ * never hides it; AMD's and Intel's only when the Agent lets players open them (the owner's second switch: their settings
+ * are not rolled back at boot).
+ */
+export function gpuPanelOffered(panel: GpuPanelInfo): boolean {
+  return panel.vendor === 'nvidia' || panel.players === true;
+}
+
+/**
+ * The panel for the best card of `models` that gets a button (`gpuPanelOffered`), whether it is installed or not.
+ * Without a hardware list (`models === null`: the Agent is offline) the first installed one is offered; with one, a
+ * panel for a card the PC does not have never is.
  */
 export function pickGpuPanel(models: readonly string[] | null, panels: readonly GpuPanelInfo[]): GpuPanelChoice | null {
   for (const vendor of GPU_VENDOR_PRIORITY) {
-    const panel = panels.find((p) => p.vendor === vendor);
-    if (!panel) {
+    const panel = panelOf(vendor, panels);
+    if (!gpuPanelOffered(panel)) {
       continue;
     }
     if (models === null) {
-      return { vendor, panel, model: null };
+      if (panel.installed) {
+        return { vendor, panel, model: null };
+      }
+      continue;
     }
     const model = models.find((m) => gpuVendorOf(m) === vendor);
     if (model !== undefined) {
@@ -81,4 +116,30 @@ export function pickGpuPanel(models: readonly string[] | null, panels: readonly 
     }
   }
   return null;
+}
+
+/** One line for the Shell log: why the «Видеокарта» card is shown or not. */
+export function describeGpuChoice(
+  enabled: boolean,
+  models: readonly string[] | null,
+  panels: readonly GpuPanelInfo[] | null,
+  choice: GpuPanelChoice | null,
+): string {
+  const list =
+    panels === null
+      ? 'not asked'
+      : panels
+          .map(
+            (p) =>
+              `${p.vendor} installed=${String(p.installed)} found=${p.found ?? '-'} players=${String(p.players)} blocked=${p.blocked ?? '-'}`,
+          )
+          .join('; ') || 'none';
+  const verdict = choice
+    ? `shown: ${choice.vendor}${choice.panel.blocked ? ` (a click will say ${choice.panel.blocked})` : ''}`
+    : !enabled
+      ? 'hidden: features.gpuPanel is off'
+      : models !== null && !models.some((m) => gpuVendorOf(m) !== null)
+        ? 'hidden: no NVIDIA, AMD or Intel card in the hardware list'
+        : "hidden: no panel offered for this card (AMD/Intel need the owner's switch)";
+  return `graphics panel card ${verdict}; features.gpuPanel=${String(enabled)}; cards=${models === null ? 'unknown' : JSON.stringify(models)}; panels: ${list}`;
 }

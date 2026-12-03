@@ -823,9 +823,26 @@ export interface PcAudioOutputs {
 /** Graphics-card vendor with a control panel. */
 export type GpuVendor = 'nvidia' | 'amd' | 'intel';
 
-/** `pc_gpu_panels` item: a vendor panel installed for the kiosk user. */
+/** How the Shell found a vendor panel on this PC (`pc_gpu_panels`). */
+export type GpuPanelFound = 'registered' | 'provisioned' | 'staged' | 'machine' | 'packageFolder' | 'classic';
+
+/** Why the player's button would not open a panel; `pc_gpu_panel_open` fails with the same `details.reason`. */
+export type GpuPanelBlocked = 'noSession' | 'notAllowed' | 'otherVendors' | 'notInstalled';
+
+/**
+ * `pc_gpu_panels` item, one per vendor: what the Shell and the Agent know of its panel. The UI shows the button for the
+ * PC's card whatever `installed` says; a click on one that cannot open says why.
+ */
 export interface GpuPanelInfo {
   vendor: GpuVendor;
   /** Product name (not translated). */
   name: string;
+  /** Found on this PC by the Shell or the Agent. */
+  installed: boolean;
+  /** How the Shell found it; `null` when it did not. */
+  found: GpuPanelFound | null;
+  /** The Agent lets the player open it now; `null` when the Agent did not answer. */
+  players: boolean | null;
+  /** Why the button would not open it; `null` when nothing is known to stop it. */
+  blocked: GpuPanelBlocked | null;
 }

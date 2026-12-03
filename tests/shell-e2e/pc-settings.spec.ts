@@ -27,20 +27,36 @@ test.describe('pc settings helpers', () => {
   });
 
   test('the panel offered is the one for the card the PC has', () => {
-    const nvidia = { vendor: 'nvidia' as const, name: 'NVIDIA Control Panel' };
-    const intel = { vendor: 'intel' as const, name: 'Intel Graphics Command Center' };
-    const amd = { vendor: 'amd' as const, name: 'AMD Software' };
+    const panel = (
+      vendor: 'nvidia' | 'amd' | 'intel',
+      name: string,
+      installed = true,
+      players: boolean | null = true,
+    ) =>
+      ({ vendor, name, installed, found: installed ? ('registered' as const) : null, players, blocked: null }) as const;
+    const nvidia = panel('nvidia', 'NVIDIA Control Panel');
+    const intel = panel('intel', 'Intel Graphics Command Center');
+    const amd = panel('amd', 'AMD Software');
     // A discrete card wins over the Intel iGPU next to it.
     expect(pickGpuPanel(['Intel(R) UHD Graphics 770', 'NVIDIA GeForce RTX 4070'], [intel, nvidia])).toEqual({
       vendor: 'nvidia',
       panel: nvidia,
       model: 'NVIDIA GeForce RTX 4070',
     });
-    // NVIDIA card without its panel installed: the iGPU's panel rather than nothing.
-    expect(pickGpuPanel(['NVIDIA GeForce RTX 4070', 'Intel(R) UHD Graphics 770'], [intel])?.vendor).toBe('intel');
+    // NVIDIA card whose panel was not found: still NVIDIA's button (the click says it is not installed).
+    expect(
+      pickGpuPanel(
+        ['NVIDIA GeForce RTX 4070', 'Intel(R) UHD Graphics 770'],
+        [panel('nvidia', 'NVIDIA Control Panel', false), intel],
+      )?.vendor,
+    ).toBe('nvidia');
     // A panel for a card this PC does not have is never offered.
-    expect(pickGpuPanel(['NVIDIA GeForce RTX 4070'], [amd])).toBeNull();
-    expect(pickGpuPanel(['NVIDIA GeForce RTX 4070'], [])).toBeNull();
+    expect(pickGpuPanel(['AMD Radeon RX 6600'], [nvidia])).toBeNull();
+    // An empty list (pc_gpu_panels failed): NVIDIA's button for an NVIDIA card all the same.
+    expect(pickGpuPanel(['NVIDIA GeForce RTX 4070'], [])?.vendor).toBe('nvidia');
+    // AMD only when the Agent lets players open it (the owner's second switch).
+    expect(pickGpuPanel(['AMD Radeon RX 6600'], [panel('amd', 'AMD Software', true, false)])).toBeNull();
+    expect(pickGpuPanel(['AMD Radeon RX 6600'], [amd])?.vendor).toBe('amd');
     // Hardware unknown (Agent offline): the first installed panel.
     expect(pickGpuPanel(null, [intel, amd])).toEqual({ vendor: 'amd', panel: amd, model: null });
     expect(pickGpuPanel(null, [])).toBeNull();
