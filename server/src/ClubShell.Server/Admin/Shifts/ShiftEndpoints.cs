@@ -443,6 +443,9 @@ public static partial class ShiftEndpoints
                    coalesce(-sum(amount) FILTER (WHERE account = 'bonus' AND type IN ('charge', 'refund')), 0)::bigint AS "BonusSpent",
                    coalesce(-sum(amount) FILTER (WHERE type = 'adjustment' AND method = 'cash'), 0)::bigint AS "Payouts",
                    coalesce(sum(amount) FILTER (WHERE type = 'topUp' AND method = 'cash' AND staff_id IS NULL), 0)::bigint AS "ApiCash",
+                   coalesce(sum(amount) FILTER (WHERE type = 'bonus' AND meta ->> 'kind' = 'manualBonus'), 0)::bigint AS "ManualBonuses",
+                   (count(*) FILTER (WHERE type = 'bonus' AND meta ->> 'kind' = 'manualBonus'))::int AS "ManualBonusCount",
+                   coalesce(-sum(amount) FILTER (WHERE type = 'adjustment' AND account = 'bonus' AND meta ->> 'kind' = 'manualBonusWithdraw'), 0)::bigint AS "ManualBonusWithdrawn",
                    coalesce(sum(amount) FILTER (WHERE type = 'adjustment' AND method IS NULL AND meta ->> 'kind' = 'debtWriteOff'), 0)::bigint AS "WriteOffs",
                    (count(*) FILTER (WHERE type = 'adjustment' AND method IS NULL AND meta ->> 'kind' = 'debtWriteOff'))::int AS "WriteOffCount",
                    coalesce(-sum(amount) FILTER (WHERE type = 'topUp' AND meta ->> 'kind' = 'topUpCancel'), 0)::bigint AS "TopUpCancels",
@@ -548,12 +551,15 @@ public static partial class ShiftEndpoints
         public int WriteOffCount { get; init; }
         public long TopUpCancels { get; init; }
         public int TopUpCancelCount { get; init; }
+        public long ManualBonuses { get; init; }
+        public int ManualBonusCount { get; init; }
+        public long ManualBonusWithdrawn { get; init; }
         public int Count { get; init; }
 
         public AdminShiftTotals ToWire(ShopRow bar) => new(
             Cash, Card + Payme + Click + Uzum + Other, Sessions, Shop + bar.MethodNet, Refunds, Bonuses, Count, new(Cash, Card, Payme, Click, Uzum, Other),
             CashIn, CashOut, Payouts, ApiCash, new(bar.Cash, bar.Card, bar.Payme, bar.Click, bar.Uzum, bar.Balance), bar.Voids, bar.VoidCount,
-            WriteOffs, WriteOffCount, TopUpCancels, TopUpCancelCount, BonusSpent);
+            WriteOffs, WriteOffCount, TopUpCancels, TopUpCancelCount, BonusSpent, ManualBonuses, ManualBonusCount, ManualBonusWithdrawn);
     }
 
     private sealed class TodayRow

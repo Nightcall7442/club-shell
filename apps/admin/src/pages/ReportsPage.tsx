@@ -189,6 +189,16 @@ export default function ReportsPage(): JSX.Element {
                 credited: sum(data.totals.bonuses ?? 0),
                 spent: sum(data.totals.bonusSpent ?? 0),
               })}
+              {/* D-129: the part of it credited by hand at the desk, and the bonus taken back by hand. */}
+              {((data.totals.manualBonuses ?? 0) > 0 || (data.totals.manualBonusWithdrawn ?? 0) > 0) && (
+                <span data-report-manual-bonus>
+                  {' '}
+                  {t('Из них вручную {manual} сум, списано вручную {withdrawn} сум.', {
+                    manual: sum(data.totals.manualBonuses ?? 0),
+                    withdrawn: sum(data.totals.manualBonusWithdrawn ?? 0),
+                  })}
+                </span>
+              )}
             </p>
           )}
 

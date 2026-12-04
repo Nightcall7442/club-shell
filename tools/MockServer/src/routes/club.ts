@@ -68,6 +68,9 @@ import {
   DEFAULT_CONTROL,
   DEFAULT_TOPUP_PROMO,
   DEFAULT_SCREENSAVER,
+  DEFAULT_MANUAL_BONUS_LIMIT,
+  MANUAL_BONUS_DESCRIPTION,
+  MANUAL_BONUS_WITHDRAW_DESCRIPTION,
   type ScreensaverSettings,
   type TopUpPromo,
   club,
@@ -574,6 +577,9 @@ export function clubRoutes(app: FastifyInstance): void {
         browserIncognito: c.limits.browserIncognito ?? true,
         // D-127: AMD's and Intel's panels for players only once the owner turned it on.
         gpuPanelOtherVendors: c.limits.gpuPanelOtherVendors ?? false,
+        // D-129: a cashier credits a bonus by hand only once the owner allows it, up to 50 000 сум (0 — no cap).
+        cashierManualBonus: c.limits.cashierManualBonus ?? false,
+        cashierManualBonusLimit: c.limits.cashierManualBonusLimit ?? DEFAULT_MANUAL_BONUS_LIMIT,
       },
       catalog: c.catalog,
       banners: c.banners,
@@ -616,7 +622,7 @@ export function clubRoutes(app: FastifyInstance): void {
     // the wrong kind (debt limits whole tiyin ≥ 0, the two switches booleans; null or absent is fine).
     if (isObject(b['limits'])) {
       const limits = b['limits'];
-      for (const name of ['guestDebtLimit', 'memberDebtLimit']) {
+      for (const name of ['guestDebtLimit', 'memberDebtLimit', 'cashierManualBonusLimit']) {
         const v = limits[name];
         if (v === undefined || v === null) continue;
         if (typeof v !== 'number' || !Number.isSafeInteger(v)) throw errors.validation(`limits.${name}`, 'format');
@@ -629,6 +635,7 @@ export function clubRoutes(app: FastifyInstance): void {
         'minorCurfewEnabled',
         'browserIncognito',
         'gpuPanelOtherVendors',
+        'cashierManualBonus',
       ]) {
         const v = limits[name];
         if (v !== undefined && v !== null && typeof v !== 'boolean')
@@ -1613,6 +1620,21 @@ export function clubRoutes(app: FastifyInstance): void {
         bonuses: db.transactions
           .filter((t) => t.createdAt >= sinceIso && t.type === 'bonus')
           .reduce((a, t) => a + t.amount.amount, 0),
+        // D-129: the part credited by hand at the desk (the owner's too), and the bonus taken back by hand.
+        manualBonuses: db.transactions
+          .filter(
+            (t) => t.createdAt >= sinceIso && t.type === 'bonus' && t.description.startsWith(MANUAL_BONUS_DESCRIPTION),
+          )
+          .reduce((a, t) => a + t.amount.amount, 0),
+        manualBonusWithdrawn: db.transactions
+          .filter(
+            (t) =>
+              t.createdAt >= sinceIso &&
+              t.type === 'adjustment' &&
+              t.bonus === true &&
+              t.description.startsWith(MANUAL_BONUS_WITHDRAW_DESCRIPTION),
+          )
+          .reduce((a, t) => a - t.amount.amount, 0),
       },
       byDay: rows,
       heat,
