@@ -71,6 +71,9 @@ import {
   TOPUP_CANCEL_DESCRIPTION,
   counterMethod,
   WRITE_OFF_DESCRIPTION,
+  MANUAL_BONUS_DESCRIPTION,
+  MANUAL_BONUS_WITHDRAW_DESCRIPTION,
+  manualBonusRule,
   budgetOf,
   minutesFor,
   mayWriteOff,
@@ -1136,6 +1139,73 @@ export function adminRoutes(app: FastifyInstance): void {
         return { status: 200, body: { balance: user.balance, writtenOff: uzs(amount), transactionId: transaction.id } };
       },
       { keyRequired: true },
+    );
+  });
+
+  /**
+   * A bonus credited by hand at the desk (D-129), as the server: `{userId, amount, reason, withdraw?}` — on the bonus
+   * account, no money, no method, never in the drawer. The owner always (the owner's own, D-101: in no shift); a cashier
+   * only with `limits.cashierManualBonus` (`403 ownerOnly`), up to `limits.cashierManualBonusLimit` an operation (default
+   * 5 000 000, 0 — no cap; `400 validation {field: amount, reason: limit, limit}`), in an open shift (`409 shiftClosed`).
+   * `withdraw` takes it back, never below zero (`402 insufficientFunds {account: bonus}`). Journal `manualBonus` /
+   * `manualBonusWithdraw`. The club API key never (`403 staffOnly`).
+   */
+  app.post('/admin/wallet/bonus', async (req, reply) => {
+    const staff = requireAdmin(req);
+    if (isApiKey(req)) throw errors.forbidden('staffOnly');
+    return idempotent(
+      req,
+      reply,
+      async () => {
+        const b = body(req);
+        const userId = str(b, 'userId', 64);
+        const amount = int(b, 'amount', 1, 100_000_000);
+        const reason = (optStr(b, 'reason', 400) ?? '').trim();
+        if (!reason) throw errors.validation('reason', 'required');
+        if (reason.length > 200) throw errors.validation('reason', 'max');
+        const withdraw = optBool(b, 'withdraw') ?? false;
+        const owner = staff.role === 'owner';
+        if (!owner) {
+          const rule = manualBonusRule();
+          if (!rule.allowed) throw errors.forbidden('ownerOnly');
+          if (rule.limit > 0 && amount > rule.limit)
+            throw new ApiError('validation', "Over the cashier's limit of a manual bonus", {
+              field: 'amount',
+              reason: 'limit',
+              limit: uzs(rule.limit),
+            });
+          if (!openShift()) throw errors.conflict('shiftClosed');
+        }
+        const user = findUser(userId);
+        if (!user) throw errors.notFound('user');
+        if (withdraw && user.bonus.amount < amount)
+          throw new ApiError('insufficientFunds', 'Bonus balance too low', {
+            required: uzs(amount),
+            available: user.bonus,
+            account: 'bonus',
+          });
+        const transaction = withdraw
+          ? applyTransaction(
+              user,
+              'adjustment',
+              uzs(-amount),
+              MANUAL_BONUS_WITHDRAW_DESCRIPTION + reason,
+              null,
+              'bonus',
+            )
+          : applyTransaction(user, 'bonus', uzs(amount), MANUAL_BONUS_DESCRIPTION + reason, null, 'bonus');
+        if (owner) OWNER_TRANSACTIONS.add(transaction.id);
+        pushToUser(user.id, 'walletUpdated', balanceOf(user));
+        record(staff, withdraw ? 'manualBonusWithdraw' : 'manualBonus', {
+          ...ownerFields(owner),
+          userId: user.id,
+          amount,
+          detail: `${user.displayName}: ${reason}`,
+          meta: { reason, transactionId: transaction.id, bonusAfter: user.bonus.amount },
+        });
+        return { status: 200, body: { balance: user.balance, bonusBalance: user.bonus, transaction } };
+      },
+      { keyRequired: true, strictBody: true },
     );
   });
 

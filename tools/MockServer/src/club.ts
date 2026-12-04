@@ -95,6 +95,10 @@ export interface ShiftTotals {
   topUpCancelCount?: number;
   /** D-106: the play time the bonus account paid, net of the bonus its refunds gave back (inside `sessions`, never cash). */
   bonusSpent?: number;
+  /** D-129: the part of `bonuses` credited by hand, how many, and the bonus taken back by hand. */
+  manualBonuses?: number;
+  manualBonusCount?: number;
+  manualBonusWithdrawn?: number;
 }
 
 /** How a bar sale was paid: a counter method, or the client's balance. */
@@ -315,7 +319,10 @@ export type AuditAction =
   // D-91: a desk top-up taken back; listed by /admin/control apart (`corrections`), not in its journal.
   | 'topUpCancel'
   // D-107: a date of birth set; listed by /admin/control apart (`birthDates`), not in its journal.
-  | 'clientBirthDate';
+  | 'clientBirthDate'
+  // D-129: a bonus credited or taken back by hand; in the shift report, not in /admin/control.
+  | 'manualBonus'
+  | 'manualBonusWithdraw';
 
 export interface AuditEntry {
   id: string;
@@ -416,6 +423,10 @@ export interface ClubConfig {
     browserIncognito?: boolean;
     /** D-127: players may open AMD's and Intel's panels (not rolled back at boot); absent — off. */
     gpuPanelOtherVendors?: boolean;
+    /** D-129: a cashier credits a bonus by hand; absent — no. */
+    cashierManualBonus?: boolean;
+    /** D-129: the cap of one cashier's manual bonus, tiyin; absent or null — 5 000 000, 0 — none. */
+    cashierManualBonusLimit?: number | null;
   };
   /** D-107: the birthday gift (`minors.ts`); absent — the off example. */
   birthdayGift?: import('./minors.js').BirthdayGift;
@@ -1000,6 +1011,9 @@ export function totalsSince(from: string, to: string = now(), shift: ShiftRecord
     topUpCancels: 0,
     topUpCancelCount: 0,
     bonusSpent: 0,
+    manualBonuses: 0,
+    manualBonusCount: 0,
+    manualBonusWithdrawn: 0,
   };
   for (const m of shift?.cashMoves ?? []) {
     if (m.kind === 'in') t.cashIn += m.amount;
@@ -1039,6 +1053,8 @@ export function totalsSince(from: string, to: string = now(), shift: ShiftRecord
           t.writeOffs += a;
           t.writeOffCount += 1;
         }
+        if (tx.bonus === true && tx.description.startsWith(MANUAL_BONUS_WITHDRAW_DESCRIPTION))
+          t.manualBonusWithdrawn = (t.manualBonusWithdrawn ?? 0) - a;
         break;
       case 'charge':
         t.sessions += -a;
@@ -1051,6 +1067,10 @@ export function totalsSince(from: string, to: string = now(), shift: ShiftRecord
         break;
       case 'bonus':
         t.bonuses += a;
+        if (tx.description.startsWith(MANUAL_BONUS_DESCRIPTION)) {
+          t.manualBonuses = (t.manualBonuses ?? 0) + a;
+          t.manualBonusCount = (t.manualBonusCount ?? 0) + 1;
+        }
         break;
       default:
         break;
@@ -1061,6 +1081,19 @@ export function totalsSince(from: string, to: string = now(), shift: ShiftRecord
 
 /** The ledger description of a debt written off (SHELL_CHANGES 90), followed by the reason. */
 export const WRITE_OFF_DESCRIPTION = 'Списание долга: ';
+
+/** The ledger description of a bonus credited by hand (D-129), followed by the reason. */
+export const MANUAL_BONUS_DESCRIPTION = 'Бонус вручную: ';
+/** The ledger description of a bonus taken back by hand (D-129), followed by the reason. */
+export const MANUAL_BONUS_WITHDRAW_DESCRIPTION = 'Списание бонусов вручную: ';
+/** `limits.cashierManualBonusLimit` when the owner never set one: 50 000 сум an operation. */
+export const DEFAULT_MANUAL_BONUS_LIMIT = 5_000_000;
+
+/** D-129: whether a cashier may credit a bonus by hand (absent — no) and the cap of one operation (0 — none). */
+export function manualBonusRule(): { allowed: boolean; limit: number } {
+  const l = club().limits;
+  return { allowed: l.cashierManualBonus === true, limit: l.cashierManualBonusLimit ?? DEFAULT_MANUAL_BONUS_LIMIT };
+}
 
 export function mayWriteOff(s: StaffRecord): boolean {
   return s.role === 'owner' || s.debtWriteOff === true;

@@ -136,6 +136,10 @@ function rateLimited(d: Record<string, unknown>): string {
 export function describe(e: unknown): string {
   if (e instanceof AdminError) {
     const d = e.details ?? {};
+    // D-129: bonuses taken back by hand, more than the bonus account holds.
+    if (e.code === 'insufficientFunds' && d['account'] === 'bonus' && isMoney(d['available'])) {
+      return t('Столько бонусов нет: на бонусном счёте {available}', { available: moneyExact(d['available'].amount) });
+    }
     // The server says how much was needed and how much the client has: the cashier sees the gap, not just "no money".
     if (e.code === 'insufficientFunds' && isMoney(d['required']) && isMoney(d['available'])) {
       return t('Не хватает {gap}: нужно {required}, на балансе {available}', {
@@ -176,6 +180,9 @@ export function describe(e: unknown): string {
         });
     }
     if (e.code === 'validation') {
+      // D-129: a cashier's manual bonus over the owner's cap of one operation.
+      if (d['reason'] === 'limit' && isMoney(d['limit']))
+        return t('Кассир может начислить не больше {sum} за раз', { sum: moneyExact(d['limit'].amount) });
       // D-108: a minor's purchase that would still run when the forbidden hours start.
       if (d['reason'] === 'curfew' && typeof d['maxMinutes'] === 'number') {
         const hours = { from: String(d['from'] ?? '22:00'), to: String(d['to'] ?? '06:00') };

@@ -1579,6 +1579,123 @@ test('the bonus account (D-106): bonus pays only play time, first; the pay box a
   await endAt(request, free.pc.id);
 });
 
+test('a bonus by hand (D-129): the owner credits it from the client card without money; a cashier gets «Бонусы» only once the owner allows it', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  const owner = await tokenFor(request, OWNER_PIN);
+  type Limits = Record<string, unknown> & { cashierManualBonus?: boolean; cashierManualBonusLimit?: number };
+  const limits = async (): Promise<Limits> =>
+    ((await (await request.get(`${API}/admin/club`, { headers: auth(owner) })).json()) as { limits: Limits }).limits;
+  type X = { bonuses: number; manualBonuses?: number; manualBonusWithdrawn?: number; topUpCash: number };
+  const xNow = async (): Promise<{ x: X; expectedCash: number }> =>
+    (await (await request.get(`${API}/admin/shift`, { headers: auth(owner) })).json()) as {
+      x: X;
+      expectedCash: number;
+    };
+  const wallet = async (username: string): Promise<{ balance: number; bonus: number }> => {
+    const item = (
+      (await (await request.get(`${API}/admin/clients?q=${username}`, { headers: auth(owner) })).json()) as {
+        items: { balance: { amount: number }; bonus: { amount: number } }[];
+      }
+    ).items[0]!;
+    return { balance: item.balance.amount, bonus: item.bonus.amount };
+  };
+  const member = await newClient(request, 'manualbonus');
+  expect((await limits()).cashierManualBonus).toBe(false);
+  const before = await xNow();
+
+  // The owner: client card → «Пополнить» → «Бонусы», an amount and a reason, one button that says what happens.
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/clients');
+  await page.getByRole('row').filter({ hasText: member.username }).click();
+  await page.getByRole('button', { name: 'Пополнить', exact: true }).click();
+  const sheet = page.getByRole('dialog', { name: `Пополнить · ${member.displayName}` });
+  await expect(sheet.getByRole('radio', { name: 'Основной баланс' })).toBeChecked();
+  await sheet.getByRole('radio', { name: 'Бонусы', exact: true }).click();
+  // No payment method: no money is taken.
+  await expect(sheet.getByRole('radio', { name: 'Наличные' })).toHaveCount(0);
+  await sheet.getByLabel('Сумма бонуса').fill('20000');
+  const credit = sheet.getByRole('button', { name: /^Начислить бонус 20\s000 сум/ });
+  await expect(credit).toBeDisabled();
+  await sheet.getByRole('button', { name: 'Компенсация' }).click();
+  await credit.click();
+  await expect(sheet.locator('[data-manual-bonus-done]')).toContainText(/Бонус начислен · 20\s000 сум/);
+  await sheet.getByRole('button', { name: 'Готово' }).click();
+  expect(await wallet(member.username)).toEqual({ balance: 0, bonus: 2_000_000 });
+  // The history labels the row with its reason.
+  await expect(page.getByText('Бонус вручную · Компенсация')).toBeVisible();
+  // The owner's own operation (D-101): the cashier's X, drawer and cash do not move.
+  const afterOwner = await xNow();
+  expect(afterOwner.x.bonuses).toBe(before.x.bonuses);
+  expect(afterOwner.x.manualBonuses ?? 0).toBe(before.x.manualBonuses ?? 0);
+  expect(afterOwner.expectedCash).toBe(before.expectedCash);
+
+  // A cashier does not get «Бонусы» until the owner allows it.
+  await signIn(page, CASHIER_PIN);
+  await page.goto('/#/clients');
+  await page.getByRole('row').filter({ hasText: member.username }).click();
+  await page.getByRole('button', { name: 'Пополнить', exact: true }).click();
+  await expect(sheet.getByLabel('Сумма пополнения')).toBeVisible();
+  await expect(sheet.getByRole('radio', { name: 'Бонусы', exact: true })).toHaveCount(0);
+  const refused = await moneyPost(request, '/admin/wallet/bonus', { userId: member.id, amount: 100_000, reason: 'x' });
+  expect(refused.status()).toBe(403);
+
+  try {
+    // The owner allows it on «Экран игрока», with a cap of 30 000 сум an operation.
+    await signIn(page, OWNER_PIN);
+    await page.goto('/#/club');
+    await page.getByRole('switch', { name: 'Кассир может начислять бонусы вручную' }).click();
+    await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Сохранено' })).toBeVisible();
+    expect((await limits()).cashierManualBonus).toBe(true);
+    const patched = await request.patch(`${API}/admin/club`, {
+      headers: auth(owner),
+      data: { limits: { ...(await limits()), cashierManualBonusLimit: 3_000_000 } },
+    });
+    expect(patched.ok(), await patched.text()).toBeTruthy();
+
+    await signIn(page, CASHIER_PIN);
+    await page.goto('/#/clients');
+    await page.getByRole('row').filter({ hasText: member.username }).click();
+    await page.getByRole('button', { name: 'Пополнить', exact: true }).click();
+    await sheet.getByRole('radio', { name: 'Бонусы', exact: true }).click();
+    await sheet.getByLabel('Сумма бонуса').fill('40000');
+    await expect(sheet.getByText(/Кассир может начислить не больше 30\s000 сум за раз/)).toBeVisible();
+    await sheet.getByLabel('Причина').fill('подарок');
+    await expect(sheet.getByRole('button', { name: /^Начислить бонус 40\s000 сум/ })).toBeDisabled();
+    await sheet.getByLabel('Сумма бонуса').fill('25000');
+    await sheet.getByRole('button', { name: /^Начислить бонус 25\s000 сум/ }).click();
+    await expect(sheet.locator('[data-manual-bonus-done]')).toContainText(/Бонус начислен · 25\s000 сум/);
+    expect(await wallet(member.username)).toEqual({ balance: 0, bonus: 4_500_000 });
+
+    // In the cashier's X as «Бонусов начислено», apart as «из них вручную»; never in the cash.
+    const afterCashier = await xNow();
+    expect(afterCashier.x.bonuses - afterOwner.x.bonuses).toBe(2_500_000);
+    expect((afterCashier.x.manualBonuses ?? 0) - (afterOwner.x.manualBonuses ?? 0)).toBe(2_500_000);
+    expect(afterCashier.x.topUpCash).toBe(afterOwner.x.topUpCash);
+    expect(afterCashier.expectedCash).toBe(afterOwner.expectedCash);
+
+    // Taken back from the same sheet, never below zero.
+    await sheet.getByRole('button', { name: 'Готово' }).click();
+    await page.getByRole('button', { name: 'Пополнить', exact: true }).click();
+    await sheet.getByRole('radio', { name: 'Бонусы', exact: true }).click();
+    await sheet.getByRole('radio', { name: 'Списать бонусы' }).click();
+    await sheet.getByLabel('Сколько списать').fill('5000');
+    await sheet.getByRole('button', { name: 'Ошибочное начисление' }).click();
+    await sheet.getByRole('button', { name: /^Списать бонусы 5\s000 сум/ }).click();
+    await expect(sheet.locator('[data-manual-bonus-done]')).toContainText(/Бонусы списаны · 5\s000 сум/);
+    expect(await wallet(member.username)).toEqual({ balance: 0, bonus: 4_000_000 });
+    expect(((await xNow()).x.manualBonusWithdrawn ?? 0) - (afterCashier.x.manualBonusWithdrawn ?? 0)).toBe(500_000);
+  } finally {
+    await request.patch(`${API}/admin/club`, {
+      headers: auth(owner),
+      data: { limits: { ...(await limits()), cashierManualBonus: false, cashierManualBonusLimit: null } },
+    });
+  }
+});
+
 test('only the owner reads the API key, Telegram is gone, and signing out revokes the token', async ({
   page,
   request,

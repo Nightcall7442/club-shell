@@ -563,6 +563,15 @@ export function ShiftReportBody({ r }: { r: ShiftFullReport }): JSX.Element {
               [t('− возвращено за неиспользованное'), <Sum key="r" minor={s.refunded} exact />],
               [t('из них бонусами'), <Sum key="b" minor={s.bonusSpent} exact />],
               [t('Бонусов начислено'), <Sum key="n" minor={x.bonuses} exact />],
+              // D-129: the part credited by hand at the desk, and what was taken back by hand.
+              ...((x.manualBonuses ?? 0) > 0
+                ? ([[t('из них вручную'), <Sum key="m" minor={x.manualBonuses ?? 0} exact />]] as LineRow[])
+                : []),
+              ...((x.manualBonusWithdrawn ?? 0) > 0
+                ? ([
+                    [t('Бонусов списано вручную'), <Sum key="w" minor={x.manualBonusWithdrawn ?? 0} exact />],
+                  ] as LineRow[])
+                : []),
               [t('= выручка за время'), <Sum key="t" minor={s.net} exact />, 'strong'],
             ]}
           />
@@ -618,6 +627,28 @@ export function ShiftReportBody({ r }: { r: ShiftFullReport }): JSX.Element {
         </Block>
       )}
 
+      {(r.manualBonuses ?? []).length > 0 && (
+        <Block
+          label={t('Бонусы вручную')}
+          aside={exactDigits((r.manualBonuses ?? []).reduce((a, b) => a + (b.withdraw ? -b.amount : b.amount), 0))}
+        >
+          <ul aria-label={t('Бонусы вручную')} className="flex flex-col">
+            {(r.manualBonuses ?? []).map((b) => (
+              <Entry
+                key={b.id}
+                at={b.at}
+                title={clientName(b.client)}
+                sub={[b.withdraw ? t('списание') : null, b.reason, b.staffName].filter(Boolean).join(' · ')}
+                amount={`${b.withdraw ? '−' : '+'}${exactDigits(b.amount)}`}
+              />
+            ))}
+          </ul>
+          <p className="text-xs text-muted">
+            {t('Бонусы без оплаты: в кассу и выручку не входят, только на игровое время')}
+          </p>
+        </Block>
+      )}
+
       {r.ownerOps && r.ownerOps.count > 0 && (
         <p role="note" aria-label={t('Операции владельца')} className="well px-3.5 py-3 text-xs leading-5 text-dim">
           {t(
@@ -628,6 +659,9 @@ export function ShiftReportBody({ r }: { r: ShiftFullReport }): JSX.Element {
               shop: exactDigits(r.ownerOps.shop),
               payouts: exactDigits(r.ownerOps.payouts),
             },
+          )}
+          {(r.ownerOps.bonuses ?? 0) !== 0 && (
+            <> {t('Бонусов вручную: {sum} сум.', { sum: exactDigits(r.ownerOps.bonuses ?? 0) })}</>
           )}
         </p>
       )}
