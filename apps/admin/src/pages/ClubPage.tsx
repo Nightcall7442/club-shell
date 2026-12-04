@@ -10,6 +10,7 @@ import type { ShellFeatures } from '@clubshell/contracts';
 import type { Banner, ClubSettings, ScreensaverSettings } from '@/api';
 import { t, type Lang } from '@/i18n';
 import { useClubSettings } from '@/settings';
+import { DEFAULT_MANUAL_BONUS_LIMIT } from '@/paybox';
 import {
   Button,
   Field,
@@ -563,6 +564,28 @@ export default function ClubPage(): JSX.Element {
               <p className="-mt-1 pl-14 text-[11.5px] leading-4 text-muted">
                 {t('Кассир сможет только вносить деньги в кассу; изымать — владелец.')}
               </p>
+              {/* D-129: «Пополнить → Бонусы» at the desk, without money; the owner always may. */}
+              <Toggle
+                label={t('Кассир может начислять бонусы вручную')}
+                checked={s.limits.cashierManualBonus ?? false}
+                onChange={(v) => st.set('limits', { ...s.limits, cashierManualBonus: v })}
+              />
+              <p className="-mt-1 pl-14 text-[11.5px] leading-4 text-muted">
+                {t(
+                  'В окне пополнения появится «Бонусы»: начислить или списать бонус с причиной, без оплаты. Каждое начисление — в отчёте смены.',
+                )}
+              </p>
+              {s.limits.cashierManualBonus === true && (
+                <Field
+                  label={t('Наибольший бонус за раз')}
+                  hint={t('Пусто — без ограничения. Владелец начисляет без ограничения.')}
+                >
+                  <DebtLimitInput
+                    value={s.limits.cashierManualBonusLimit ?? DEFAULT_MANUAL_BONUS_LIMIT}
+                    onChange={(v) => st.set('limits', { ...s.limits, cashierManualBonusLimit: v ?? 0 })}
+                  />
+                </Field>
+              )}
             </div>
           </Section>
         </div>

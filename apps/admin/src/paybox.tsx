@@ -614,6 +614,287 @@ export function PayBox({
   );
 }
 
+/** D-129: the reasons a desk gives for a bonus by hand, one tap each (the field stays free text). */
+const BONUS_REASONS = ['Компенсация', 'Подарок', 'Акция', 'Постоянный клиент'];
+const WITHDRAW_REASONS = ['Ошибочное начисление', 'Отмена подарка'];
+/** `limits.cashierManualBonusLimit` the server applies when the owner never set one: 50 000 сум. */
+export const DEFAULT_MANUAL_BONUS_LIMIT = 5_000_000;
+
+/**
+ * Who may credit a bonus by hand at this desk (D-129) and how much at once: the owner always, without a cap; a cashier
+ * only once the owner switched «Кассир может начислять бонусы вручную» on, up to the owner's cap (0 — none).
+ */
+export function useManualBonus(): { allowed: boolean; limit: number } {
+  const { staff, limits } = useClub();
+  if (staff?.role === 'owner') return { allowed: true, limit: 0 };
+  return {
+    allowed: limits?.cashierManualBonus === true,
+    limit: limits?.cashierManualBonusLimit ?? DEFAULT_MANUAL_BONUS_LIMIT,
+  };
+}
+
+/**
+ * «Бонусы» of the top-up sheet (D-129): a bonus credited by hand — or, «Списать», taken back — on the bonus account,
+ * without money: no payment method, nothing into the drawer. The amount, a required reason (a tap on a usual one fills
+ * it), then one button that says what happens: «Начислить бонус 20 000 сум». A lost answer offers only the same
+ * operation again under the same key (D-46).
+ */
+function BonusBox({
+  bonusBefore,
+  limit,
+  onDone,
+  userId,
+}: {
+  /** The bonus account now (minor units); null — not known. */
+  bonusBefore: number | null;
+  /** The cap of one operation for this staff member (minor units); 0 — none. */
+  limit: number;
+  userId: string;
+  onDone: (r: { amount: number; withdraw: boolean; bonusBalance: Money; reason: string }) => void;
+}): JSX.Element {
+  const amountId = useId();
+  const reasonId = useId();
+  const owner = useClub().staff?.role === 'owner';
+  const closed = useShiftClosed();
+  const held = useHeldKey();
+  const [withdraw, setWithdraw] = useState(false);
+  const [digits, setDigits] = useState('');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // The operation whose answer was lost: only it may be sent again (same body, same key).
+  const [unknown, setUnknown] = useState<{ amount: number; reason: string; withdraw: boolean } | null>(null);
+  const amountRef = useRef<HTMLInputElement>(null);
+  const amount = Number(digits || '0') * 100;
+  const overLimit = limit > 0 && amount > limit;
+  const tooHigh = amount > MAX_AMOUNT;
+  const overBonus = withdraw && bonusBefore !== null && amount > bonusBefore;
+  const ready =
+    amount > 0 && reason.trim().length > 0 && !overLimit && !tooHigh && !overBonus && !closed && !busy && !unknown;
+  const after = bonusBefore !== null && amount > 0 ? moneyParts(bonusBefore + (withdraw ? -amount : amount)) : null;
+
+  const send = async (op: { amount: number; reason: string; withdraw: boolean }): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await adminApi.manualBonus(
+        { userId, amount: op.amount, reason: op.reason, ...(op.withdraw ? { withdraw: true } : {}) },
+        held.take(),
+      );
+      held.settle();
+      setUnknown(null);
+      onDone({ amount: op.amount, withdraw: op.withdraw, bonusBalance: r.bonusBalance, reason: op.reason });
+    } catch (e) {
+      held.settle(e);
+      const lost = isLostAnswer(e);
+      setUnknown(lost ? op : null);
+      setError(
+        lost
+          ? t('Ответ сервера не пришёл: бонус мог начислиться. Повторите эту же операцию — дважды она не проведётся.')
+          : describe(e),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  const submit = (): void => {
+    if (ready) void send({ amount, reason: reason.trim(), withdraw });
+  };
+  const frozen = busy || unknown !== null;
+  const reasons = withdraw ? WITHDRAW_REASONS : BONUS_REASONS;
+
+  return (
+    <div
+      data-bonus-box
+      className="flex flex-col"
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
+          e.preventDefault();
+          if (!e.repeat) submit();
+        }
+      }}
+    >
+      <div role="radiogroup" aria-label={t('Начислить или списать')} className="grid grid-cols-2 gap-2">
+        {[false, true].map((w) => (
+          <button
+            type="button"
+            role="radio"
+            key={String(w)}
+            aria-checked={withdraw === w}
+            disabled={frozen}
+            onClick={() => {
+              setWithdraw(w);
+              setError(null);
+              held.reset();
+            }}
+            className={clsx(
+              'choice focus-ring h-9 rounded-md px-2 text-[12.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-60',
+              withdraw === w && 'choice-on',
+            )}
+          >
+            {w ? t('Списать бонусы') : t('Начислить бонус')}
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-3.5">
+        <StepLabel
+          htmlFor={amountId}
+          label={withdraw ? t('Сколько списать') : t('Сумма бонуса')}
+          hint={limit > 0 ? t('Не больше {sum} за раз', { sum: moneyExact(limit) }) : undefined}
+          active
+        />
+      </div>
+      <div className="mt-2 flex h-[76px] items-center gap-4 rounded-md border border-transparent bg-bg/[0.62] pl-5 pr-[18px] transition-shadow duration-200 focus-within:shadow-glow [&:not(:focus-within)]:border-line-field">
+        <span className="flex min-w-0 flex-1 items-baseline gap-2.5">
+          <input
+            id={amountId}
+            ref={amountRef}
+            inputMode="numeric"
+            autoComplete="off"
+            autoFocus
+            readOnly={frozen}
+            aria-readonly={frozen}
+            className="tnum min-w-[1ch] max-w-full flex-[0_1_auto] bg-transparent font-display text-[36px] font-medium leading-none tracking-[-0.02em] text-hi caret-accent outline-none [field-sizing:content] placeholder:text-muted"
+            value={groupDigits(digits)}
+            placeholder="0"
+            onChange={(e) => {
+              setDigits(digitsOf(e.target.value));
+              held.reset();
+            }}
+          />
+          <span className="shrink-0 text-base font-medium leading-none text-muted">{t('сум')}</span>
+        </span>
+        {after && (
+          <span className="flex shrink-0 flex-col items-end gap-[7px]">
+            <span className="label-sm text-[9px]">{t('Бонусы станут')}</span>
+            <span className="flex items-baseline gap-1 whitespace-nowrap">
+              <span className="num-dot text-base leading-none text-accent">{after.num}</span>
+              <span className="text-[10.5px] font-medium leading-none text-muted">{after.unit}</span>
+            </span>
+          </span>
+        )}
+      </div>
+      {overLimit && (
+        <p className="mt-2 text-xs font-medium text-warning">
+          {t('Кассир может начислить не больше {sum} за раз', { sum: moneyExact(limit) })}
+        </p>
+      )}
+      {tooHigh && !overLimit && (
+        <p className="mt-2 text-xs font-medium text-warning">{t('Не больше {sum}', { sum: uzs(MAX_AMOUNT) })}</p>
+      )}
+      {overBonus && bonusBefore !== null && (
+        <p className="mt-2 text-xs font-medium text-warning">
+          {t('На бонусном счёте только {sum}', { sum: moneyExact(bonusBefore) })}
+        </p>
+      )}
+
+      {!withdraw && (
+        <div className="mt-3 grid grid-cols-4 gap-2">
+          {PRESETS.map((p) => (
+            <button
+              type="button"
+              key={p}
+              disabled={frozen || (limit > 0 && p * 100 > limit)}
+              className={clsx(
+                'choice focus-ring tnum h-10 rounded-md px-1 text-[13px] font-semibold disabled:cursor-not-allowed disabled:opacity-50',
+                digits === String(p) && 'choice-on',
+              )}
+              onClick={() => {
+                setDigits(String(p));
+                held.reset();
+                amountRef.current?.focus();
+              }}
+            >
+              {groupDigits(String(p))}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="mt-[18px] flex flex-col gap-2">
+        <StepLabel htmlFor={reasonId} label={t('Причина')} hint={t('обязательно')} />
+        <div className="flex flex-wrap gap-1.5">
+          {reasons.map((r) => (
+            <button
+              type="button"
+              key={r}
+              disabled={frozen}
+              aria-pressed={reason === t(r)}
+              className={clsx(
+                'choice focus-ring h-8 rounded-full px-3 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-60',
+                reason === t(r) && 'choice-on',
+              )}
+              onClick={() => {
+                setReason(t(r));
+                held.reset();
+              }}
+            >
+              {t(r)}
+            </button>
+          ))}
+        </div>
+        <input
+          id={reasonId}
+          autoComplete="off"
+          maxLength={200}
+          readOnly={frozen}
+          className="focus-ring h-11 w-full rounded-md border border-line-field bg-bg/50 px-3.5 text-[13.5px] text-hi placeholder:text-muted hover:border-line-field-hover focus-visible:border-transparent"
+          placeholder={t('Например: сбой ПК, день рождения')}
+          value={reason}
+          onChange={(e) => {
+            setReason(e.target.value);
+            held.reset();
+          }}
+        />
+      </div>
+
+      <p data-bonus-note className="mt-3.5 text-xs leading-5 text-muted">
+        {withdraw
+          ? t('Списывается с бонусного счёта, не ниже нуля. Деньги не возвращаются.')
+          : t('Без оплаты: только на игровое время, в кассу и «Принято за смену» не входит.')}
+        {owner && <> {t('Операция владельца: не войдёт в смену кассира.')}</>}
+      </p>
+      {closed && (
+        <div className="mt-3.5">
+          <ShiftClosedNote />
+        </div>
+      )}
+
+      <Button
+        variant="primary"
+        size="xl"
+        className="mt-5 w-full"
+        disabled={unknown ? busy : !ready}
+        onClick={() => {
+          if (unknown) void send(unknown);
+          else submit();
+        }}
+      >
+        <span className="min-w-0 truncate">
+          {busy
+            ? '…'
+            : unknown
+              ? t('Повторить · {sum}', { sum: moneyExact(unknown.amount) })
+              : withdraw
+                ? amount > 0
+                  ? t('Списать бонусы {sum}', { sum: moneyExact(amount) })
+                  : t('Списать бонусы')
+                : amount > 0
+                  ? t('Начислить бонус {sum}', { sum: moneyExact(amount) })
+                  : t('Начислить бонус')}
+        </span>
+      </Button>
+      {error && (
+        <Note tone="err" role="alert" className="mt-3">
+          {error}
+        </Note>
+      )}
+    </div>
+  );
+}
+
 /** Who is being topped up: enough to show whose balance moves. */
 export interface Payee {
   id: string;
@@ -727,6 +1008,15 @@ export function TopUpSheet({
   onDone?: () => void;
 }): JSX.Element {
   const club = useClub();
+  const manual = useManualBonus();
+  // D-129: «Основной баланс» — money, «Бонусы» — a bonus by hand, without money (when this staff member may).
+  const [target, setTarget] = useState<'main' | 'bonus'>('main');
+  const [bonusDone, setBonusDone] = useState<{
+    amount: number;
+    withdraw: boolean;
+    bonusBalance: Money;
+    reason: string;
+  } | null>(null);
   const [done, setDone] = useState<{
     paid: number;
     method: PayMethod;
@@ -739,7 +1029,11 @@ export function TopUpSheet({
   const heading = title ?? t('Пополнить · {name}', { name: payee.displayName });
   const balance = moneyParts((done?.balance ?? payee.balance).amount);
   // After the top-up the well shows the bonus it credited too (D-106), as the balance well shows the new balance.
-  const bonusNow = payee.bonus || done?.bonus ? (payee.bonus?.amount ?? 0) + (done?.bonus ?? 0) : null;
+  const bonusNow = bonusDone
+    ? bonusDone.bonusBalance.amount
+    : payee.bonus || done?.bonus
+      ? (payee.bonus?.amount ?? 0) + (done?.bonus ?? 0)
+      : null;
   const bonus = bonusNow !== null ? moneyParts(bonusNow) : null;
   return (
     <Sheet
@@ -747,7 +1041,7 @@ export function TopUpSheet({
       onClose={onClose}
       caption={context?.art ? undefined : context?.caption}
       hero={context?.art ? <TopUpHero title={heading} context={context} /> : undefined}
-      footer={<PayFooter done={done !== null} />}
+      footer={<PayFooter done={done !== null || bonusDone !== null} />}
     >
       <dl className="grid grid-cols-2 gap-2">
         <div className="well flex h-[60px] flex-col justify-between px-3.5 py-3">
@@ -774,7 +1068,56 @@ export function TopUpSheet({
           </dd>
         </div>
       </dl>
-      {done ? (
+      {manual.allowed && !done && !bonusDone && (
+        <div role="radiogroup" aria-label={t('Куда зачислить')} className="grid grid-cols-2 gap-2">
+          {(['main', 'bonus'] as const).map((k) => (
+            <button
+              type="button"
+              role="radio"
+              key={k}
+              aria-checked={target === k}
+              onClick={() => setTarget(k)}
+              className={clsx(
+                'choice focus-ring h-11 rounded-md px-2 text-[13.5px] font-semibold',
+                target === k && 'choice-on',
+              )}
+            >
+              {k === 'main' ? t('Основной баланс') : t('Бонусы')}
+            </button>
+          ))}
+        </div>
+      )}
+      {bonusDone ? (
+        <>
+          <Note tone="ok" role="status">
+            <span data-manual-bonus-done>
+              {bonusDone.withdraw
+                ? t('Бонусы списаны · {sum} · на бонусах {bonus}', {
+                    sum: moneyExact(bonusDone.amount),
+                    bonus: money(bonusDone.bonusBalance),
+                  })
+                : t('Бонус начислен · {sum} · на бонусах {bonus}', {
+                    sum: moneyExact(bonusDone.amount),
+                    bonus: money(bonusDone.bonusBalance),
+                  })}
+            </span>
+            <span className="mt-1 block">{bonusDone.reason}</span>
+          </Note>
+          <Button variant="primary" autoFocus onClick={onClose}>
+            {t('Готово')}
+          </Button>
+        </>
+      ) : target === 'bonus' && manual.allowed && !done ? (
+        <BonusBox
+          userId={payee.id}
+          bonusBefore={payee.bonus ? payee.bonus.amount : null}
+          limit={manual.limit}
+          onDone={(r) => {
+            setBonusDone(r);
+            onDone?.();
+          }}
+        />
+      ) : done ? (
         <>
           <Note tone="ok" role="status">
             {t('Баланс пополнен · {sum} · {method} · теперь {balance}', {

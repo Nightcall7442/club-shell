@@ -61,6 +61,7 @@ public static partial class CounterEndpoints
         api.MapPost("/wallet/topup/cancel", TopUpCancelAsync);
         api.MapPost("/wallet/payout", PayoutAsync);
         api.MapPost("/wallet/write-off", WriteOffAsync);
+        api.MapPost("/wallet/bonus", ManualBonusAsync);
         api.MapPost("/pcs/{pcId:guid}/command", CommandAsync);
         api.MapPost("/pcs/commands", CommandsAsync);
         api.MapPost("/quote", QuoteAsync);

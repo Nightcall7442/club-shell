@@ -149,6 +149,11 @@ function TotalsGrid({ x }: { x: ShiftTotals }): JSX.Element {
     [t('Бар'), x.shop],
     [t('Возвраты'), x.refunds],
     [t('Бонусов начислено'), x.bonuses],
+    // D-129: the part of it credited by hand at the desk (no money), and the bonus taken back by hand.
+    ...((x.manualBonuses ?? 0) > 0 ? ([[t('из них вручную'), x.manualBonuses ?? 0]] as [string, number][]) : []),
+    ...((x.manualBonusWithdrawn ?? 0) > 0
+      ? ([[t('Бонусов списано вручную'), x.manualBonusWithdrawn ?? 0]] as [string, number][])
+      : []),
     // D-106: time the bonus account paid — inside «Сеансы», no money came in for it.
     ...((x.bonusSpent ?? 0) !== 0 ? ([[t('Бонусами за время'), x.bonusSpent ?? 0]] as [string, number][]) : []),
     // Not money: debts the club gave up (SHELL_CHANGES 90), shown apart from the revenue.

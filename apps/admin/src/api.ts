@@ -753,6 +753,17 @@ export const adminApi = {
     key: string,
   ): Promise<{ balance: Money; writtenOff: Money; transactionId: string }> =>
     postMoney('/admin/wallet/write-off', input, key),
+  /**
+   * A bonus credited by hand (D-129, beyond the contract): `amount` tiyin on the bonus account (play time only), no money,
+   * with a reason; `withdraw` takes it back, never below zero (`402 insufficientFunds {account: bonus}`). The owner always;
+   * a cashier only with `limits.cashierManualBonus` (`403 ownerOnly`), up to `limits.cashierManualBonusLimit`
+   * (`400 validation {reason: limit, limit}`), in an open shift.
+   */
+  manualBonus: (
+    input: { userId: string; amount: number; reason: string; withdraw?: boolean },
+    key: string,
+  ): Promise<{ balance: Money; bonusBalance: Money; transaction: Transaction }> =>
+    postMoney('/admin/wallet/bonus', input, key),
   command: (pcId: string, input: { kind: OnePcCommandKind; text?: string }): Promise<{ ack: CommandAck }> =>
     post(`/admin/pcs/${pcId}/command`, input),
   /** Name or login substring, any part of the phone digits, or the exact card; under 2 characters — recent clients. */
@@ -879,6 +890,10 @@ export interface ShiftTotals {
   topUpCancelCount?: number;
   /** D-106: the play time the bonus account paid (inside `sessions`, never cash); absent from an older server. */
   bonusSpent?: number;
+  /** D-129: the part of `bonuses` credited by hand at the desk, how many, and the bonus taken back by hand. */
+  manualBonuses?: number;
+  manualBonusCount?: number;
+  manualBonusWithdrawn?: number;
 }
 export interface Shift {
   id: string;
@@ -1082,8 +1097,21 @@ export interface ShiftFullReport {
     reason: string | null;
     staffName: string;
   }[];
-  /** The owner's own operations while the shift ran (D-101; owner only, else null). */
-  ownerOps: { count: number; topUps: number; shop: number; payouts: number } | null;
+  /** D-129: bonuses credited (or, `withdraw`, taken back) by hand in the shift; absent from an older server. */
+  manualBonuses?: {
+    id: string;
+    at: string;
+    client: ReportClient | null;
+    amount: number;
+    withdraw: boolean;
+    reason: string | null;
+    staffName: string;
+  }[];
+  /**
+   * The owner's own operations while the shift ran (D-101; owner only, else null); `bonuses` — bonuses by hand net of
+   * those taken back (D-129).
+   */
+  ownerOps: { count: number; topUps: number; shop: number; payouts: number; bonuses?: number } | null;
   /** The feed of the whole shift, oldest first. */
   operations: Operation[];
 }
@@ -1296,6 +1324,10 @@ export interface ClubSettings {
     browserIncognito?: boolean;
     /** D-127: players may open AMD's and Intel's panels too (their settings are not rolled back); absent — off. */
     gpuPanelOtherVendors?: boolean;
+    /** D-129: a cashier may credit a bonus by hand at the desk; absent — no. */
+    cashierManualBonus?: boolean;
+    /** D-129: the cap of one cashier's manual bonus, tiyin; 0 — no cap; absent — 50 000 сум. */
+    cashierManualBonusLimit?: number | null;
   };
   /** D-107: the birthday gift («День рождения» of «Автоматизация»); absent from an older server. */
   birthdayGift?: BirthdayGift;
@@ -1765,6 +1797,9 @@ export interface Reports {
     /** D-106: the play time the bonus account paid (inside `sessions`, no money came in) and the bonus credited. */
     bonusSpent?: number;
     bonuses?: number;
+    /** D-129: the part of `bonuses` credited by hand at the desk, and the bonus taken back by hand. */
+    manualBonuses?: number;
+    manualBonusWithdrawn?: number;
   };
   byDay: { date: string; sessions: number; shop: number; topUps: number }[];
   /** Seat-hours per weekday (0 = Sunday) × hour. */

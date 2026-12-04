@@ -137,6 +137,9 @@ export function txView(x: { type: string; amount: { amount: number }; descriptio
     case 'refund':
       return { label: x.bonus ? `${t('Возврат времени')} · ${t('на бонусы')}` : t('Возврат времени'), detail: null };
     case 'bonus': {
+      // D-129: a bonus credited by hand at the desk, with its reason.
+      if (/^Бонус вручную:/.test(d))
+        return { label: [t('Бонус вручную'), after(d)].filter(Boolean).join(' · '), detail: null };
       if (!plus) return { label: t('Бонус списан'), detail: /пополнен/i.test(d) ? t('отмена пополнения') : null };
       const code = /^Промокод\s+(\S+)/.exec(d)?.[1];
       const rule = /^Бонус:\s*(.+)$/.exec(d)?.[1];
@@ -160,6 +163,8 @@ export function txView(x: { type: string; amount: { amount: number }; descriptio
       if (/^Выдано наличными/.test(d)) return { label: t('Выдано наличными'), detail: null };
       if (/^Списание долга:/.test(d)) return { label: t('Списание долга'), detail: after(d) };
       if (/удалении клиента/.test(d)) return { label: t('Списание при удалении клиента'), detail: null };
+      if (/^Списание бонусов вручную:/.test(d))
+        return { label: [t('Бонусы списаны вручную'), after(d)].filter(Boolean).join(' · '), detail: null };
       return { label: t('Корректировка'), detail: d || null };
     default:
       return { label: d || t('Операция'), detail: null };
