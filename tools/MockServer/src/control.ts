@@ -71,6 +71,8 @@ const BEYOND_CONTRACT: ReadonlySet<AuditAction> = new Set([
   'stockArchive',
   'topUpCancel',
   'clientBirthDate',
+  'manualBonus',
+  'manualBonusWithdraw',
 ]);
 
 export function inContract(e: AuditEntry): boolean {

@@ -507,6 +507,10 @@ export function ShiftReport({ r }: { r: ShiftReportData }): JSX.Element {
       <Row label={t('Возвраты')} value={sum(x.refunds)} />
       <Row label={t('Бар')} value={sum(x.shop)} />
       <Row label={t('Бонусов начислено')} value={sum(x.bonuses)} />
+      {(x.manualBonuses ?? 0) > 0 && <Row label={t('из них вручную')} value={sum(x.manualBonuses ?? 0)} />}
+      {(x.manualBonusWithdrawn ?? 0) > 0 && (
+        <Row label={t('Бонусов списано вручную')} value={sum(x.manualBonusWithdrawn ?? 0)} />
+      )}
       {(x.bonusSpent ?? 0) !== 0 && <Row label={t('Бонусами за время')} value={sum(x.bonusSpent ?? 0)} />}
       <Row label={t('Операций')} value={String(x.count)} />
       <Rule />

@@ -41,12 +41,14 @@ public sealed record AdminStaffMember(string Id, string Name, string Role, bool 
 /// <c>shopVoids</c>/<c>shopVoidCount</c> the voids made in the shift; D-91: <c>topUpCancels</c>/<c>topUpCancelCount</c> the
 /// desk top-ups taken back in it (already netted out of the top-up sums); D-106: <c>bonusSpent</c> the play time the bonus
 /// account paid (net of the bonus its refunds gave back) — inside <c>sessions</c>, never cash; <c>bonuses</c> stays what was
-/// credited. A Z saved before those fields reads them as 0.
+/// credited. D-129: <c>manualBonuses</c>/<c>manualBonusCount</c> — the part of <c>bonuses</c> credited by hand at the desk,
+/// <c>manualBonusWithdrawn</c> — the bonus taken back by hand (not money either). A Z saved before those fields reads them as 0.
 /// </summary>
 public sealed record AdminShiftTotals(
     long TopUpCash, long TopUpOther, long Sessions, long Shop, long Refunds, long Bonuses, int Count, AdminTopUpByMethod TopUpByMethod,
     long CashIn = 0, long CashOut = 0, long Payouts = 0, long ApiCash = 0, AdminShopByMethod? ShopByMethod = null, long ShopVoids = 0,
-    int ShopVoidCount = 0, long WriteOffs = 0, int WriteOffCount = 0, long TopUpCancels = 0, int TopUpCancelCount = 0, long BonusSpent = 0);
+    int ShopVoidCount = 0, long WriteOffs = 0, int WriteOffCount = 0, long TopUpCancels = 0, int TopUpCancelCount = 0, long BonusSpent = 0,
+    long ManualBonuses = 0, int ManualBonusCount = 0, long ManualBonusWithdrawn = 0);
 
 /// <summary>Top-ups of a shift by <c>ledger_entries.method</c>; <c>other</c> — rows with no method.</summary>
 public sealed record AdminTopUpByMethod(long Cash, long Card, long Payme, long Click, long Uzum, long Other);

@@ -124,6 +124,10 @@ public static class ClubSettingsEndpoints
 
             // D-127: players get AMD's and Intel's panels (not rolled back at boot) only once the owner turns it on.
             curfew["gpuPanelOtherVendors"] ??= false;
+
+            // D-129: a cashier credits a bonus by hand only once the owner allows it, up to 50 000 сум an operation (0 — no cap).
+            curfew["cashierManualBonus"] ??= false;
+            curfew["cashierManualBonusLimit"] ??= CounterEndpoints.DefaultManualBonusLimit;
         }
 
         // D-107: the birthday gift, off with an example amount until the owner turns it on; fired — gifts in the last year.
@@ -444,7 +448,7 @@ public static class ClubSettingsEndpoints
         // wrong kind would break ClubPricing.Parse for the whole club, so it is refused here.
         if (body.TryGetProperty("limits", out var limits) && limits.ValueKind == JsonValueKind.Object)
         {
-            foreach (var name in new[] { "guestDebtLimit", "memberDebtLimit" })
+            foreach (var name in new[] { "guestDebtLimit", "memberDebtLimit", "cashierManualBonusLimit" })
             {
                 if (!limits.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null)
                 {
@@ -474,7 +478,7 @@ public static class ClubSettingsEndpoints
                 throw ApiException.Validation("limits.minorAge", "max");
             }
 
-            foreach (var name in new[] { "guestPostpaid", "cashOutOwnerOnly", "selfSignup", "minorCurfewEnabled", "browserIncognito", "gpuPanelOtherVendors" })
+            foreach (var name in new[] { "guestPostpaid", "cashOutOwnerOnly", "selfSignup", "minorCurfewEnabled", "browserIncognito", "gpuPanelOtherVendors", "cashierManualBonus" })
             {
                 if (limits.TryGetProperty(name, out var v) && v.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
                 {

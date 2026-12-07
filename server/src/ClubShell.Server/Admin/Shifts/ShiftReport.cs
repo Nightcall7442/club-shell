@@ -13,8 +13,8 @@ namespace ClubShell.Server.Admin;
 /// </summary>
 public static partial class ShiftEndpoints
 {
-    /// <summary>Journal actions the report reads: the feed's, the debt write-offs.</summary>
-    private static readonly string[] ReportActions = [.. FeedKinds.Where(k => k != "debtPaid"), "debtWriteOff"];
+    /// <summary>Journal actions the report reads: the feed's, the debt write-offs, the bonuses credited or taken back by hand (D-129).</summary>
+    private static readonly string[] ReportActions = [.. FeedKinds.Where(k => k != "debtPaid"), "debtWriteOff", "manualBonus", "manualBonusWithdraw"];
 
     /// <summary>At most this many journal entries of one shift are read (a busy club books a few hundred a day).</summary>
     private const int ReportMaxRows = 5000;
@@ -34,8 +34,10 @@ public static partial class ShiftEndpoints
     /// moved, how many were postpaid, packages, guests' and members' seats, and the Z's time money (<c>charged</c>,
     /// <c>refunded</c>, <c>net</c>, <c>bonusSpent</c>); <c>bar</c> — sales and voids (count, sum) and the goods sold, net of
     /// voided sales, by title (by sum, then quantity, then title by code point); <c>writeOffs</c> — debts written off in the
-    /// shift; <c>ownerOps</c> (owner only, else null) — the owner's own operations made while the shift ran (D-101: in no shift,
-    /// so in none of the above): how many, top-ups net of their cancels, the bar net of voids, payouts; <c>operations</c> —
+    /// shift; <c>manualBonuses</c> (D-129) — bonuses credited (or, <c>withdraw</c>, taken back) by hand: who, whom, how much,
+    /// why; <c>ownerOps</c> (owner only, else null) — the owner's own operations made while the shift ran (D-101: in no shift,
+    /// so in none of the above): how many, top-ups net of their cancels, the bar net of voids, payouts, bonuses by hand net of
+    /// those taken back; <c>operations</c> —
     /// the feed's rows of the whole shift, oldest first (up to 5 000).
     /// </summary>
     private static async Task<IResult> ReportAsync(HttpContext context, string shiftId, NpgsqlDataSource db, TimeProvider clock)
@@ -82,6 +84,7 @@ public static partial class ShiftEndpoints
         List<AdminReportTopUp> topUps = [];
         List<AdminReportRefund> refunds = [];
         List<AdminReportWriteOff> writeOffs = [];
+        List<AdminReportManualBonus> manualBonuses = [];
         int opened = 0, extended = 0, ended = 0, moved = 0, postpaid = 0, packages = 0, guests = 0;
         foreach (var row in rows)
         {
@@ -97,6 +100,12 @@ public static partial class ShiftEndpoints
             if (row.Action == "debtWriteOff")
             {
                 writeOffs.Add(new AdminReportWriteOff(row.Id, row.At, client, row.Amount, Text("reason"), row.StaffName));
+                continue;
+            }
+
+            if (row.Action is "manualBonus" or "manualBonusWithdraw")
+            {
+                manualBonuses.Add(new AdminReportManualBonus(row.Id, row.At, client, row.Amount, row.Action == "manualBonusWithdraw", Text("reason"), row.StaffName));
                 continue;
             }
 
@@ -173,7 +182,9 @@ public static partial class ShiftEndpoints
                 SELECT count(*)::int AS "Count",
                        (coalesce(sum(amount) FILTER (WHERE action = 'topUp'), 0) - coalesce(sum(amount) FILTER (WHERE action = 'topUpCancel'), 0))::bigint AS "TopUps",
                        (coalesce(sum(amount) FILTER (WHERE action = 'shopSale'), 0) - coalesce(sum(amount) FILTER (WHERE action = 'shopVoid'), 0))::bigint AS "Shop",
-                       coalesce(sum(amount) FILTER (WHERE action = 'payout'), 0)::bigint AS "Payouts"
+                       coalesce(sum(amount) FILTER (WHERE action = 'payout'), 0)::bigint AS "Payouts",
+                       (coalesce(sum(amount) FILTER (WHERE action = 'manualBonus'), 0)
+                        - coalesce(sum(amount) FILTER (WHERE action = 'manualBonusWithdraw'), 0))::bigint AS "Bonuses"
                 FROM audit_entries
                 WHERE club_id = @ClubId AND owner_op AND action = ANY(@actions) AND at >= @from AND at <= @to
                 """,
@@ -184,7 +195,7 @@ public static partial class ShiftEndpoints
             opened, extended, ended, moved, postpaid, packages, guests, opened - guests, totals.Sessions, totals.Refunds, totals.Sessions - totals.Refunds, totals.BonusSpent);
         return AdminJson.Ok(new AdminShiftReport(
             wire, shift.ClosedAt is null, totals, expected, shift.ClosingCash is { } counted ? counted - expected : null, now,
-            topUps, refunds, sessions, new AdminReportBar(bar.Sales, totals.ShopVoidCount, bar.Sold, totals.ShopVoids, items), writeOffs, ownerOps, operations));
+            topUps, refunds, sessions, new AdminReportBar(bar.Sales, totals.ShopVoidCount, bar.Sold, totals.ShopVoids, items), writeOffs, manualBonuses, ownerOps, operations));
     }
 }
 
@@ -192,7 +203,8 @@ public static partial class ShiftEndpoints
 public sealed record AdminShiftReport(
     AdminShift Shift, bool Open, AdminShiftTotals Totals, long ExpectedCash, long? Difference, DateTimeOffset At,
     IReadOnlyList<AdminReportTopUp> TopUps, IReadOnlyList<AdminReportRefund> Refunds, AdminReportSessions Sessions, AdminReportBar Bar,
-    IReadOnlyList<AdminReportWriteOff> WriteOffs, AdminReportOwnerOps? OwnerOps, IReadOnlyList<AdminOperation> Operations);
+    IReadOnlyList<AdminReportWriteOff> WriteOffs, IReadOnlyList<AdminReportManualBonus> ManualBonuses, AdminReportOwnerOps? OwnerOps,
+    IReadOnlyList<AdminOperation> Operations);
 
 /// <summary>A client of the report, with the login the desk searches by.</summary>
 public sealed record AdminReportClient(Guid Id, string DisplayName, string Username, string Role);
@@ -217,4 +229,8 @@ public sealed record AdminReportItem(string Title, int Qty, long Total);
 
 public sealed record AdminReportWriteOff(Guid Id, DateTimeOffset At, AdminReportClient? Client, long Amount, string? Reason, string StaffName);
 
-public sealed record AdminReportOwnerOps(int Count, long TopUps, long Shop, long Payouts);
+/// <summary>A bonus credited by hand (D-129), or taken back (<c>withdraw</c>): whom, how much, why, who.</summary>
+public sealed record AdminReportManualBonus(Guid Id, DateTimeOffset At, AdminReportClient? Client, long Amount, bool Withdraw, string? Reason, string StaffName);
+
+/// <summary>The owner's own operations while the shift ran; <c>bonuses</c> — bonuses by hand net of those taken back (D-129).</summary>
+public sealed record AdminReportOwnerOps(int Count, long TopUps, long Shop, long Payouts, long Bonuses = 0);

@@ -633,7 +633,7 @@ impl Kiosk {
                                 if change.state == GameState::Running && !self.dev {
                                     // SHELL_CHANGES 81: the leave is gone at the player's next input; the Shell
                                     // brings the game's window to the front itself (also for a cash-desk launch).
-                                    self.front.track(pid);
+                                    self.front.track(pid, self.window.hwnd());
                                 }
                             }
                         }
@@ -831,6 +831,11 @@ impl KioskControl for Kiosk {
         if !on {
             self.overlay.hide_unless(OverlayKind::Lock);
             self.window.clear_allowed_pids();
+            // The Shell minimized itself for an elevated launcher's window (`front::should_step_back`): it comes
+            // back whether or not the guard is armed.
+            if self.front.take_stepped_back() && !self.dev && !self.window.focus() {
+                tracing::debug!("shell window not in the foreground after stepping back");
+            }
         }
     }
 

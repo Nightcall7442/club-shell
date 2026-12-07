@@ -72,6 +72,88 @@ mod imp {
         }
     }
 
+    /// `Some(elevated)` of `pid`'s token, `None` when this process cannot open it or its token.
+    fn token_elevation(pid: Option<u32>) -> Option<bool> {
+        use windows::Win32::Foundation::{BOOL, HANDLE};
+        use windows::Win32::Security::{
+            GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+        };
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: every handle opened here is closed before returning; the out-buffers are correctly sized.
+        unsafe {
+            let (process, owned) = match pid {
+                None => (GetCurrentProcess(), false),
+                Some(pid) => (
+                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, BOOL::from(false), pid).ok()?,
+                    true,
+                ),
+            };
+            let mut token = HANDLE::default();
+            let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok();
+            if owned {
+                let _ = CloseHandle(process);
+            }
+            if !opened {
+                return None;
+            }
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut len = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some(std::ptr::from_mut(&mut elevation).cast()),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut len,
+            )
+            .is_ok();
+            let _ = CloseHandle(token);
+            ok.then_some(elevation.TokenIsElevated != 0)
+        }
+    }
+
+    /// `pid` runs above this process for User Interface Privilege Isolation: elevated while this process is not, or
+    /// not openable at all (LocalSystem, another account) — raising its windows may be refused.
+    pub fn runs_above_me(pid: u32) -> bool {
+        match token_elevation(Some(pid)) {
+            None => true,
+            Some(elevated) => elevated && token_elevation(None) != Some(true),
+        }
+    }
+
+    /// Image name (`war3.exe`) of `pid` from a process snapshot. Unlike `QueryFullProcessImageNameW` it needs no
+    /// handle to the process: it reads the name of an elevated or LocalSystem process a standard user cannot open.
+    pub fn snapshot_image_name(pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        // SAFETY: the snapshot handle is closed before returning; `entry` is correctly sized.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut found = None;
+            let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+            while more {
+                if entry.th32ProcessID == pid {
+                    let len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    found = Some(String::from_utf16_lossy(&entry.szExeFile[..len]));
+                    break;
+                }
+                more = Process32NextW(snapshot, &mut entry).is_ok();
+            }
+            let _ = CloseHandle(snapshot);
+            found.filter(|name| !name.is_empty())
+        }
+    }
+
     /// A Direct3D application runs in exclusive fullscreen on this desktop (`QUNS_RUNNING_D3D_FULL_SCREEN`):
     /// it owns the display, and a window shown over it either stays unseen or knocks it out of its mode.
     pub fn d3d_exclusive_fullscreen() -> bool {
@@ -93,9 +175,17 @@ mod imp {
     pub fn d3d_exclusive_fullscreen() -> bool {
         false
     }
+
+    pub fn snapshot_image_name(_pid: u32) -> Option<String> {
+        None
+    }
+
+    pub fn runs_above_me(_pid: u32) -> bool {
+        false
+    }
 }
 
-pub use imp::{d3d_exclusive_fullscreen, parents};
+pub use imp::{d3d_exclusive_fullscreen, parents, runs_above_me, snapshot_image_name};
 
 #[cfg(test)]
 mod tests {

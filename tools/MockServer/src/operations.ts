@@ -338,13 +338,19 @@ interface ReportClient {
   role: string;
 }
 
-/** Journal actions the report reads: the feed's, the debt write-offs. */
-const REPORT_ACTIONS = new Set<string>([...OPERATION_KINDS.filter((k) => k !== 'debtPaid'), 'debtWriteOff']);
+/** Journal actions the report reads: the feed's, the debt write-offs, the bonuses by hand (D-129). */
+const REPORT_ACTIONS = new Set<string>([
+  ...OPERATION_KINDS.filter((k) => k !== 'debtPaid'),
+  'debtWriteOff',
+  'manualBonus',
+  'manualBonusWithdraw',
+]);
 
 /**
  * `GET /admin/shift/{shiftId}/report` (beyond the contract, D-116), as the server builds it (`ShiftReport.cs`): the
  * shift, its Z (or the live X), the expected drawer and the difference; from its journal, oldest first, the top-ups
- * with their bonus, what was given back, the seats, the write-offs and the feed's rows; the bar's goods net of voided
+ * with their bonus, what was given back, the seats, the write-offs, the bonuses by hand (D-129) and the feed's rows; the
+ * bar's goods net of voided
  * sales; the owner's own operations while it ran (owner only). A cashier reads the open and the last closed shift.
  */
 export function shiftReport(me: StaffRecord, shiftId: string): Record<string, unknown> {
@@ -371,6 +377,7 @@ export function shiftReport(me: StaffRecord, shiftId: string): Record<string, un
   const topUps: Record<string, unknown>[] = [];
   const refunds: Record<string, unknown>[] = [];
   const writeOffs: Record<string, unknown>[] = [];
+  const manualBonuses: Record<string, unknown>[] = [];
   const count = { opened: 0, extended: 0, ended: 0, moved: 0, postpaid: 0, packages: 0, guests: 0 };
   for (const e of entries) {
     const m = e.meta;
@@ -379,6 +386,18 @@ export function shiftReport(me: StaffRecord, shiftId: string): Record<string, un
     const client = clientOf(e.userId);
     if (e.action === 'debtWriteOff') {
       writeOffs.push({ id: e.id, at: e.at, client, amount: e.amount, reason: str('reason'), staffName: e.staffName });
+      continue;
+    }
+    if (e.action === 'manualBonus' || e.action === 'manualBonusWithdraw') {
+      manualBonuses.push({
+        id: e.id,
+        at: e.at,
+        client,
+        amount: e.amount,
+        withdraw: e.action === 'manualBonusWithdraw',
+        reason: str('reason'),
+        staffName: e.staffName,
+      });
       continue;
     }
     if (e.action === 'topUp') {
@@ -477,10 +496,10 @@ export function shiftReport(me: StaffRecord, shiftId: string): Record<string, un
       items.set(l.title, item);
     }
   }
-  let ownerOps: { count: number; topUps: number; shop: number; payouts: number } | null = null;
+  let ownerOps: { count: number; topUps: number; shop: number; payouts: number; bonuses: number } | null = null;
   if (me.role === 'owner') {
     const to = shift.closedAt ?? at;
-    ownerOps = { count: 0, topUps: 0, shop: 0, payouts: 0 };
+    ownerOps = { count: 0, topUps: 0, shop: 0, payouts: 0, bonuses: 0 };
     for (const e of c.audit) {
       if (e.owner !== true || !REPORT_ACTIONS.has(e.action) || e.at < shift.openedAt || e.at > to) continue;
       ownerOps.count += 1;
@@ -489,6 +508,8 @@ export function shiftReport(me: StaffRecord, shiftId: string): Record<string, un
       else if (e.action === 'shopSale') ownerOps.shop += e.amount;
       else if (e.action === 'shopVoid') ownerOps.shop -= e.amount;
       else if (e.action === 'payout') ownerOps.payouts += e.amount;
+      else if (e.action === 'manualBonus') ownerOps.bonuses += e.amount;
+      else if (e.action === 'manualBonusWithdraw') ownerOps.bonuses -= e.amount;
     }
   }
   const sessions = totals.sessions;
@@ -520,6 +541,7 @@ export function shiftReport(me: StaffRecord, shiftId: string): Record<string, un
       ),
     },
     writeOffs,
+    manualBonuses,
     ownerOps,
     operations,
   };
