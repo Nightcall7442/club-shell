@@ -34,7 +34,15 @@
 //! - **A launcher's client is never raised by itself** (`steam.exe`, `steamwebhelper.exe`, Battle.net, Epic, EA,
 //!   Riot, …: an image of [`LAUNCHER_HELPERS`]): only the game's own windows are — unless the process the Agent
 //!   reported is itself a launcher (a "Steam" tile: Steam's windows are the game the player launched; the D-123 CEF
-//!   popup case keeps working for it, minimized windows still excepted).
+//!   popup case keeps working for it, minimized windows still excepted). The reported process's own windows are
+//!   always the game ([`counts_as_game`]): an iCCup tile's exe *is* `iCCup Launcher.exe`, and its window is what the
+//!   player must click «Play» in. The tile is told a launcher by the image name from a process snapshot too
+//!   ([`is_launcher_tile`]): a launcher run «с правами администратора» as LocalSystem cannot be opened by the
+//!   player's Shell, so its path is unknown.
+//! - **The Shell steps back** ([`should_step_back`]): when the window of the game the Shell waits for at launch
+//!   belongs to a process running above the Shell (elevated, LocalSystem — UIPI may refuse the bring-to-front) and
+//!   [`STEP_BACK_AFTER`] bring-to-fronts failed, the Shell minimizes its own main window once: Windows activates the
+//!   next window itself, which no foreground lock or integrity level refuses. Never after the player chose the Shell.
 
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -381,6 +389,38 @@ pub const SKIP_LAUNCHER: &str = "launcher client";
 pub const SKIP_PLAYER_MINIMIZED: &str = "minimized by the player";
 /// Why not: it is minimized.
 pub const SKIP_MINIMIZED: &str = "minimized";
+
+/// The tile the player launched is a launcher: the reported process's image (`path`, or the `snapshot` name when the
+/// Shell cannot open the process — an elevated or LocalSystem launcher) is a launcher's ([`is_launcher_helper`]).
+pub fn is_launcher_tile(path: Option<&str>, snapshot: Option<&str>) -> bool {
+    path.filter(|p| !p.trim().is_empty())
+        .or(snapshot)
+        .is_some_and(is_launcher_helper)
+}
+
+/// Whether a launcher's client window of `window_pid` counts as the game (the `launcher_tile` argument of
+/// [`FocusPolicy::may_raise`]): when the tile is a launcher, and always for the process the Agent reported
+/// (`reported_pid`) — the iCCup Launcher a «DotA (iCCup)» tile starts is the game until it hands over to `war3.exe`.
+pub fn counts_as_game(window_pid: u32, reported_pid: u32, launcher_tile: bool) -> bool {
+    launcher_tile || (window_pid != 0 && window_pid == reported_pid)
+}
+
+/// Failed bring-to-fronts of an elevated window before the Shell steps back ([`should_step_back`]).
+pub const STEP_BACK_AFTER: u32 = 2;
+
+/// Whether the Shell minimizes its own main window so the game's window it could not raise comes up (see the module
+/// docs): `raised` — the last bring-to-front worked; `elevated` — the window's process runs above the Shell (elevated,
+/// or LocalSystem / another account the Shell cannot open: UIPI may refuse the raise); `failures` so far; `chose_shell` — the player went to the Shell;
+/// `already` — it stepped back for this game once.
+pub fn should_step_back(
+    raised: bool,
+    elevated: bool,
+    failures: u32,
+    chose_shell: bool,
+    already: bool,
+) -> bool {
+    !raised && elevated && failures >= STEP_BACK_AFTER && !chose_shell && !already
+}
 
 /// `exe_path` is a launcher's client and the game the player launched is not a launcher (`launcher_tile`: the
 /// process the Agent reported is one): never raised automatically.
@@ -1182,6 +1222,84 @@ mod tests {
             false,
         );
         assert_eq!(policy.may_raise(start, &cs2, false), Ok(RAISE_SHOWN));
+    }
+
+    #[test]
+    fn an_iccup_tiles_launcher_window_is_raised_at_launch() {
+        // «DotA (iCCup)»: the tile's exe is `iCCup Launcher.exe`, the Agent reports it; the player must click «Play».
+        const ICCUP: u32 = 5150;
+        let exe = r"G:\Warcraft III\iCCup Launcher.exe";
+        let start = Instant::now();
+        let mut policy = FocusPolicy::default();
+        policy.settle(start, Duration::from_secs(20));
+        let window = candidate(0x500, ICCUP, exe, false, false);
+        // Elevated / LocalSystem: the Shell cannot open it, the snapshot name tells the tile a launcher.
+        assert!(is_launcher_tile(None, Some("iCCup Launcher.exe")));
+        assert!(is_launcher_tile(Some(exe), None));
+        assert!(!is_launcher_tile(None, None));
+        assert!(!is_launcher_tile(Some(r"D:\Games\cs2\cs2.exe"), None));
+        // Even when the tile was not recognised, the reported process's own window is the game.
+        for tile in [false, true] {
+            let as_game = counts_as_game(ICCUP, ICCUP, tile);
+            assert!(as_game);
+            assert_eq!(policy.may_raise(start, &window, as_game), Ok(RAISE_SHOWN));
+        }
+        // Its anti-hack in another process: the game when the tile is a launcher.
+        let helper = candidate(
+            0x501,
+            5151,
+            r"G:\Warcraft III\iCCup AntiHack.exe",
+            false,
+            false,
+        );
+        assert_eq!(
+            policy.may_raise(start, &helper, counts_as_game(5151, ICCUP, true)),
+            Ok(RAISE_SHOWN)
+        );
+        // Minimized by the player: still never restored.
+        assert!(policy.left_by_minimize(start, 0x500, false));
+        let iconic = candidate(0x500, ICCUP, exe, true, false);
+        assert_eq!(
+            policy.may_raise(start, &iconic, counts_as_game(ICCUP, ICCUP, true)),
+            Err(SKIP_PLAYER_MINIMIZED)
+        );
+        let other_iconic = candidate(0x502, ICCUP, exe, true, false);
+        assert_eq!(
+            policy.may_raise(start + Duration::from_secs(30), &other_iconic, true),
+            Err(SKIP_MINIMIZED)
+        );
+    }
+
+    #[test]
+    fn steam_is_not_raised_for_a_steam_game_tile() {
+        // A CS2 tile: the Agent reports cs2.exe (1234); Steam's client is another process, never raised.
+        let start = Instant::now();
+        let policy = FocusPolicy::default();
+        let steam = candidate(STEAM_MAIN, 77, r"G:\Steam\steam.exe", false, false);
+        let tile = is_launcher_tile(Some(r"D:\Games\cs2\game\bin\win64\cs2.exe"), None);
+        assert!(!tile);
+        let as_game = counts_as_game(77, 1234, tile);
+        assert!(!as_game);
+        assert_eq!(policy.may_raise(start, &steam, as_game), Err(SKIP_LAUNCHER));
+    }
+
+    #[test]
+    fn the_shell_steps_back_for_an_elevated_window_it_cannot_raise() {
+        // Elevated (or LocalSystem), failed twice: the Shell minimizes itself, once.
+        assert!(!should_step_back(false, true, 1, false, false));
+        assert!(should_step_back(false, true, STEP_BACK_AFTER, false, false));
+        assert!(!should_step_back(
+            false,
+            true,
+            STEP_BACK_AFTER + 3,
+            false,
+            true
+        ));
+        // Raised, or a process not above the Shell (no UIPI): never.
+        assert!(!should_step_back(true, true, 5, false, false));
+        assert!(!should_step_back(false, false, 5, false, false));
+        // The player chose the Shell: it stays.
+        assert!(!should_step_back(false, true, 5, true, false));
     }
 
     #[test]
