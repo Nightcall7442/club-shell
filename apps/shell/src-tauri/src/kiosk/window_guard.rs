@@ -140,6 +140,11 @@ mod native {
     }
 }
 
+/// Minimizes `hwnd` (`SW_FORCEMINIMIZE`, works across threads); no-op off Windows.
+pub(crate) fn minimize_window(hwnd: isize) {
+    native::minimize(hwnd);
+}
+
 /// Full image path of `pid`, when accessible (`None` off Windows).
 pub(crate) fn process_path(pid: u32) -> Option<String> {
     native::process_path(pid)

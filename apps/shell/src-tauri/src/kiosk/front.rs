@@ -46,20 +46,23 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering}
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use clubshell_winutil::process::{d3d_exclusive_fullscreen, descendants, parents};
+use clubshell_winutil::process::{
+    d3d_exclusive_fullscreen, descendants, parents, runs_above_me, snapshot_image_name,
+};
 use clubshell_winutil::window::{force_foreground, foreground_window, window_info, window_pid};
 use clubshell_winutil::Rect;
 use parking_lot::Mutex;
 use tauri::async_runtime::JoinHandle;
 
 use super::focus_policy::{
-    classify, image_name, is_foreign_launcher, is_launcher_helper, log_title, Action, Candidate,
-    Evidence, FocusPolicy, Foreground, GameProcesses, Gate, Owner, RAISE_SHOWN,
+    classify, counts_as_game, image_name, is_foreign_launcher, is_launcher_tile, log_title,
+    should_step_back, Action, Candidate, Evidence, FocusPolicy, Foreground, GameProcesses, Gate,
+    Owner, RAISE_SHOWN,
 };
 use super::open_windows::{
     all_windows, bring_to_front, is_minimized, program_windows, WindowDescriptor,
 };
-use super::window_guard::{own_folder, process_path};
+use super::window_guard::{minimize_window, own_folder, process_path};
 use super::{Kiosk, OverlayKind};
 use crate::state::KioskControl;
 
@@ -115,6 +118,10 @@ pub struct GameFront {
     launcher_tile: AtomicBool,
     /// Windows an automatic bring-to-front skipped, with why (logged once each).
     skipped: Mutex<HashSet<(isize, &'static str)>>,
+    /// The Shell's main window, minimized when it steps back ([`should_step_back`]).
+    shell_hwnd: AtomicIsize,
+    /// The Shell minimized its main window for this game's window: restored when game mode ends.
+    stepped_back: AtomicBool,
 }
 
 /// One stretch of the game not being in front (D-120).
@@ -308,12 +315,33 @@ impl GameFront {
         self.skipped.lock().clear();
     }
 
+    /// The Shell stepped back for a game's window since the last call ([`should_step_back`]): it must come back.
+    pub fn take_stepped_back(&self) -> bool {
+        self.stepped_back.swap(false, Ordering::AcqRel)
+    }
+
     /// `running` with `pid` (a successor replaces the target): waits for the game's window and brings it to the front.
-    pub fn track(self: &Arc<Self>, pid: u32) {
+    /// `shell_hwnd`: the Shell's main window (it steps back when the game's window cannot be raised).
+    pub fn track(self: &Arc<Self>, pid: u32, shell_hwnd: isize) {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.pid.store(pid, Ordering::Release);
+        self.shell_hwnd.store(shell_hwnd, Ordering::Release);
         let path = process_path(pid);
-        let launcher_tile = path.as_deref().is_some_and(is_launcher_helper);
+        // An elevated / LocalSystem launcher (iCCup «с правами администратора») cannot be opened by the player's
+        // Shell: its image name comes from a process snapshot then.
+        let snapshot = if path.is_none() {
+            snapshot_image_name(pid)
+        } else {
+            None
+        };
+        let launcher_tile = is_launcher_tile(path.as_deref(), snapshot.as_deref());
+        tracing::info!(
+            pid,
+            image = %path.as_deref().map(image_name).or(snapshot.clone()).unwrap_or_default(),
+            accessible = path.is_some(),
+            launcher_tile,
+            "game tracked"
+        );
         self.launcher_tile.store(launcher_tile, Ordering::Release);
         *self.folder.lock() = path.as_deref().and_then(own_folder);
         self.settle("running");
@@ -421,7 +449,9 @@ impl GameFront {
                 minimized: w.minimized,
                 topmost: w.topmost,
             };
-            match policy.may_raise(now, &candidate, launcher_tile) {
+            // The reported process's own windows are the game (the iCCup Launcher of an iCCup tile).
+            let as_game = counts_as_game(w.pid, pid, launcher_tile);
+            match policy.may_raise(now, &candidate, as_game) {
                 Ok(why) => {
                     if why != RAISE_SHOWN {
                         tracing::info!(by, pid = w.pid, hwnd = w.hwnd, iconic = w.minimized, topmost = w.topmost, title = %log_title(&w.title), reason = why, "window restored automatically");
@@ -474,6 +504,7 @@ impl GameFront {
         let mut found = false;
         let mut reported = false;
         let mut helper_logged = false;
+        let mut failures: u32 = 0;
         loop {
             if !self.current(generation) {
                 return;
@@ -548,18 +579,38 @@ impl GameFront {
                     tracing::info!(pid, owner = window.pid, hwnd = window.hwnd, ms = elapsed.as_millis(), title = %window.title, "game window found");
                 }
                 let (hwnd, target) = (window.hwnd, window.pid);
-                let ok = tauri::async_runtime::spawn_blocking(move || bring_to_front(hwnd, target))
-                    .await
-                    .unwrap_or(false);
-                tracing::info!(
-                    pid,
-                    owner = target,
-                    hwnd,
-                    ok,
-                    "game window brought to front"
-                );
+                let (ok, elevated, image) = tauri::async_runtime::spawn_blocking(move || {
+                    let ok = bring_to_front(hwnd, target);
+                    let image = process_path(target)
+                        .as_deref()
+                        .map(image_name)
+                        .or_else(|| snapshot_image_name(target))
+                        .unwrap_or_default();
+                    (ok, runs_above_me(target), image)
+                })
+                .await
+                .unwrap_or((false, false, String::new()));
                 if ok {
+                    tracing::info!(pid, owner = target, hwnd, ok, process = %image, elevated, "game window brought to front");
                     return;
+                }
+                failures += 1;
+                let chose_shell = self.policy.lock().has_player_choice();
+                let already = self.stepped_back.load(Ordering::Acquire);
+                let step_back = should_step_back(ok, elevated, failures, chose_shell, already);
+                if failures == 1 || step_back {
+                    // `elevated`: the process runs above the Shell (elevated, LocalSystem): UIPI may refuse the raise.
+                    tracing::info!(pid, owner = target, hwnd, ok, process = %image, elevated, failures, step_back, "game window not brought to front");
+                }
+                if step_back {
+                    let shell = self.shell_hwnd.load(Ordering::Acquire);
+                    if shell != 0 {
+                        self.stepped_back.store(true, Ordering::Release);
+                        let _ =
+                            tauri::async_runtime::spawn_blocking(move || minimize_window(shell))
+                                .await;
+                        tracing::info!(pid, owner = target, hwnd, process = %image, "the shell steps back: its window minimized so the game's window comes up");
+                    }
                 }
             }
             tokio::time::sleep(POLL).await;
@@ -1368,6 +1419,59 @@ mod tests {
             !covers(SCREEN, Rect::default()),
             "an empty monitor rectangle is never covered"
         );
+    }
+
+    #[test]
+    fn the_launch_wait_picks_the_iccup_launchers_window_but_never_steams() {
+        const ICCUP: u32 = 5150;
+        const STEAM: u32 = 77;
+        let window = |hwnd: isize, pid: u32, exe: &str, minimized: bool| WindowDescriptor {
+            hwnd,
+            pid,
+            title: "w".into(),
+            exe_path: exe.into(),
+            visible: true,
+            minimized,
+            ..WindowDescriptor::default()
+        };
+        let front = GameFront::new();
+        // An elevated launcher: its path unknown to the Shell (empty), the tile not recognised — still the game.
+        for exe in ["", r"G:\Warcraft III\iCCup Launcher.exe"] {
+            let windows = [
+                window(0x200, STEAM, r"G:\Steam\steam.exe", false),
+                window(0x500, ICCUP, exe, false),
+            ];
+            let game = GameProcesses {
+                family: HashSet::from([ICCUP]),
+                folder: None,
+            };
+            let picked = front.pick_window(&windows, ICCUP, &game, "test");
+            assert_eq!(picked.map(|w| w.hwnd), Some(0x500), "{exe:?}");
+        }
+        // A Steam game tile (cs2, 1234): Steam's window is in the family's view (a helper) but never picked.
+        let windows = [window(0x200, STEAM, r"G:\Steam\steam.exe", false)];
+        let game = GameProcesses {
+            family: HashSet::from([1234, STEAM]),
+            folder: None,
+        };
+        assert!(front.pick_window(&windows, 1234, &game, "test").is_none());
+        // Minimized by the player: never restored.
+        front
+            .policy
+            .lock()
+            .left_by_minimize(Instant::now(), 0x500, false);
+        let windows = [window(
+            0x500,
+            ICCUP,
+            r"G:\Warcraft III\iCCup Launcher.exe",
+            true,
+        )];
+        let game = GameProcesses {
+            family: HashSet::from([ICCUP]),
+            folder: None,
+        };
+        assert!(front.pick_window(&windows, ICCUP, &game, "test").is_none());
+        assert!(!front.take_stepped_back());
     }
 
     #[test]
