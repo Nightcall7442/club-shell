@@ -28,12 +28,9 @@ public sealed class ClubTickWorker(
             clubs = [.. await c.QueryAsync<Guid>("SELECT id FROM clubs WHERE NOT disabled ORDER BY created_at")];
         }
 
-        foreach (var clubId in clubs)
-        {
-            await BannersAsync(clubId, cancellationToken);
-            await automation.MinutesLeftAsync(clubId);
-            await automation.BirthdaysAsync(clubId);
-        }
+        await PerClub.ForEachAsync(clubs, clubId => BannersAsync(clubId, cancellationToken), logger, "Banner check");
+        await PerClub.ForEachAsync(clubs, automation.MinutesLeftAsync, logger, "minutesLeft automation");
+        await PerClub.ForEachAsync(clubs, automation.BirthdaysAsync, logger, "Birthday gifts");
     }
 
     private async Task BannersAsync(Guid clubId, CancellationToken cancellationToken)

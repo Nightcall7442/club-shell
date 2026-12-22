@@ -412,6 +412,20 @@ public static class ClubSettingsEndpoints
             }
         }
 
+        // Minutes become dates in the workers: an absurd value would overflow them (D-137).
+        if (body.TryGetProperty("automation", out var rules))
+        {
+            foreach (var (rule, i) in rules.EnumerateArray().Select((r, i) => (r, i)))
+            {
+                var trigger = rule.GetProperty("trigger");
+                if (trigger.GetProperty("kind").GetString() is "minutesLeft" or "pcIdleMinutes"
+                    && !(trigger.GetProperty("value").TryGetInt64(out var minutes) && minutes <= AutomationService.MaxMinutes))
+                {
+                    throw ApiException.Validation($"automation[{i}].trigger.value", "max");
+                }
+            }
+        }
+
         foreach (var key in new[] { "automation", "webhooks" })
         {
             if (!body.TryGetProperty(key, out var list))

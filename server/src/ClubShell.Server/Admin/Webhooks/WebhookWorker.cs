@@ -6,7 +6,7 @@ namespace ClubShell.Server.Admin;
 
 /// <summary>
 /// Webhook delivery (DESIGN §8), every second under <c>pg_advisory_lock(CSHook)</c>: due rows of <c>webhook_outbox</c>,
-/// oldest first. A URL outside <see cref="WebhookTargets"/> is refused without a request (<c>lastStatus = 0</c>, not
+/// each club's oldest first, the clubs side by side (D-138, <see cref="PerClub.DrainAsync"/>: a club whose receiver does not answer delays only itself). A URL outside <see cref="WebhookTargets"/> is refused without a request (<c>lastStatus = 0</c>, not
 /// retried); otherwise one POST (5 s timeout). A 2xx is done; anything else is tried again after
 /// <see cref="RetryDelays"/> — three retries, then given up. Every attempt writes <c>lastStatus</c>/<c>lastAt</c> of the
 /// webhook (0 = network error). A webhook disabled meanwhile drops its pending deliveries. Tests call
@@ -20,6 +20,9 @@ public sealed class WebhookWorker(NpgsqlDataSource db, WebhookClient client, Tim
     /// <summary>Delay before retry 1, 2 and 3.</summary>
     public static readonly TimeSpan[] RetryDelays = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(5)];
 
+    private const int ParallelClubs = 8;
+    private static readonly TimeSpan ClubBudget = TimeSpan.FromSeconds(10);
+
     public async Task RunOnceAsync(CancellationToken cancellationToken = default)
     {
         List<Due> due;
@@ -30,16 +33,13 @@ public sealed class WebhookWorker(NpgsqlDataSource db, WebhookClient client, Tim
                 SELECT o.id, o.club_id, o.webhook_id, o.event, o.payload::text AS payload, o.attempts, w.url, w.enabled
                 FROM webhook_outbox o JOIN webhooks w ON w.club_id = o.club_id AND w.id = o.webhook_id
                 WHERE o.sent_at IS NULL AND o.next_at <= @now
-                ORDER BY o.next_at, o.id
+                ORDER BY row_number() OVER (PARTITION BY o.club_id ORDER BY o.next_at, o.id), o.next_at, o.id
                 LIMIT 50
                 """,
                 new { now = clock.GetUtcNow() })).ToList();
         }
 
-        foreach (var row in due)
-        {
-            await DeliverAsync(row, cancellationToken);
-        }
+        await PerClub.DrainAsync(due, r => r.ClubId, ParallelClubs, ClubBudget, DeliverAsync, logger, "Webhook delivery", cancellationToken);
     }
 
     private async Task DeliverAsync(Due row, CancellationToken cancellationToken)

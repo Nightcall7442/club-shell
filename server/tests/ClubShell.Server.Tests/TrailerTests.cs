@@ -416,6 +416,24 @@ public sealed class TrailerTests(TrailerServerFixture server) : IClassFixture<Tr
     }
 
     [Fact]
+    public async Task A_link_that_is_no_address_fails_only_its_own_trailer()
+    {
+        var owner = await LoginAsync(server, OwnerPin);
+        server.Web.Serve("https://cdn.example.com/bad/ok.mp4", Mp4());
+        var bad = await AddGameAsync(owner, new { title = "Bad Link", launcher = "exe", exePath = @"G:\b.exe", videoUrl = "https://cdn.example.com/bad/x.mp4" });
+        var good = await AddGameAsync(owner, new { title = "Good Link", launcher = "exe", exePath = @"G:\g.exe", videoUrl = "https://cdn.example.com/bad/ok.mp4" });
+        await Players.ExecuteAsync(server,
+            "UPDATE game_trailers SET source_url = 'https://[bad', next_try_at = next_try_at - interval '1 hour' WHERE game_id = @bad", new { bad });
+
+        await server.DrainAsync();
+
+        Assert.Equal("ready", (await AdminTrailerAsync(owner, good))!.Value.GetProperty("status").GetString());
+        // Refused like any card's link that gives no trailer: a search takes its place.
+        Assert.Equal("found notAVideo", await Players.ScalarAsync<string>(server,
+            "SELECT origin || ' ' || failed_reason FROM game_trailers WHERE game_id = @bad", new { bad }));
+    }
+
+    [Fact]
     public async Task The_seeds_links_reach_the_pcs_until_the_copy_is_stored()
     {
         // games.example.json: Counter-Strike 2 with a Steam CDN link.
