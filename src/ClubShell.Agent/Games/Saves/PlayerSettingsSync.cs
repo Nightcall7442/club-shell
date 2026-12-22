@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using ClubShell.Agent.Games.Accounts;
 using ClubShell.Agent.Ipc;
+using ClubShell.Agent.Users;
 using ClubShell.Contracts.Games;
 using ClubShell.Contracts.Ipc;
 using ClubShell.Contracts.Serialization;
@@ -66,6 +67,7 @@ public sealed class PlayerSettingsSync : IPlayerSettingsFlush, IHostedService, I
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IServerClient _server;
     private readonly IKioskProfilePaths _profile;
+    private readonly IKioskFileAccess _files;
     private readonly IOptionsMonitor<AgentSettings> _settings;
     private readonly ILogger<PlayerSettingsSync> _logger;
     private readonly IIpcEventPublisher? _events;
@@ -82,6 +84,7 @@ public sealed class PlayerSettingsSync : IPlayerSettingsFlush, IHostedService, I
         IHttpClientFactory httpClientFactory,
         IServerClient server,
         IKioskProfilePaths profile,
+        IKioskFileAccess files,
         IOptionsMonitor<AgentSettings> settings,
         ILogger<PlayerSettingsSync> logger,
         IIpcEventPublisher? events = null,
@@ -91,6 +94,7 @@ public sealed class PlayerSettingsSync : IPlayerSettingsFlush, IHostedService, I
         _httpClientFactory = httpClientFactory;
         _server = server;
         _profile = profile;
+        _files = files;
         _settings = settings;
         _logger = logger;
         _events = events;
@@ -206,7 +210,7 @@ public sealed class PlayerSettingsSync : IPlayerSettingsFlush, IHostedService, I
             string baseline = BaselinePath(game.Id);
             if (!File.Exists(baseline))
             {
-                int packed = await Task.Run(() => SettingsBundle.Pack(SettingsBundle.Targets(game, _profile, steam), baseline, MaxBytes, writeEmpty: true, ct), ct).ConfigureAwait(false);
+                int packed = await Task.Run(() => SettingsBundle.Pack(_files, Targets(game, steam), baseline, MaxBytes, writeEmpty: true, ct), ct).ConfigureAwait(false);
                 if (packed < 0)
                 {
                     _logger.LogWarning("Settings paths of {Title} hold more than {Max} bytes; player settings skipped for this game (check its paths in «Игры»)", game.Title, MaxBytes);
@@ -277,7 +281,9 @@ public sealed class PlayerSettingsSync : IPlayerSettingsFlush, IHostedService, I
                 source = tmp;
             }
 
-            int files = await Task.Run(() => SettingsBundle.Unpack(source, SettingsBundle.PlayerTargets(game, _profile, steam, forRestore: true)), ct).ConfigureAwait(false);
+            var refused = new List<string>();
+            int files = await Task.Run(() => SettingsBundle.Unpack(_files, source, PlayerTargets(game, steam, forRestore: true), refused), ct).ConfigureAwait(false);
+            WarnRefused(game, refused);
             SaveMarker(game.Id, marker with { LastSha = source == tmp ? sha : marker.LastSha });
             _logger.LogInformation("Player settings restored for {Title}: {Files} files", game.Title, files);
             if (files > 0)
@@ -506,7 +512,7 @@ public sealed class PlayerSettingsSync : IPlayerSettingsFlush, IHostedService, I
         int files;
         try
         {
-            files = await Task.Run(() => SettingsBundle.Pack(SettingsBundle.PlayerTargets(game, _profile, steam), tmp, MaxBytes, writeEmpty: false, ct), ct).ConfigureAwait(false);
+            files = await Task.Run(() => SettingsBundle.Pack(_files, PlayerTargets(game, steam, forRestore: false), tmp, MaxBytes, writeEmpty: false, ct), ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -671,9 +677,11 @@ public sealed class PlayerSettingsSync : IPlayerSettingsFlush, IHostedService, I
         {
             if (File.Exists(baseline))
             {
-                IReadOnlyList<SettingsTarget> targets = SettingsBundle.Targets(game, _profile, steam);
-                SettingsBundle.Clear(targets);
-                SettingsBundle.Unpack(baseline, targets);
+                IReadOnlyList<SettingsTarget> targets = Targets(game, steam);
+                var refused = new List<string>();
+                SettingsBundle.Clear(_files, targets, refused);
+                SettingsBundle.Unpack(_files, baseline, targets, refused);
+                WarnRefused(game, refused);
                 File.Delete(baseline);
             }
 
@@ -685,6 +693,21 @@ public sealed class PlayerSettingsSync : IPlayerSettingsFlush, IHostedService, I
             _logger.LogWarning(ex, "Club settings of {Title} could not be put back after the game", game.Title);
         }
     }
+
+    private void WarnRefused(Game game, List<string> refused)
+    {
+        if (refused.Count > 0)
+        {
+            _logger.LogWarning("Settings of {Title}: the kiosk account may not change {Path} ({Count} in all); left as they are", game.Title, refused[0], refused.Count);
+        }
+    }
+
+    // Looking for the places a "*" names is already work in the player's folders.
+    private IReadOnlyList<SettingsTarget> Targets(Game game, string? steam) =>
+        _files.Run(() => SettingsBundle.Targets(game, _profile, steam));
+
+    private IReadOnlyList<SettingsTarget> PlayerTargets(Game game, string? steam, bool forRestore) =>
+        _files.Run(() => SettingsBundle.PlayerTargets(game, _profile, steam, forRestore));
 
     private async Task LoopAsync()
     {

@@ -2719,6 +2719,13 @@ pub struct UpdateManifest {
     /// Minimum Agent version required (shell packages).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_agent_version: Option<String>,
+    /// Base64 RSA-PSS-SHA256 signature of the publisher over component, version, URL, hash, size
+    /// and publication time (UPDATES.md §4.1); absent from an older server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_signature: Option<String>,
+    /// The URL `manifestSignature` covers when the server serves its own copy under another `url`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed_url: Option<String>,
 }
 
 /// Response of `update.check`.
@@ -4068,6 +4075,8 @@ mod tests {
             mandatory: false,
             published_at: t(3, 0, 0),
             min_agent_version: Some("1.4.0".into()),
+            manifest_signature: None,
+            signed_url: None,
         }
     }
 

@@ -158,27 +158,33 @@ switch sets `AgentServerConfig.updates.enabled`, so without it a PC does not eve
 
 ### 4.1 What exactly is signed
 
-Two signature forms exist in `Signing.cs`; only the first is verified by the pipeline today.
+Two signature forms exist in `Signing.cs`, both made by `sign.ps1` and both verified by the Agent.
 
 **Package signature (`UpdateManifest.signature`, verified)** — RSA-PSS-SHA256 over the raw bytes of the
 `.msi`/`.exe`/`.zip` file, base64-encoded. `sign.ps1` must produce exactly this.
 
-**Manifest signature (canonical JSON, available)** — `Signing.ManifestCanonicalBytes(manifest)` builds the
+**Manifest signature (`UpdateManifest.manifestSignature`, canonical JSON)** — `Signing.ManifestCanonicalBytes(manifest)` builds the
 UTF-8 JSON object with **these fields, in this order, no whitespace**:
 
 | # | Field | Encoding |
 |---|-------|----------|
 | 1 | `component` | camelCase enum name (`"agent"` / `"shell"`) |
 | 2 | `version` | string as published |
-| 3 | `url` | string as published |
+| 3 | `url` | string as published (`signedUrl` when the club server serves its own copy under another `url`) |
 | 4 | `sha256` | string as published |
 | 5 | `size` | JSON number |
 | 6 | `publishedAt` | `yyyy-MM-dd'T'HH:mm:ss.fff'Z'`, UTC |
 
-`Signing.VerifyManifest(manifest, rsa)` checks a base64 RSA-PSS-SHA256 signature over those bytes. It is
-the hook for a manifest-level signature (defence against a compromised server swapping `url`/`sha256`),
-but `UpdateChecker` does not call it yet and the `UpdateManifest` record has a single `signature` field
-(the package one). Adding a `manifestSignature` field is tracked in `ROADMAP.md`.
+The package signature says who built the bytes, not which component and version they are; this one does, so an old
+package cannot be offered as a new version, nor the Shell's as the Agent's. The club server sends it from
+`manifest.json → manifestSignatures` (`Release.Component`); `UpdateDownloader.VerifyManifest` checks it before the
+download. One that is there and wrong refuses the package. One that is absent (a club server older than this, or a release
+such a server imported) is only a warning in the log until `updates.requireManifestSignature` is `true` in the PC's
+`agent.json` (the server cannot set it). Turn it on once the club server is updated and has taken a release since:
+until then a compromised server can leave the signature out.
+
+`mandatory` is **not** signed: it is the server's own flag for a rollback, and with it a server can still send the PCs
+back to an older package the publisher once signed (§3, `IsApplicable`).
 
 ---
 
@@ -226,8 +232,10 @@ mandatory package therefore interrupts a player after the 60 s banner (`update.r
 1. `update.progress { phase: applying, 0 % }`.
 2. `IShellRelauncher.StopAsync` — the Shell process is terminated (the watchdog is told not to restart it).
 3. `BackupCurrent(previousVersion)` copies `C:\Program Files\ClubShell\Shell\` to
-   `cache\updates\shell-backup\` and writes `.version`; progress 25 %.
-4. ZIP package (`IsZipPackage`: `PK\x03\x04` magic) → hash re-check + extract over the Shell directory;
+   `cache\updates\shell-backup\` and writes `.version`; progress 25 %. While `rollback-shell.json` is there (an apply that
+   did not finish) the existing backup is kept: what is installed may be half of the new version.
+4. ZIP package (`IsZipPackage`: `PK\x03\x04` magic) → hash re-check, unpack to `cache\updates\shell-staged\`, rollback
+   marker, copy over the Shell directory;
    otherwise `UpdateApplier.ApplyAsync(Shell)` → rollback marker → `msiexec /i <msi> /qn /norestart /l*v
    <log>` (or `<exe> /quiet /norestart`), synchronous, `InstallTimeout = 10 min`, exit code `0` or
    `3010` (`MsiRebootRequired`) = success.
@@ -235,8 +243,9 @@ mandatory package therefore interrupts a player after the 60 s banner (`update.r
 6. `finally`: `IShellRelauncher.RelaunchAsync` — the new Shell starts in the kiosk session and sends
    `auth.hello{shellVersion}`; `SessionHandlers` calls `ShellUpdater.ConfirmRunningVersionAsync` →
    `UpdateApplier.ConfirmAppliedAsync(Shell, version)`.
-7. On `UpdateException`: `RestoreBackup()`, `MarkFailedAsync`, pending/rollback cleared,
-   `update.progress { phase: failed, error }`, relaunch of the (restored) Shell.
+7. On any failure (exit code, an installer over the timeout, a file in use): `RestoreBackup()`, `MarkFailedAsync`,
+   pending/rollback cleared, `update.progress { phase: failed, error }`, relaunch of the (restored) Shell. When the restore
+   itself fails, or the apply is cut off by the Agent stopping, the rollback marker stays and the next start restores (§5.5).
 
 `tauri.conf.json → bundle.windows.allowDowngrades = true` so a server-side rollback of the Shell MSI
 installs without a manual uninstall.

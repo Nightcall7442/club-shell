@@ -42,12 +42,28 @@ public sealed class UpdateOptions
 /// <summary>One published release: the publisher's <c>manifest.json</c> and its components as <see cref="UpdateManifest"/>.</summary>
 public sealed record Release(string Channel, string Version, JsonElement Manifest, DateTimeOffset PublishedAt)
 {
-    /// <summary>The component's entry, or <see langword="null"/> when the release does not carry it.</summary>
-    public UpdateManifest? Component(UpdateComponent component) =>
-        Manifest.TryGetProperty("components", out var all) && all.ValueKind == JsonValueKind.Object
-        && all.TryGetProperty(component.ToString().ToLowerInvariant(), out var entry) && entry.ValueKind == JsonValueKind.Object
-            ? JsonDefaults.Deserialize<UpdateManifest>(entry.GetRawText())
-            : null;
+    /// <summary>
+    /// The component's entry with the publisher's <c>manifestSignatures</c> entry, or <see langword="null"/> when the release
+    /// does not carry it. The signature covers the publisher's URL: a release imported before that was kept
+    /// (<c>signedUrl</c>) goes out without it, as an Agent refuses one that does not match.
+    /// </summary>
+    public UpdateManifest? Component(UpdateComponent component)
+    {
+        var name = component.ToString().ToLowerInvariant();
+        if (!Manifest.TryGetProperty("components", out var all) || all.ValueKind != JsonValueKind.Object
+            || !all.TryGetProperty(name, out var entry) || entry.ValueKind != JsonValueKind.Object
+            || JsonDefaults.Deserialize<UpdateManifest>(entry.GetRawText()) is not { } package)
+        {
+            return null;
+        }
+
+        var signed = Manifest.TryGetProperty("manifestSignatures", out var signatures) && signatures.ValueKind == JsonValueKind.Object
+            && signatures.TryGetProperty(name, out var signature) && signature.ValueKind == JsonValueKind.String
+            && (package.SignedUrl is not null || !package.Url.StartsWith('/'))
+                ? signature.GetString()
+                : null;
+        return package with { ManifestSignature = string.IsNullOrEmpty(signed) ? null : signed };
+    }
 }
 
 /// <summary>

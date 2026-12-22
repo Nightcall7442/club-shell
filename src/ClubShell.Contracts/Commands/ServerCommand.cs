@@ -72,6 +72,8 @@ public enum UpdatePhase
 /// <param name="Mandatory">Must be applied even during a session (after a 60 s notice).</param>
 /// <param name="PublishedAt">Publication time.</param>
 /// <param name="MinAgentVersion">Minimum Agent version required (shell packages).</param>
+/// <param name="ManifestSignature">Base64 RSA-PSS-SHA256 signature of the publisher over component, version, URL, hash, size and publication time (UPDATES.md §4.1); absent from an older server.</param>
+/// <param name="SignedUrl">The URL <paramref name="ManifestSignature"/> covers when the server serves its own copy under another <paramref name="Url"/>.</param>
 public sealed record UpdateManifest(
     UpdateChannel Channel,
     UpdateComponent Component,
@@ -83,7 +85,9 @@ public sealed record UpdateManifest(
     string ReleaseNotes,
     bool Mandatory,
     DateTimeOffset PublishedAt,
-    string? MinAgentVersion = null);
+    string? MinAgentVersion = null,
+    string? ManifestSignature = null,
+    string? SignedUrl = null);
 
 #endregion
 

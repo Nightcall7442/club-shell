@@ -1,7 +1,7 @@
-using System.IO.Compression;
 using System.Net.Http.Headers;
 using System.Runtime.Versioning;
 using ClubShell.Agent.Games.Accounts;
+using ClubShell.Agent.Users;
 using ClubShell.Contracts.Games;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
@@ -23,6 +23,7 @@ public sealed class CloudSaveSync
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IServerClient _server;
     private readonly IKioskProfilePaths _profile;
+    private readonly IKioskFileAccess _files;
     private readonly IOptionsMonitor<AgentSettings> _settings;
     private readonly IClock _clock;
     private readonly ILogger<CloudSaveSync> _logger;
@@ -32,6 +33,7 @@ public sealed class CloudSaveSync
         IHttpClientFactory httpClientFactory,
         IServerClient server,
         IKioskProfilePaths profile,
+        IKioskFileAccess files,
         IOptionsMonitor<AgentSettings> settings,
         IClock clock,
         ILogger<CloudSaveSync> logger)
@@ -39,6 +41,7 @@ public sealed class CloudSaveSync
         _httpClientFactory = httpClientFactory;
         _server = server;
         _profile = profile;
+        _files = files;
         _settings = settings;
         _clock = clock;
         _logger = logger;
@@ -52,6 +55,9 @@ public sealed class CloudSaveSync
 
     /// <summary>Maximum bundle size in bytes (<c>games.cloudSave.maxMb</c>).</summary>
     public long MaxBytes => _settings.CurrentValue.Games.CloudSave.MaxMb * 1024L * 1024L;
+
+    /// <summary>Maximum size of a bundle's files together, once unpacked.</summary>
+    public long MaxExpandedBytes => MaxBytes * CloudSaveBundle.MaxExpansion;
 
     /// <summary>Local bundle directory (<c>games.cloudSave.root</c>).</summary>
     public string BundleRoot => _settings.CurrentValue.ResolvePath(_settings.CurrentValue.Games.CloudSave.Root);
@@ -139,8 +145,7 @@ public sealed class CloudSaveSync
                 return false;
             }
 
-            Directory.CreateDirectory(saveDir);
-            await Task.Run(() => ZipFile.ExtractToDirectory(tmp, saveDir, overwriteFiles: true), ct).ConfigureAwait(false);
+            await Task.Run(() => CloudSaveBundle.Unpack(_files, tmp, saveDir, MaxExpandedBytes, CloudSaveBundle.MaxEntries, ct), ct).ConfigureAwait(false);
             _logger.LogInformation("Cloud save restored for {Title} into {Dir} ({Size} bytes, {Elapsed} ms)", game.Title, saveDir, bundle.SizeBytes, (int)_clock.GetElapsedTime(started).TotalMilliseconds);
             return true;
         }
@@ -170,7 +175,7 @@ public sealed class CloudSaveSync
         }
 
         string? saveDir = ResolveSaveDir(game, lease);
-        if (saveDir is null || !Directory.Exists(saveDir))
+        if (saveDir is null)
         {
             return null;
         }
@@ -179,12 +184,17 @@ public sealed class CloudSaveSync
         long started = _clock.GetTimestamp();
         try
         {
+            if (!_files.Run(() => Directory.Exists(saveDir)))
+            {
+                return null;
+            }
+
             Directory.CreateDirectory(BundleRoot);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TransferTimeout);
             CancellationToken ct = timeout.Token;
 
-            await Task.Run(() => ZipFile.CreateFromDirectory(saveDir, tmp, CompressionLevel.Optimal, includeBaseDirectory: false), ct).ConfigureAwait(false);
+            await Task.Run(() => CloudSaveBundle.Pack(_files, saveDir, tmp, MaxExpandedBytes, CloudSaveBundle.MaxEntries, ct), ct).ConfigureAwait(false);
             long size = new FileInfo(tmp).Length;
             if (size > MaxBytes)
             {

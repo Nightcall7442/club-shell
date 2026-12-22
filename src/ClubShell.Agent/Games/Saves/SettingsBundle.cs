@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using ClubShell.Agent.Games.Accounts;
+using ClubShell.Agent.Users;
 using ClubShell.Contracts.Games;
 
 namespace ClubShell.Agent.Games.Saves;
@@ -19,8 +20,10 @@ public readonly record struct SettingsTarget(string Key, string Path, string Anc
 /// The zip format of a player's game settings, platform-neutral (unit-tested on any OS). Entries are
 /// <c>&lt;key&gt;/f/&lt;name&gt;</c> for a file template and <c>&lt;key&gt;/d/&lt;relative path&gt;</c> for a directory
 /// template. The Agent runs as LocalSystem while these paths sit in folders the kiosk user controls, so every read,
-/// write and delete refuses reparse points (junctions, symlinks) between the trusted anchor and the file: a player
-/// cannot point the Agent at a file outside their own settings.
+/// write and delete there runs with the kiosk user's own rights (<see cref="IKioskFileAccess"/>): a player cannot point
+/// the Agent at a file they could not open themselves. Reparse points (junctions, symlinks) between the trusted anchor
+/// and the file are refused as well, so a bundle holds the game's settings and nothing else. Only the zip itself, in the
+/// Agent's own folder, is opened by the Agent.
 /// </summary>
 public static class SettingsBundle
 {
@@ -235,9 +238,50 @@ public static class SettingsBundle
     /// profile folder is refused before it is compressed). With 0 files no zip is written unless
     /// <paramref name="writeEmpty"/> (a baseline snapshot must record "nothing was there").
     /// </summary>
-    public static int Pack(IReadOnlyList<SettingsTarget> targets, string zipPath, long maxBytes, bool writeEmpty = false, CancellationToken cancellationToken = default)
+    public static int Pack(IKioskFileAccess access, IReadOnlyList<SettingsTarget> targets, string zipPath, long maxBytes, bool writeEmpty = false, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(access);
         ArgumentNullException.ThrowIfNull(targets);
+        if (access.Run(() => FilesOf(targets, maxBytes, cancellationToken)) is not { } files)
+        {
+            return -1;
+        }
+
+        if (files.Count == 0 && !writeEmpty)
+        {
+            return 0;
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(zipPath))!);
+        if (File.Exists(zipPath))
+        {
+            File.Delete(zipPath);
+        }
+
+        using ZipArchive zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
+        foreach ((string entry, string source) in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Shared read: a running game keeps its config open for writing, and the save during play must still read it.
+            using FileStream input = access.Run(() => new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+            ZipArchiveEntry created = zip.CreateEntry(entry, CompressionLevel.Optimal);
+            DateTime written = File.GetLastWriteTime(input.SafeFileHandle);
+            if (written.Year is >= 1980 and <= 2107)
+            {
+                created.LastWriteTime = written;
+            }
+
+            using Stream output = created.Open();
+            input.CopyTo(output);
+        }
+
+        return files.Count;
+    }
+
+    /// <summary>The files at the targets with their entry names; <see langword="null"/> when they add up to more than <paramref name="maxBytes"/>.</summary>
+    private static List<(string Entry, string Source)>? FilesOf(IReadOnlyList<SettingsTarget> targets, long maxBytes, CancellationToken cancellationToken)
+    {
         var files = new List<(string Entry, string Source)>();
         long total = 0;
         foreach (SettingsTarget target in targets)
@@ -271,7 +315,7 @@ public static class SettingsBundle
                     total += new FileInfo(file).Length;
                     if (total > maxBytes)
                     {
-                        return -1;
+                        return null;
                     }
 
                     string relative = Path.GetRelativePath(target.Path, file).Replace(Path.DirectorySeparatorChar, '/');
@@ -281,40 +325,11 @@ public static class SettingsBundle
 
             if (total > maxBytes)
             {
-                return -1;
+                return null;
             }
         }
 
-        if (files.Count == 0 && !writeEmpty)
-        {
-            return 0;
-        }
-
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(zipPath))!);
-        if (File.Exists(zipPath))
-        {
-            File.Delete(zipPath);
-        }
-
-        using ZipArchive zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
-        foreach ((string entry, string source) in files)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            // Shared read: a running game keeps its config open for writing, and the save during play must still read it.
-            using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            ZipArchiveEntry created = zip.CreateEntry(entry, CompressionLevel.Optimal);
-            DateTime written = File.GetLastWriteTime(source);
-            if (written.Year is >= 1980 and <= 2107)
-            {
-                created.LastWriteTime = written;
-            }
-
-            using Stream output = created.Open();
-            input.CopyTo(output);
-        }
-
-        return files.Count;
+        return files;
     }
 
     /// <summary>
@@ -323,12 +338,18 @@ public static class SettingsBundle
     /// <see cref="PlayerTargets"/>) and each gets the entry. Entries of an unknown key, of the wrong kind, escaping their
     /// target, crossing a reparse point or reaching a launcher's sign-in are skipped. Returns the number of files written.
     /// </summary>
-    public static int Unpack(string zipPath, IReadOnlyList<SettingsTarget> targets)
+    public static int Unpack(IKioskFileAccess access, string zipPath, IReadOnlyList<SettingsTarget> targets, ICollection<string>? refused = null)
     {
+        ArgumentNullException.ThrowIfNull(access);
         ArgumentNullException.ThrowIfNull(targets);
+        using ZipArchive zip = ZipFile.OpenRead(zipPath);
+        return access.Run(() => Unpack(zip, targets, refused));
+    }
+
+    private static int Unpack(ZipArchive zip, IReadOnlyList<SettingsTarget> targets, ICollection<string>? refused)
+    {
         ILookup<string, SettingsTarget> byKey = targets.ToLookup(t => t.Key);
         int written = 0;
-        using ZipArchive zip = ZipFile.OpenRead(zipPath);
         foreach (ZipArchiveEntry entry in zip.Entries)
         {
             if (entry.FullName.EndsWith('/'))
@@ -350,9 +371,16 @@ public static class SettingsBundle
                     continue;
                 }
 
-                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                entry.ExtractToFile(destination, overwrite: true);
-                written++;
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    entry.ExtractToFile(destination, overwrite: true);
+                    written++;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    refused?.Add(destination);
+                }
             }
         }
 
@@ -379,11 +407,18 @@ public static class SettingsBundle
     /// <summary>
     /// Removes what is at the targets (a file target's file, a directory target's folder), so a baseline snapshot can be put
     /// back without the previous player's extra files. Targets behind a reparse point are left alone; a reparse point
-    /// inside a directory target is removed as a link, never followed.
+    /// inside a directory target is removed as a link, never followed. What the kiosk user has no right to change is left
+    /// and added to <paramref name="refused"/>.
     /// </summary>
-    public static void Clear(IReadOnlyList<SettingsTarget> targets)
+    public static void Clear(IKioskFileAccess access, IReadOnlyList<SettingsTarget> targets, ICollection<string>? refused = null)
     {
+        ArgumentNullException.ThrowIfNull(access);
         ArgumentNullException.ThrowIfNull(targets);
+        access.Run(() => Clear(targets, refused));
+    }
+
+    private static void Clear(IReadOnlyList<SettingsTarget> targets, ICollection<string>? refused)
+    {
         foreach (SettingsTarget target in targets)
         {
             if (!IsSafe(target.Path, target.Anchor))
@@ -391,13 +426,20 @@ public static class SettingsBundle
                 continue;
             }
 
-            if (File.Exists(target.Path))
+            try
             {
-                File.Delete(target.Path);
+                if (File.Exists(target.Path))
+                {
+                    File.Delete(target.Path);
+                }
+                else if (Directory.Exists(target.Path))
+                {
+                    Directory.Delete(target.Path, recursive: true);
+                }
             }
-            else if (Directory.Exists(target.Path))
+            catch (UnauthorizedAccessException)
             {
-                Directory.Delete(target.Path, recursive: true);
+                refused?.Add(target.Path);
             }
         }
     }

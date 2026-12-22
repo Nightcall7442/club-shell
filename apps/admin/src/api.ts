@@ -1682,6 +1682,11 @@ export interface AdminGame {
   /** The newest launch refused for want of administrator rights since the card was saved: on which PC and when. */
   elevationFailure?: { pc: string; at: string } | null;
   /**
+   * The newest launch with `runAsAdmin` a PC refused because players can replace the exe: on which PC, when, and the
+   * PC's own reason with the commands that close the folder; absent from an older server.
+   */
+  adminRefusal?: { pc: string; at: string; reason?: string | null } | null;
+  /**
    * D-117: the newest exit since the card was saved came within two minutes of the start (it "starts, then shows an
    * error and quits"): on which PC, when, after how many seconds, the exit code (null — unknown).
    */

@@ -117,7 +117,8 @@ public static class Signing
 
     /// <summary>
     /// Canonical JSON signed for manifest-level signatures: <c>{"component","version","url","sha256","size","publishedAt"}</c>
-    /// in that order, no whitespace, UTF-8.
+    /// in that order, no whitespace, UTF-8. The URL is the publisher's (<see cref="UpdateManifest.SignedUrl"/>, else
+    /// <see cref="UpdateManifest.Url"/>): where a server keeps its copy does not matter, the hash is signed.
     /// </summary>
     public static byte[] ManifestCanonicalBytes(UpdateManifest manifest)
     {
@@ -128,7 +129,7 @@ public static class Signing
             writer.WriteStartObject();
             writer.WriteString("component", JsonNamingPolicy.CamelCase.ConvertName(manifest.Component.ToString()));
             writer.WriteString("version", manifest.Version);
-            writer.WriteString("url", manifest.Url);
+            writer.WriteString("url", manifest.SignedUrl ?? manifest.Url);
             writer.WriteString("sha256", manifest.Sha256);
             writer.WriteNumber("size", manifest.Size);
             writer.WriteString("publishedAt", manifest.PublishedAt.UtcDateTime.ToString(TimestampFormat, CultureInfo.InvariantCulture));
@@ -138,9 +139,9 @@ public static class Signing
         return buffer.WrittenSpan.ToArray();
     }
 
-    /// <summary>Verifies <see cref="UpdateManifest.Signature"/> (base64 RSA-PSS-SHA256) over <see cref="ManifestCanonicalBytes"/>.</summary>
+    /// <summary>Verifies <see cref="UpdateManifest.ManifestSignature"/> (base64 RSA-PSS-SHA256) over <see cref="ManifestCanonicalBytes"/>.</summary>
     public static bool VerifyManifest(UpdateManifest manifest, RSA publicKey) =>
-        VerifySignature(ManifestCanonicalBytes(manifest), manifest.Signature, publicKey);
+        VerifySignature(ManifestCanonicalBytes(manifest), manifest.ManifestSignature ?? string.Empty, publicKey);
 
     /// <summary>Verifies a base64 RSA-PSS-SHA256 signature over <paramref name="data"/>. Malformed base64 counts as invalid.</summary>
     public static bool VerifySignature(ReadOnlySpan<byte> data, string signatureBase64, RSA publicKey)

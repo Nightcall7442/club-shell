@@ -193,6 +193,12 @@ public interface IUpdateApplier
     Task<PendingUpdate?> GetPendingAsync(UpdateComponent component, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Writes the rollback marker (and counts the attempt) before anything installed is touched, for an apply done outside
+    /// <see cref="ApplyAsync"/>. Whoever finds the marker later knows the install may be half done.
+    /// </summary>
+    Task BeginApplyAsync(PendingUpdate pending, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Applies the pending update: Shell packages run synchronously through <c>msiexec /i /qn /norestart</c>;
     /// Agent packages are handed to the helper updater (or msiexec) detached, because the installer stops this
     /// service. Writes the rollback marker first. Returns <c>scheduled = false</c> when nothing is pending.
@@ -400,6 +406,29 @@ public sealed class UpdateApplier : IUpdateApplier, IUpdateInFlight, IDisposable
         ReadAsync<PendingUpdate>(PendingPath(component), cancellationToken);
 
     /// <inheritdoc />
+    public async Task BeginApplyAsync(PendingUpdate pending, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(pending);
+        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            _ = await MarkApplyingAsync(pending, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    private async Task<PendingUpdate> MarkApplyingAsync(PendingUpdate pending, CancellationToken cancellationToken)
+    {
+        pending = pending with { Attempts = pending.Attempts + 1 };
+        await WriteAsync(PendingPath(pending.Component), pending, cancellationToken).ConfigureAwait(false);
+        await WriteAsync(RollbackPath(pending.Component), new RollbackMarker(pending.Component, pending.PreviousVersion, pending.Version, pending.PackagePath, _clock.UtcNow, pending.Attempts), cancellationToken).ConfigureAwait(false);
+        return pending;
+    }
+
+    /// <inheritdoc />
     public async Task<UpdateApplyResponse> ApplyAsync(UpdateComponent component, CancellationToken cancellationToken)
     {
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -419,9 +448,7 @@ public sealed class UpdateApplier : IUpdateApplier, IUpdateInFlight, IDisposable
             }
 
             var now = _clock.UtcNow;
-            pending = pending with { Attempts = pending.Attempts + 1 };
-            await WriteAsync(PendingPath(component), pending, cancellationToken).ConfigureAwait(false);
-            await WriteAsync(RollbackPath(component), new RollbackMarker(component, pending.PreviousVersion, pending.Version, pending.PackagePath, now, pending.Attempts), cancellationToken).ConfigureAwait(false);
+            pending = await MarkApplyingAsync(pending, cancellationToken).ConfigureAwait(false);
 
             var logsDir = _settings.CurrentValue.LogsDir;
             Directory.CreateDirectory(logsDir);
@@ -449,7 +476,18 @@ public sealed class UpdateApplier : IUpdateApplier, IUpdateInFlight, IDisposable
             }
 
             _logger.LogInformation("Applying Shell update {Version} via {FileName}", pending.Version, fileName);
-            var result = await _processStarter.RunAsync(fileName, arguments, InstallTimeout, cancellationToken).ConfigureAwait(false);
+            ProcessResult result;
+            try
+            {
+                result = await _processStarter.RunAsync(fileName, arguments, InstallTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Not started, or ended by the timeout: a failed install like any other exit code.
+                await WriteFailedAsync(component, pending.Version, ex.Message, CancellationToken.None).ConfigureAwait(false);
+                throw new UpdateException(UpdatePhase.Applying, ex.Message, ex);
+            }
+
             if (result.ExitCode is 0 or MsiRebootRequired)
             {
                 await DeleteAsync(PendingPath(component), cancellationToken).ConfigureAwait(false);

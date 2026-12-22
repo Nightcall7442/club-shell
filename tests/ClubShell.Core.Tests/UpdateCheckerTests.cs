@@ -472,7 +472,7 @@ public sealed class UpdateCheckerTests
         using var rsa = RSA.Create(2048);
         var unsigned = Manifest("1.5.0");
         var signature = Convert.ToBase64String(rsa.SignData(Signing.ManifestCanonicalBytes(unsigned), HashAlgorithmName.SHA256, RSASignaturePadding.Pss));
-        var signed = unsigned with { Signature = signature };
+        var signed = unsigned with { ManifestSignature = signature };
 
         Signing.VerifyManifest(signed, rsa).Should().BeTrue();
         using var publicOnly = Signing.LoadRsaPublicKey(rsa.ExportSubjectPublicKeyInfoPem());
@@ -480,12 +480,13 @@ public sealed class UpdateCheckerTests
 
         Signing.VerifyManifest(signed with { Version = "9.9.9" }, publicOnly).Should().BeFalse();
         Signing.VerifyManifest(signed with { Url = "https://evil.test/pkg.msi" }, publicOnly).Should().BeFalse();
+        Signing.VerifyManifest(signed with { Url = "/stable/1.5.0/pkg.msi", SignedUrl = signed.Url }, publicOnly).Should().BeTrue("the server's own copy is the same package");
         Signing.VerifyManifest(signed with { Sha256 = new string('b', 64) }, publicOnly).Should().BeFalse();
         Signing.VerifyManifest(signed with { Size = 1235 }, publicOnly).Should().BeFalse();
         Signing.VerifyManifest(signed with { Component = UpdateComponent.Shell }, publicOnly).Should().BeFalse();
         Signing.VerifyManifest(signed with { PublishedAt = PublishedAt.AddSeconds(1) }, publicOnly).Should().BeFalse();
-        Signing.VerifyManifest(signed with { Signature = "" }, publicOnly).Should().BeFalse();
-        Signing.VerifyManifest(signed with { Signature = "not base64!" }, publicOnly).Should().BeFalse();
+        Signing.VerifyManifest(signed with { ManifestSignature = null }, publicOnly).Should().BeFalse();
+        Signing.VerifyManifest(signed with { ManifestSignature = "not base64!" }, publicOnly).Should().BeFalse();
         Signing.VerifyManifest(signed with { ReleaseNotes = "edited", Mandatory = true, Channel = UpdateChannel.Beta }, publicOnly)
             .Should().BeTrue("fields outside the canonical form do not affect the signature");
 
@@ -493,7 +494,28 @@ public sealed class UpdateCheckerTests
         Signing.VerifyManifest(signed, otherKey).Should().BeFalse("a different publisher key must not verify");
 
         var pkcs1 = Convert.ToBase64String(rsa.SignData(Signing.ManifestCanonicalBytes(unsigned), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
-        Signing.VerifyManifest(signed with { Signature = pkcs1 }, publicOnly).Should().BeFalse("only RSA-PSS is accepted");
+        Signing.VerifyManifest(signed with { ManifestSignature = pkcs1 }, publicOnly).Should().BeFalse("only RSA-PSS is accepted");
+    }
+
+    [Fact]
+    public void The_downloader_refuses_a_wrong_manifest_signature_and_a_missing_one_only_when_told_to()
+    {
+        using var rsa = RSA.Create(2048);
+        var settings = new AgentSettings();
+        var monitor = Substitute.For<IOptionsMonitor<AgentSettings>>();
+        monitor.CurrentValue.Returns(settings);
+        var downloader = new UpdateDownloader(Substitute.For<IHttpClientFactory>(), Substitute.For<ITokenStore>(), monitor, new SystemClock(), NullLogger<UpdateDownloader>.Instance);
+        var unsigned = Manifest("1.5.0");
+        var signed = unsigned with { ManifestSignature = Convert.ToBase64String(rsa.SignData(Signing.ManifestCanonicalBytes(unsigned), HashAlgorithmName.SHA256, RSASignaturePadding.Pss)) };
+
+        downloader.Invoking(d => d.VerifyManifest(signed, rsa)).Should().NotThrow();
+        // An old package offered as a new version.
+        downloader.Invoking(d => d.VerifyManifest(signed with { Version = "9.9.9" }, rsa)).Should().Throw<UpdateException>();
+        downloader.Invoking(d => d.VerifyManifest(unsigned, rsa)).Should().NotThrow("club servers before this version do not send it");
+
+        settings.Updates.RequireManifestSignature = true;
+        downloader.Invoking(d => d.VerifyManifest(unsigned, rsa)).Should().Throw<UpdateException>();
+        downloader.Invoking(d => d.VerifyManifest(signed, rsa)).Should().NotThrow();
     }
 
     [Fact]

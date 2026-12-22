@@ -142,6 +142,7 @@ public sealed class GitHubImport(
             var source = release.Assets.GetValueOrDefault(file)
                 ?? throw new InvalidOperationException($"{file} is not attached to the GitHub release");
             await DownloadAsync(source, releases.FilePath(channel, release.Version, file), package, ct);
+            entry["signedUrl"] = package.Url;
             entry["url"] = $"/{channel}/{release.Version}/{file}";
             entry["channel"] = channel;
         }
