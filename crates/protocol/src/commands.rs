@@ -273,10 +273,10 @@ pub struct AuthStatusResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pin_set: Option<bool>,
     /// The PC is sealed by the last `shell.command{lock}` (the cash desk's lock, a free PC's lock,
-    /// the time-up lock) and not unlocked since; a new sign-in or session unlocks it. The Shell
-    /// re-applies it after every `auth.hello`, because a command sent while no Shell was connected
-    /// is lost. `null` from an older Agent, or when this Agent saw no lock or unlock since it
-    /// started: the Shell keeps what it has.
+    /// the time-up lock) and not unlocked since; a new session unlocks it, a sign-in only the
+    /// time-up lock. The Shell re-applies it after every `auth.hello`, because a command sent while
+    /// no Shell was connected is lost. `null` from an older Agent, or when this Agent saw no lock
+    /// or unlock since it started: the Shell keeps what it has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kiosk_locked: Option<bool>,
 }

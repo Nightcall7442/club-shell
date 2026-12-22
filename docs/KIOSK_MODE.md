@@ -172,7 +172,7 @@ cannot see interactive input. `power.idleShutdownMin` therefore counts from the 
 (keyboard + mouse buttons swallowed), cursor clipped to the primary monitor (`winutil::input::clip_cursor`), lock
 overlay shown. After every `auth.hello`, and when it lagged behind the events, the Shell asks the Agent for the state
 (`auth.status.kioskLocked`), so a Shell restarted under a lock comes back sealed and a missed unlock is caught up. The
-Agent unlocks the PC itself on a new sign-in or session. `kiosk_virtual_keyboard` starts `%CommonProgramFiles%\microsoft shared\ink\TabTip.exe`
+Agent unlocks the PC itself on a new session; a sign-in opens only the time-up lock, not one the desk set. `kiosk_virtual_keyboard` starts `%CommonProgramFiles%\microsoft shared\ink\TabTip.exe`
 (`TABTIP_RELATIVE`), allow-listed for the foreground guard, only when `policy.kiosk.allowVirtualKeyboard`.
 
 ---

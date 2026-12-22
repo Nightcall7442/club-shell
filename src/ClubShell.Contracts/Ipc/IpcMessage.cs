@@ -604,7 +604,7 @@ public sealed record AuthLogoutResponse(
 /// <param name="PinSet">The signed-in player has an unlock PIN; without one the unlock form opens on the password.</param>
 /// <param name="KioskLocked">
 /// The PC is sealed by the last <c>shell.command{lock}</c> (the cash desk's lock, a free PC's lock, the time-up lock) and
-/// not unlocked since; a new sign-in or session unlocks it. The Shell re-applies it after every <c>auth.hello</c>, because
+/// not unlocked since; a new session unlocks it, a sign-in only the time-up lock. The Shell re-applies it after every <c>auth.hello</c>, because
 /// a command sent while no Shell was connected is lost. <see langword="null"/> from an older Agent, or when this Agent saw
 /// no lock or unlock since it started: the Shell keeps what it has.
 /// </param>

@@ -1322,7 +1322,9 @@ export default function CatalogPage(): JSX.Element {
                   )}
                   {g.adminRefusal && (
                     <span className="mt-0.5 block text-[11.5px] font-normal text-warning">
-                      {t('Игроки могут подменить .exe: запуск с правами администратора запрещён — откройте, что сделать')}
+                      {t(
+                        'Игроки могут подменить .exe: запуск с правами администратора запрещён — откройте, что сделать',
+                      )}
                     </span>
                   )}
                   {(g.advice?.length ?? 0) > 0 && !g.elevationFailure && (

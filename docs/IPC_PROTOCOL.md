@@ -687,7 +687,7 @@ Response: `{ authenticated: bool, user?: User, session?: Session, mode: Connecti
 - `mode` is the server link as it is now (not as it was at sign-in): a Shell (re)started while the server is down shows offline.
 - `lockedByStaff`: the session is locked from the cash desk; only the desk unlocks it (`session.unlock` → `forbidden {reason: staffLock}`), the Shell shows no PIN/password form. Absent from older agents.
 - `kioskLocked`: the PC is sealed by the last `shell.command{lock}` (the desk's lock of a session or of a free PC, the
-  time-up lock) and not unlocked since. The Agent unlocks it itself on a new sign-in or session (`shell.command{unlock}`),
+  time-up lock) and not unlocked since. The Agent unlocks it itself on a new session, and the time-up lock on a sign-in too (`shell.command{unlock}`),
   unless the session is still locked. The Shell asks after every `auth.hello` and after it lagged behind the events, and
   re-applies the native lock. Absent from older agents, and until this Agent process has sent a lock or an unlock
   (a staff lock of a session is known after a restart too): the Shell leaves the lock as it is.
@@ -1080,7 +1080,7 @@ t = endsAt − 1m  : event session.warning{1}
 t = endsAt       : event session.warning{0}; state → ending; Shell shows "extend?" for graceSec
 t = endsAt+grace : POST /sessions/{id}/end (or outbox) → state ended → event session.ended{timeUp}
                    → kill job object (games) → release leases → event shell.command{lock}
-next sign-in or session → event shell.command{unlock}
+next sign-in (only the time-up lock) or session → event shell.command{unlock}
 ```
 
 ### 9.3 Message size / batching

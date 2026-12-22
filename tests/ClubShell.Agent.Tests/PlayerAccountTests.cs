@@ -531,6 +531,21 @@ public sealed class PlayerAccountTests : IDisposable
     }
 
     [Fact]
+    public async Task A_sign_in_does_not_open_a_free_pc_the_desk_locked()
+    {
+        IpcEventBridge bridge = Bridge();
+        ISessionEventSink sink = bridge;
+        await bridge.PublishAsync(IpcMessages.Events.ShellCommand, ShellCommand.Of(ShellCommandKind.Lock, new LockCommand("desk", null), Guid.NewGuid()), CancellationToken.None);
+
+        _users.Set(_guest, T0.AddHours(8), ConnectivityState.Online);
+        (await KioskLockedAsync()).Should().BeTrue("a QR code photographed earlier signs in by phone");
+        LastCommand(bridge).Should().Be(ShellCommandKind.Lock);
+
+        await sink.PublishAsync(SessionEvent.Of(Guid.NewGuid(), SessionEventType.Started, T0), CancellationToken.None);
+        (await KioskLockedAsync()).Should().BeFalse("the desk opened a session here");
+    }
+
+    [Fact]
     public async Task A_staff_lock_of_a_session_seals_the_pc_after_an_agent_restart_and_through_a_sign_in()
     {
         await SignInWithSessionAsync(_member);
