@@ -9,7 +9,7 @@ namespace ClubShell.Server.Admin;
 /// <summary>
 /// The shop's products from seed JSON (DESIGN §12 D-14: the contract has no product create or delete).
 /// <c>Catalog:ProductsSeedPath</c> is a JSON array of contract <c>Product</c> objects. Every start inserts the products the
-/// club does not have yet (<c>source = 'seed'</c>), soft-deletes the seed's own products missing from the file
+/// club does not have yet (<c>source = 'seed'</c>; the file's id or the club's own, <see cref="SeedIds"/>), soft-deletes the seed's own products missing from the file
 /// (<c>deleted_by = 'seed'</c>) and brings back those that return — only those it deleted itself (D-58): a product the owner
 /// added (<c>source = 'desk'</c>) or archived at the desk (<c>deleted_by = 'desk'</c>) is left alone. A product the club
 /// already has is left as the console edited it (title, price, stock). No file: the products stay as they are.
@@ -34,11 +34,12 @@ public static class ProductSeed
         await using var c = await db.OpenConnectionAsync();
         await using var tx = await c.BeginTransactionAsync();
         var rows = 0;
-        foreach (var clubId in await c.QueryAsync<Guid>("SELECT id FROM clubs", transaction: tx))
+        foreach (var clubId in await c.QueryAsync<Guid>("SELECT id FROM clubs ORDER BY created_at, id", transaction: tx))
         {
+            var ids = await SeedIds.ResolveAsync(c, tx, "products", clubId, products.Select(p => p.Id));
             foreach (var p in products)
             {
-                rows += await InsertAsync(c, tx, clubId, p, now, restore: true);
+                rows += await InsertAsync(c, tx, clubId, p with { Id = ids[p.Id] }, now, restore: true);
             }
 
             rows += await c.ExecuteAsync(
@@ -46,7 +47,7 @@ public static class ProductSeed
                 UPDATE products SET deleted_at = @now, deleted_by = 'seed', updated_at = @now
                 WHERE club_id = @clubId AND deleted_at IS NULL AND source = 'seed' AND NOT (id = ANY(@ids))
                 """,
-                new { clubId, now, ids = products.Select(p => p.Id).ToArray() },
+                new { clubId, now, ids = ids.Values.ToArray() },
                 tx);
         }
 

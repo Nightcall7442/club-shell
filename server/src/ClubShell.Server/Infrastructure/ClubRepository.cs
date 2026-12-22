@@ -58,7 +58,7 @@ public sealed class ClubRepository(NpgsqlDataSource db, TimeProvider clock)
 {
     /// <summary>
     /// First start creates the network and the club; every start with a configured key writes the enrollment key hashes,
-    /// so a rotation is a config change plus restart (more clubs and their keys: <see cref="CreateAsync"/>). Every later start also bumps <c>config_version</c>: the agent config
+    /// so a rotation is a config change plus restart (more clubs and their keys: <see cref="CreateAsync"/>). Every later start also bumps every club's <c>config_version</c>: the agent config
     /// carries <c>Agents:*</c>/<c>Sessions:*</c> from appsettings, which change only with a restart, and running agents
     /// refetch it only when the heartbeat's <c>configVersion</c> changes (the ETag <c>"c&lt;v&gt;"</c> follows too).
     /// ponytail: bumped even when those values did not change, one <c>GET /config</c> per PC per restart; store a
@@ -86,7 +86,7 @@ public sealed class ClubRepository(NpgsqlDataSource db, TimeProvider clock)
         }
         else
         {
-            await c.ExecuteAsync("UPDATE clubs SET config_version = config_version + 1, updated_at = @now WHERE id = @clubId", new { clubId, now }, tx);
+            await c.ExecuteAsync("UPDATE clubs SET config_version = config_version + 1, updated_at = @now", new { now }, tx);
         }
 
         // Every club has a code (M0006): the console sends it with the PIN once the server holds more than one club.
