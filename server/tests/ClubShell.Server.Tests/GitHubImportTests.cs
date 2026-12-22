@@ -4,6 +4,13 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using ClubShell.Server.Infrastructure;
+using ClubShell.Server.Realtime;
+using ClubShell.Server.Updates;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using static ClubShell.Server.Tests.Staff;
 
 namespace ClubShell.Server.Tests;
@@ -145,6 +152,45 @@ public sealed class GitHubImportTests(GitHubImportServerFixture server) : IClass
         Assert.Equal("1.2.3", status.GetProperty("releases")[0].GetProperty("version").GetString());
         Assert.True(status.GetProperty("canCheck").GetBoolean());
         await RawExpectAsync(server, 200, HttpMethod.Patch, "/updates", owner, new { auto = false });
+    }
+
+    [Fact]
+    public async Task A_database_away_for_a_moment_fails_the_check_and_not_the_server()
+    {
+        await using var dead = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Password=x;Database=x;Timeout=2");
+        var clock = TimeProvider.System;
+        using var import = new GitHubImport(
+            new GitHubReleaseOptions { ApiUrl = server.GitHub.Url, Repository = "acme/club-shell" },
+            new Releases(dead, new UpdateOptions { StoragePath = Path.GetTempPath() }),
+            dead, clock, new HubLock(dead, NullLogger<HubLock>.Instance), NullLogger<GitHubImport>.Instance);
+        Publish("1.2.3", signature: "c2lnbmVk");
+
+        await import.RunScheduledAsync(CancellationToken.None);
+        var state = await import.RunAsync("stable", CancellationToken.None);
+
+        Assert.Equal("failed", state.State);
+        Assert.DoesNotContain("127.0.0.1", state.Error);
+    }
+
+    [Fact]
+    public async Task A_dead_worker_stops_the_host_and_is_seen_for_the_exit_code()
+    {
+        using var host = new HostBuilder().ConfigureServices(s => s.AddHostedService<DyingWorker>()).Build();
+        var hosted = host.Services.GetServices<IHostedService>().ToList();
+        Assert.False(WorkerFaults.Any(hosted));
+
+        await host.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(WorkerFaults.Any(hosted));
+    }
+
+    private sealed class DyingWorker : BackgroundService
+    {
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            await Task.Yield();
+            throw new InvalidOperationException("dead");
+        }
     }
 
     /// <summary>Starts a check and waits for its end in <c>GET /admin/updates</c>.</summary>
