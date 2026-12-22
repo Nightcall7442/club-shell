@@ -4801,3 +4801,32 @@ test('a repair ticket the server refuses to move says so', async ({ page }) => {
   await ticket.getByRole('button', { name: 'Решено' }).click();
   await expect(ticket.getByText(/сервер/i)).toBeVisible();
 });
+
+test('a new game whose zones were not saved is not added a second time', async ({ page }) => {
+  await signIn(page, OWNER_PIN);
+  // The mock server has no routes for adding a game.
+  const sent: string[] = [];
+  let refuse = true;
+  await page.route(/\/admin\/games(\/added(\/zones)?)?$/, (route) => {
+    const method = route.request().method();
+    if (method === 'GET') return route.continue();
+    const path = route.request().url().split('/admin/games')[1];
+    sent.push(`${method} ${path}`);
+    if (path === '/added/zones') return refuse ? route.abort('failed') : route.fulfill({ json: { zones: ['VIP'] } });
+    return route.fulfill({ json: { game: { id: 'added' } } });
+  });
+  await page.goto('/#/catalog');
+  await page.getByRole('button', { name: 'Добавить игру' }).click();
+  const editor = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Новая игра' }) });
+  await editor.getByLabel('Название').fill('Повтор');
+  await editor.getByLabel('Как запускается').selectOption('steam');
+  await editor.getByLabel('Номер игры в Steam').fill('730');
+  await editor.getByRole('button', { name: 'VIP', exact: true }).click();
+  const add = editor.getByRole('button', { name: 'Добавить', exact: true });
+  await add.click();
+  await expect(editor.getByText('Нет связи с сервером клуба')).toBeVisible();
+  refuse = false;
+  await add.click();
+  await expect(editor).toHaveCount(0);
+  expect(sent).toEqual(['POST ', 'PUT /added/zones', 'PUT /added', 'PUT /added/zones']);
+});

@@ -701,12 +701,15 @@ function GameEditor({
 
   // Zones are saved on their own (they do not make a starter game the club's), after the card. A card left as it was is
   // not saved at all: its PUT would make a starter game the club's and stop the seed from updating it (SHELL_CHANGES 61).
+  // `added`: the new game is on the server while its zones failed; the next «Сохранить» must not add it again.
+  const added = useRef<string | null>(null);
   const save = (): Promise<void> =>
     run(async () => {
-      const id =
-        cardChanged || !game
-          ? (game ? await clubApi.saveGame(game.id, inputOf(form)) : await clubApi.addGame(inputOf(form))).game.id
-          : game.id;
+      let id = game?.id ?? added.current;
+      if (id === null) {
+        id = added.current = (await clubApi.addGame(inputOf(form))).game.id;
+        onChanged();
+      } else if (cardChanged) await clubApi.saveGame(id, inputOf(form));
       if (JSON.stringify(zones) !== JSON.stringify(savedZones)) await clubApi.saveGameZones(id, zones);
     });
 
