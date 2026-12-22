@@ -48,6 +48,35 @@ public sealed class AutoExtendTests(LongClockServerFixture server) : LedgerCheck
     }
 
     [Fact]
+    public async Task A_package_is_not_bought_again_by_itself()
+    {
+        // D-130: the extension would take the whole package's price for its 3 hours, whatever autoExtendMinutes says.
+        await LimitsAsync("""{"minorAge":18,"minorCurfew":"22:00","autoExtendMinutes":15}""");
+        try
+        {
+            var owner = await LoginAsync(Server, OwnerPin);
+            var package = (await ExpectAsync(Server, 200, HttpMethod.Post, "/tariffs", owner, new
+            {
+                name = "Пакет 3ч", pricePerHour = 0, minMinutes = 30, maxMinutes = (int?)null, zones = Array.Empty<string>(), timeWindows = Array.Empty<object>(),
+                isPackage = true, packageMinutes = 180, packagePrice = 2_500_000,
+            })).GetProperty("tariff").GetProperty("id").GetGuid();
+            var (agent, player) = await Players.SignedInAsync(Server, balance: 6_000_000);
+            var (_, created) = await Players.StartAsync(agent, player, tariff: package, minutes: 180);
+            var id = created.GetProperty("id").GetGuid();
+
+            await AdvanceOnlineAsync(agent, TimeSpan.FromMinutes(180));
+            Assert.Equal("ending", await StateAsync(id));
+            await AdvanceOnlineAsync(agent, TimeSpan.FromSeconds(60));
+            Assert.Equal("ended", await StateAsync(id));
+            Assert.Equal(3_500_000, await Players.BalanceAsync(Server, player.Id));
+        }
+        finally
+        {
+            await Players.ExecuteAsync(Server, "UPDATE clubs SET settings = settings - 'limits'");
+        }
+    }
+
+    [Fact]
     public async Task Off_by_default_the_session_ends_with_money_left()
     {
         var (agent, player) = await Players.SignedInAsync(Server, balance: 1_200_000);

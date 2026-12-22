@@ -48,9 +48,9 @@ public sealed class SessionTickWorker(
             // ponytail: 100 per tick and all open postpaid re-read each second; page by ends_at/id if a club outgrows it.
             var open = (await c.QueryAsync<TickRow>(
                 """
-                SELECT s.*, p.last_heartbeat_at, w.main_balance, w.bonus_balance, t.settled, u.transient, cl.time_zone, cl.settings::text AS club_settings
+                SELECT s.*, p.last_heartbeat_at, w.main_balance, w.bonus_balance, t.settled, u.transient, tf.is_package, cl.time_zone, cl.settings::text AS club_settings
                 FROM sessions s JOIN pcs p ON p.id = s.pc_id JOIN wallets w ON w.user_id = s.user_id
-                JOIN users u ON u.id = s.user_id JOIN clubs cl ON cl.id = s.club_id
+                JOIN users u ON u.id = s.user_id JOIN clubs cl ON cl.id = s.club_id JOIN tariffs tf ON tf.id = s.tariff_id
                 CROSS JOIN LATERAL (SELECT coalesce(p.last_heartbeat_at > @fresh AND coalesce((p.last_heartbeat->>'offlineQueue')::int, 0) = 0, false) AS settled) t
                 WHERE s.state <> 'ended'
                   AND ((t.settled AND s.state IN ('active', 'locked', 'ending') AND (NOT s.is_prepaid OR s.ends_at <= @now))
@@ -355,13 +355,14 @@ public sealed class SessionTickWorker(
     /// <summary>
     /// Extends a prepaid session that ran out by the club's <c>limits.autoExtendMinutes</c>, through the same
     /// <see cref="SessionService.ExtendAsync"/> as the cashier (rules, price, charge, <c>extendSession</c> to the agent).
-    /// A refusal — balance short, tariff window, curfew, maintenance, the tariff's maximum — is rolled back to a savepoint
+    /// Never a package session (D-130): it would buy the whole package again, not these minutes, and nothing of it comes
+    /// back. A refusal — balance short, tariff window, curfew, maintenance, the tariff's maximum — is rolled back to a savepoint
     /// and the session ends as before.
     /// </summary>
     private async Task<bool> AutoExtendAsync(NpgsqlConnection c, NpgsqlTransaction tx, TickRow s, SessionEffects effects)
     {
         var minutes = ClubPricing.Parse(s.TimeZone, s.ClubSettings).AutoExtendMinutes;
-        if (minutes <= 0)
+        if (minutes <= 0 || s.IsPackage)
         {
             return false;
         }
@@ -402,6 +403,9 @@ public sealed class SessionTickWorker(
 
         /// <summary>A temporary guest account: signed out when its session ends here (D-28).</summary>
         public bool Transient { get; init; }
+
+        /// <summary>The session's tariff is a package.</summary>
+        public bool IsPackage { get; init; }
 
         /// <summary>The club's zone and settings (<c>limits.autoExtendMinutes</c>).</summary>
         public string TimeZone { get; init; } = "Asia/Tashkent";
