@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using ClubShell.Agent.Users;
 using ClubShell.Contracts.Games;
 using ClubShell.Contracts.Ipc;
 using ClubShell.Core.Abstractions;
@@ -85,6 +86,9 @@ public abstract class LauncherBase : IGameLauncher
     /// <summary>Logger of the concrete launcher.</summary>
     protected ILogger Logger { get; }
 
+    /// <summary>Why <paramref name="exe"/> must not be started with administrator rights; <see langword="null"/> when it may.</summary>
+    protected virtual string? AdminRefusal(string exe) => GameImages.AdminRefusal(exe, ProfilesRoot);
+
     /// <inheritdoc />
     public virtual Task<bool> IsAvailableAsync(CancellationToken cancellationToken) =>
         Task.FromResult(Detector.ResolveLauncherExe(Launcher) is not null);
@@ -137,7 +141,7 @@ public abstract class LauncherBase : IGameLauncher
 
         // «Запускать с правами администратора» (the owner's, per game): never for an executable a player could replace.
         bool elevated = GameImages.ElevationOf(resolved) == GameElevationMode.Administrator;
-        if (elevated && GameImages.AdminRefusal(command.Exe, ProfilesRoot) is { } refusal)
+        if (elevated && AdminRefusal(command.Exe) is { } refusal)
         {
             Logger.LogError("{Launcher}: {Title} is not started with administrator rights: {Reason}", Launcher, game.Title, refusal);
             return LaunchResult.Failure(IpcError.GameLaunchFailed("elevation", refusal), startedAt, leaseId);
@@ -501,17 +505,35 @@ public abstract class LauncherBase : IGameLauncher
 [SupportedOSPlatform("windows")]
 public sealed class ExeLauncher : LauncherBase
 {
+    private readonly IKioskFileAccess _files;
+
     /// <summary>Creates the launcher.</summary>
-    public ExeLauncher(ProcessLauncher processes, ProcessKiller killer, ProcessWatcher watcher, GameDetector detector, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<ExeLauncher> logger)
-        : base(processes, killer, watcher, detector, settings, clock, logger)
-    {
-    }
+    public ExeLauncher(ProcessLauncher processes, ProcessKiller killer, ProcessWatcher watcher, GameDetector detector, IKioskFileAccess files, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<ExeLauncher> logger)
+        : base(processes, killer, watcher, detector, settings, clock, logger) => _files = files;
 
     /// <inheritdoc />
     public override LauncherType Launcher => LauncherType.Exe;
 
     /// <inheritdoc />
     public override Task<bool> IsAvailableAsync(CancellationToken cancellationToken) => Task.FromResult(true);
+
+    /// <inheritdoc />
+    protected override string? AdminRefusal(string exe)
+    {
+        if (base.AdminRefusal(exe) is { } refusal)
+        {
+            return refusal;
+        }
+
+        try
+        {
+            return _files.Run(() => AdminExecutable.Refusal(exe));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"it could not be checked that players cannot replace {exe}: {ex.Message}";
+        }
+    }
 
     /// <inheritdoc />
     protected override LaunchCommand? BuildCommand(Game game, LaunchRequest request, LaunchContext context)

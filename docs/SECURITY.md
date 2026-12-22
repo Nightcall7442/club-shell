@@ -179,14 +179,15 @@ boundary protected is "kiosk user vs. machine", not "administrator vs. machine".
 | `clubshell-shell.exe` | kiosk user | no privileged API; every OS effect is an IPC request the Agent validates |
 | Kiosk user | local, `BUILTIN\Users` only (`LocalUserManager.AddToGroup` refuses `Administrators`; an existing account of that name in a privileged group is refused, `shell.kioskUser.removeFromPrivilegedGroups`), `UserCannotChangePassword`, random 24-char password rotated on start | cannot read `secure\`, `agent.json` is read-only for it, `logs\` append only |
 | Games | kiosk user, inside a `JobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) | tree-killed on exit / session end; `processAllowlist` kills anything else in the kiosk session |
-| Fallback overlay | SYSTEM in the interactive session (`ProcessAsUser.RunAsSystemInSession`) | documented as the only SYSTEM process the player can see; never player-facing programs |
+| Games marked «Запускать с правами администратора» | administrator or SYSTEM | only an exe the kiosk user can neither write nor replace (`AdminExecutable`, GAME_LAUNCHERS.md §3.7); a default `D:\Games` is refused |
+| Fallback overlay | SYSTEM in the interactive session (`ProcessAsUser.RunAsSystemInSession`) | apart from the games above the only SYSTEM process the player can see |
 
 The Agent is SYSTEM and works in folders the player controls. A junction there needs no right to create and can appear
 between any check and the use, so a path under such a folder is never trusted:
 
 | Work | How |
 |------|-----|
-| Player settings (`SettingsBundle`), cloud saves (`CloudSaveBundle`) | on the player's side with the kiosk user's rights (`IKioskFileAccess`, a logon of the kiosk account the Agent makes itself, so it works with nobody logged on); the zip stays in the Agent's folder and is opened by the Agent. No kiosk logon → nothing is touched |
+| Player settings (`SettingsBundle`), cloud saves (`CloudSaveBundle`), launcher files of a pooled account (`ProfileFiles`) | on the player's side with the kiosk user's rights (`IKioskFileAccess`, a logon of the kiosk account the Agent makes itself, so it works with nobody logged on); the zip stays in the Agent's folder and is opened by the Agent. No kiosk logon → nothing is touched |
 | Redirected folders (`FolderRedirect`), cache cleaning and profile deletion (`ProfileReset`) | `NoFollowDirectory`: each directory is opened relative to its parent's handle without following links; listing, deleting and setting rights go through those handles. A link in place of a folder is removed, never its target |
 | Rights of the redirected folders | `<root>\ClubShell\Users\<user>`: the user may read only; `Documents`, `Desktop`, … inside: everything within is theirs, the folder itself cannot be renamed, deleted or given other rights. Set at every Agent start, so folders of agents up to 1.0.34 (which gave the user full control of the parent) are corrected |
 

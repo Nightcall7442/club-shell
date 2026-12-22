@@ -168,6 +168,39 @@ public sealed class CatalogOwnerGamesTests(ExampleCatalogFixture server) : IClas
     }
 
     /// <summary>
+    /// A PC that would not give administrator rights to an exe the players can replace: the card carries the PC's reason
+    /// until the game starts there.
+    /// </summary>
+    [Fact]
+    public async Task A_refused_start_with_administrator_rights_shows_its_reason_until_the_game_starts()
+    {
+        var owner = await LoginAsync(server, OwnerPin);
+        var (status, body) = await SendRawAsync(HttpMethod.Post, "/games", owner, new { title = "ICCup admin", launcher = "exe", exePath = @"G:\Warcraft 3\iCCup Launcher.exe", runAsAdmin = true });
+        Assert.Equal(200, status);
+        var id = body.GetProperty("game").GetProperty("id").GetGuid();
+        server.Clock.Advance(TimeSpan.FromSeconds(5));
+        var agent = await TestAgent.CreateAsync(server);
+        object Launch(object result) => new
+        {
+            sessionId = Guid.NewGuid(), userId = Guid.NewGuid(), result, durationMs = 120, launcher = "exe",
+            antiCheat = new { kind = "none", ok = true }, phase = "launch",
+        };
+
+        await Players.ReadAsync(await agent.PostAsync($"/api/v1/games/{id}/launch-report", Launch(new
+        {
+            ok = false, startedAt = DateTimeOffset.UtcNow,
+            error = new { code = "gameLaunchFailed", message = "players can replace it: icacls", details = new { stage = "elevation" } },
+        })), 204);
+        var card = await CardAsync(owner, id);
+        Assert.Equal("players can replace it: icacls", card.GetProperty("adminRefusal").GetProperty("reason").GetString());
+        Assert.Equal(JsonValueKind.Null, card.GetProperty("elevationFailure").ValueKind);
+
+        server.Clock.Advance(TimeSpan.FromSeconds(5));
+        await Players.ReadAsync(await agent.PostAsync($"/api/v1/games/{id}/launch-report", Launch(new { ok = true, pid = 4242, startedAt = DateTimeOffset.UtcNow })), 204);
+        Assert.Equal(JsonValueKind.Null, (await CardAsync(owner, id)).GetProperty("adminRefusal").ValueKind);
+    }
+
+    /// <summary>
     /// D-117: a game whose newest exit came right after its start ("it starts, then an error comes up and it quits") is
     /// flagged on its card with the PC, how long it ran and the exit code; a later normal game clears it, and so does a
     /// save of the card.
