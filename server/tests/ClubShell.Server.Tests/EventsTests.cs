@@ -199,6 +199,26 @@ public sealed class EventsTests(LongClockServerFixture server) : LedgerCheckedTe
         Assert.Equal((3 * 3600) - 630, (await CurrentAsync(agent)).GetProperty("secondsLeft").GetInt32());
     }
 
+    /// <summary>D-141, the other way round: the event came first, then the agent (restarted since) sends the player's retry online.</summary>
+    [Fact]
+    public async Task An_online_retry_of_an_extension_already_booked_offline_is_not_charged_again()
+    {
+        var (agent, player) = await Players.SignedInAsync(Server);
+        var (_, created) = await Players.StartAsync(agent, player);
+        var id = created.GetProperty("id").GetGuid();
+        var key = Guid.NewGuid();
+        var cost = new { amount = 1_200_000, currency = "UZS" };
+        await PostAsync(agent, id, Guid.NewGuid(), ("extended", Server.Clock.GetUtcNow(), new { minutes = 60, cost, idempotencyKey = key }));
+        Assert.Equal(7_600_000, await Players.BalanceAsync(Server, player.Id));
+
+        var retried = await Players.ReadAsync(await agent.PostAsync($"/api/v1/sessions/{id}/extend", new { minutes = 60 }, key), 200);
+        Assert.Equal(7200, retried.GetProperty("secondsLeft").GetInt32());
+        Assert.Equal(7_600_000, await Players.BalanceAsync(Server, player.Id));
+
+        await Players.ReadAsync(await agent.PostAsync($"/api/v1/sessions/{id}/extend", new { minutes = 60 }, Guid.NewGuid()), 200);
+        Assert.Equal(6_400_000, await Players.BalanceAsync(Server, player.Id));
+    }
+
     /// <summary>D-141: a free purchase has no ledger row; its key is kept with its record.</summary>
     [Fact]
     public async Task A_free_extension_is_not_added_twice_and_a_switched_tariff_is_priced_as_such()

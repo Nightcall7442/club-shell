@@ -731,7 +731,7 @@ public sealed class SessionService(
     /// of charging again (§5.6). Both are <c>extend = online</c> in the charge's meta, so a late agent <c>extended</c> event
     /// for the same minutes is not charged twice (§5.12). The tick's auto-extension (<paramref name="notifyAgent"/>, no
     /// staff) queues the same command: the PC did not ask for it. <paramref name="key"/> is the agent's <c>Idempotency-Key</c>,
-    /// kept with the purchase: a late <c>extended</c> event with the same key is this purchase (D-141).
+    /// kept with the purchase: an <c>extended</c> event with the same key, before or after, is this purchase (D-141).
     /// </summary>
     public async Task<(Session Session, long Charged)> ExtendAsync(
         NpgsqlConnection c, NpgsqlTransaction tx, Guid sessionId, Guid userId, Guid pcId, int minutes, Guid? tariffId, SessionEffects effects,
@@ -747,6 +747,12 @@ public sealed class SessionService(
         if (s.Ended)
         {
             throw NotActive(s.ToWire(now));
+        }
+
+        // The agent already applied this very purchase offline and its event is here (it restarted since, D-141).
+        if (key is { } bought && await ExtensionBookedAsync(c, tx, s.Id, bought))
+        {
+            return (s.ToWire(now), 0);
         }
 
         var club = await ClubAsync(c, tx, s.ClubId);
@@ -988,17 +994,14 @@ public sealed class SessionService(
                 // An online extend whose answer the agent lost is applied locally and queued as this event: the charge the
                 // server already took is not taken twice. Told by the agent's Idempotency-Key (D-141); an older agent sends none:
                 // the same minutes around that time (the agent's clock, 2 min).
-                if (await c.ExecuteScalarAsync<bool>(
-                        extended.IdempotencyKey is not null
-                            ? """
-                              SELECT EXISTS (SELECT 1 FROM ledger_entries WHERE session_id = @Id AND type = 'charge' AND meta->>'idempotencyKey' = @key)
-                                  OR EXISTS (SELECT 1 FROM session_events WHERE session_id = @Id AND type = 'freeTime' AND data->>'idempotencyKey' = @key)
-                              """
-                            : """
-                              SELECT EXISTS (SELECT 1 FROM ledger_entries WHERE session_id = @Id AND type = 'charge' AND meta->>'extend' = 'online'
-                                             AND (meta->'quote'->>'minutes')::int = @minutes AND created_at BETWEEN @from AND @to)
-                              """,
-                        new { s.Id, minutes, key = extended.IdempotencyKey?.ToString(), from = t.AddMinutes(-2), to = t.AddMinutes(2) }, tx))
+                if (extended.IdempotencyKey is { } bought
+                    ? await ExtensionBookedAsync(c, tx, s.Id, bought)
+                    : await c.ExecuteScalarAsync<bool>(
+                        """
+                        SELECT EXISTS (SELECT 1 FROM ledger_entries WHERE session_id = @Id AND type = 'charge' AND meta->>'extend' = 'online'
+                                       AND (meta->'quote'->>'minutes')::int = @minutes AND created_at BETWEEN @from AND @to)
+                        """,
+                        new { s.Id, minutes, from = t.AddMinutes(-2), to = t.AddMinutes(2) }, tx))
                 {
                     return false;
                 }
@@ -1147,6 +1150,15 @@ public sealed class SessionService(
     private static ApiException InsufficientFunds(long required, long available) =>
         new(StatusCodes.Status402PaymentRequired, ErrorCode.InsufficientFunds, "Balance too low",
             new { required = Money.Uzs(required), available = Money.Uzs(available) });
+
+    /// <summary>Whether the extension bought with <paramref name="key"/> is on the session already: a charge, or a free one's record (D-141). Under the session's lock.</summary>
+    private static Task<bool> ExtensionBookedAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid sessionId, Guid key) =>
+        c.ExecuteScalarAsync<bool>(
+            """
+            SELECT EXISTS (SELECT 1 FROM ledger_entries WHERE session_id = @sessionId AND type = 'charge' AND meta->>'idempotencyKey' = @key)
+                OR EXISTS (SELECT 1 FROM session_events WHERE session_id = @sessionId AND type = 'freeTime' AND data->>'idempotencyKey' = @key)
+            """,
+            new { sessionId, key = key.ToString() }, tx);
 
     /// <summary>
     /// A purchase that cost nothing (a zero price, a 100 % discount) writes no ledger row, so its minutes are kept as a
