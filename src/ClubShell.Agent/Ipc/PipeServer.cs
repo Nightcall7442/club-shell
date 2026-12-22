@@ -86,8 +86,14 @@ public sealed class IpcEventBridge :
     private int _kioskLock = KioskLockUnknown;
     private Guid? _signedIn;
 
-    /// <summary>The lock in force is the time-up one: a sign-in opens it, unlike a lock the cash desk or a power command set.</summary>
-    private volatile bool _opensOnSignIn;
+    /// <summary>The lock in force was set while a session was open: it is that session's.</summary>
+    private volatile bool _lockOfSession;
+
+    /// <summary>
+    /// The lock in force is left from a session that is over (the time-up lock, the desk's lock of that session): a sign-in
+    /// opens it, and a Shell started afterwards does not take it. A free PC the cash desk locked stays the desk's.
+    /// </summary>
+    private volatile bool _lockOutlived;
 
     private const int KioskLockUnknown = -1;
 
@@ -125,11 +131,14 @@ public sealed class IpcEventBridge :
 
     /// <summary>
     /// The last <c>shell.command{lock|unlock}</c> published, whether or not a Shell was connected to take it
-    /// (<c>auth.status.kioskLocked</c>); <see langword="null"/> when none was since the Agent started.
+    /// (<c>auth.status.kioskLocked</c>); <see langword="null"/> when none was since the Agent started, or when the lock is
+    /// left from a session that is over: the Shell that took it keeps it, but the one the profile reset starts for the next
+    /// player must come up open, or nobody could sign in there.
     /// </summary>
     public bool? KioskLocked => Volatile.Read(ref _kioskLock) switch
     {
         KioskLockUnknown => null,
+        1 when _lockOutlived => null,
         int locked => locked == 1,
     };
 
@@ -145,8 +154,10 @@ public sealed class IpcEventBridge :
         if (payload is ShellCommand { Command: ShellCommandKind.Lock or ShellCommandKind.Unlock } command)
         {
             // Before the event goes out: an auth.status answered after it never carries the older state.
-            _opensOnSignIn = false;
-            Volatile.Write(ref _kioskLock, command.Command == ShellCommandKind.Lock ? 1 : 0);
+            bool locks = command.Command == ShellCommandKind.Lock;
+            _lockOutlived = false;
+            _lockOfSession = locks && _services.GetService<ISessionService>()?.State.IsOpen() == true;
+            Volatile.Write(ref _kioskLock, locks ? 1 : 0);
         }
 
         return PublishAsync(IpcEnvelope.Event(eventName, payload, _clock.UtcNow), cancellationToken);
@@ -208,13 +219,14 @@ public sealed class IpcEventBridge :
     {
         ArgumentNullException.ThrowIfNull(ended);
         await PublishAsync(IpcMessages.Events.SessionEnded, ended, cancellationToken).ConfigureAwait(false);
+        bool outlived = !IsLocked || _lockOfSession || _lockOutlived;
         if (ended.Reason == SessionEndReason.TimeUp)
         {
             // IPC_PROTOCOL.md §9.2: session.ended{timeUp} → shell.command{lock}. On a PC the desk has locked it stays the desk's.
-            bool alreadyLocked = KioskLocked == true && !_opensOnSignIn;
             await PublishAsync(IpcMessages.Events.ShellCommand, ShellCommand.Of(ShellCommandKind.Lock, new LockCommand("timeUp", null), Guid.NewGuid()), cancellationToken).ConfigureAwait(false);
-            _opensOnSignIn = !alreadyLocked;
         }
+
+        _lockOutlived = outlived && IsLocked;
     }
 
     // ---- IGameEventSink / IPolicyEventSink / IPowerNotifier ---------------------------------
@@ -388,7 +400,7 @@ public sealed class IpcEventBridge :
         if (user != _signedIn)
         {
             _signedIn = user;
-            if (user is not null && _opensOnSignIn)
+            if (user is not null && _lockOutlived)
             {
                 // Completes synchronously: publishing only queues the event.
                 _ = ReleaseKioskLockAsync("signed in", CancellationToken.None);
@@ -396,13 +408,16 @@ public sealed class IpcEventBridge :
         }
     }
 
+    private bool IsLocked => Volatile.Read(ref _kioskLock) == 1;
+
     /// <summary>
-    /// A new session opens a PC left sealed; a sign-in opens only the time-up lock: a player signs in by phone too, with a
-    /// code photographed earlier, and the desk's lock of a free PC is the desk's to take off. A locked session stays locked.
+    /// A new session opens a PC left sealed; a sign-in opens only a lock left from a session that is over: a
+    /// player signs in by phone too, with a code photographed earlier, and the desk's lock of a free PC is the desk's to
+    /// take off. A locked session stays locked.
     /// </summary>
     private ValueTask ReleaseKioskLockAsync(string why, CancellationToken cancellationToken)
     {
-        if (KioskLocked != true || _services.GetService<ISessionService>()?.State == SessionState.Locked)
+        if (!IsLocked || _services.GetService<ISessionService>()?.State == SessionState.Locked)
         {
             return ValueTask.CompletedTask;
         }

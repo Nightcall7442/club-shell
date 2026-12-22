@@ -28,13 +28,14 @@ describe('ExtendKey', () => {
     assert.equal(key.take('s', 30, 't'), 'k1');
   });
 
-  it('a success or a refusal ends the purchase', () => {
+  it('a success ends the purchase, a refusal keeps the key: the server may have taken the money before it', () => {
     const { key } = keys();
     key.take('s', 30, 't');
     key.done();
     assert.equal(key.take('s', 30, 't'), 'k2');
-    assert.equal(key.failed({ code: 'insufficientFunds' }), false);
-    assert.equal(key.take('s', 30, 't'), 'k3');
+    assert.equal(key.failed({ code: 'timeout' }), true);
+    assert.equal(key.failed({ code: 'policyDenied' }), false);
+    assert.equal(key.take('s', 30, 't'), 'k2');
   });
 
   it('another amount, tariff or session, and a press long after, is another purchase', () => {

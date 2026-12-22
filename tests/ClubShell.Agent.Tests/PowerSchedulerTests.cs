@@ -73,10 +73,10 @@ public sealed class PowerSchedulerTests
         idle.Idle.Returns(TimeSpan.FromHours(9));
         var users = new ShellUserContext();
         using var maintenance = new AdminMaintenance(clock, NullLogger<AdminMaintenance>.Instance);
-        var dispatcher = new MessageDispatcher([], clock, NullLogger<MessageDispatcher>.Instance);
+        var dispatcher = new MessageDispatcher([], clock, NullLogger<MessageDispatcher>.Instance, users);
         dispatcher.RegisterNoPayload(IpcMessages.Auth.Login, (_, _) => Task.FromResult("refused"), IpcAuthLevel.None);
         using var commands = new PowerCommands(new PowerControl(NullLogger<PowerControl>.Instance, clock), sessions, Substitute.For<IPowerNotifier>(), settings, clock, NullLogger<PowerCommands>.Instance);
-        using var scheduler = new PowerScheduler(commands, sessions, idle, Substitute.For<IPolicyEnforcer>(), settings, clock, NullLogger<PowerScheduler>.Instance, users, maintenance, dispatcher);
+        using var scheduler = new PowerScheduler(commands, sessions, idle, Substitute.For<IPolicyEnforcer>(), settings, clock, NullLogger<PowerScheduler>.Instance, users, maintenance);
 
         TimeSpan IdleAfter(double minutes)
         {

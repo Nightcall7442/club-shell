@@ -8,8 +8,9 @@ export const EXTEND_KEY_HOLD_MS = 150_000;
 
 /**
  * The idempotency key of buying time. A press whose answer never came (the Shell stops waiting after 15 s, the Agent goes on)
- * keeps its key, so pressing again asks about the same purchase instead of paying twice; an answer, a refusal included,
- * ends the purchase. Other minutes, another tariff or another session is another purchase.
+ * keeps its key, so pressing again asks about the same purchase instead of paying twice. A refusal keeps it too: it may be the
+ * Agent's own after the server took the money without an answer, and a refused key buys as a new one would. Other minutes, another tariff or another
+ * session is another purchase.
  */
 export class ExtendKey {
   private held: { what: string; key: string; at: number } | null = null;
@@ -34,12 +35,8 @@ export class ExtendKey {
     this.held = null;
   }
 
-  /** The purchase failed; `true` when nobody knows whether it went through — the key is kept, the session is worth re-reading. */
+  /** The purchase failed; `true` when nobody knows whether it went through — the session is worth re-reading. */
   failed(error: unknown): boolean {
-    if (isRefusal(error)) {
-      this.held = null;
-      return false;
-    }
-    return true;
+    return !isRefusal(error);
   }
 }

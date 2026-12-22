@@ -42,6 +42,8 @@ pub trait Backend: Send + Sync {
     fn read_mouse(&self) -> CmdResult<MouseState>;
     fn write_mouse(&self, next: &MouseState, current: &MouseState) -> CmdResult<()>;
     fn audio_defaults(&self) -> CmdResult<AudioDefaults>;
+    /// Ids of the outputs that can be the default now.
+    fn audio_outputs(&self) -> CmdResult<Vec<String>>;
     fn set_audio_defaults(&self, wanted: &AudioDefaults, current: &AudioDefaults) -> CmdResult<()>;
 }
 
@@ -59,6 +61,11 @@ impl Backend for NativeBackend {
 
     fn audio_defaults(&self) -> CmdResult<AudioDefaults> {
         super::audio::native::defaults()
+    }
+
+    fn audio_outputs(&self) -> CmdResult<Vec<String>> {
+        let outputs = super::audio::native::list()?;
+        Ok(outputs.devices.into_iter().map(|d| d.id).collect())
     }
 
     fn set_audio_defaults(&self, wanted: &AudioDefaults, current: &AudioDefaults) -> CmdResult<()> {
@@ -216,7 +223,19 @@ impl Tracker {
         if current == *club {
             return Ok(());
         }
-        self.backend.set_audio_defaults(club, &current)
+        // An output that is gone (unplugged, replaced) cannot be put back: not a restore that stays due for ever.
+        let outputs = self.backend.audio_outputs()?;
+        let there = |id: &Option<String>| id.clone().filter(|id| outputs.contains(id));
+        let wanted = AudioDefaults {
+            console: there(&club.console),
+            multimedia: there(&club.multimedia),
+            communications: there(&club.communications),
+        };
+        if wanted == AudioDefaults::default() {
+            tracing::info!("the club's audio output is gone; the current one stays");
+            return Ok(());
+        }
+        self.backend.set_audio_defaults(&wanted, &current)
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -304,6 +323,8 @@ pub(super) mod tests {
         pub writes: Mutex<u32>,
         /// The audio service refuses to switch the output.
         pub audio_stuck: Mutex<bool>,
+        /// The club's speakers were unplugged.
+        pub speakers_gone: Mutex<bool>,
     }
 
     impl Backend for Arc<FakePc> {
@@ -321,6 +342,12 @@ pub(super) mod tests {
 
         fn audio_defaults(&self) -> CmdResult<AudioDefaults> {
             Ok(self.audio.lock().clone())
+        }
+
+        fn audio_outputs(&self) -> CmdResult<Vec<String>> {
+            let mut outputs = vec!["speakers".to_owned(), "headphones".to_owned()];
+            outputs.retain(|id| id != "speakers" || !*self.speakers_gone.lock());
+            Ok(outputs)
         }
 
         fn set_audio_defaults(
@@ -501,6 +528,20 @@ pub(super) mod tests {
         assert_eq!(*pc.audio.lock(), AudioDefaults::all("speakers"));
         assert!(!next.is_dirty() && !file.exists());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn an_output_that_is_gone_does_not_keep_the_restore_due() {
+        let pc = pc();
+        let tracker = Tracker::new(Box::new(Arc::clone(&pc)), None, 5_000, 1);
+        tracker.start();
+        player_changes(&tracker);
+        let chosen = pc.audio.lock().clone();
+        *pc.speakers_gone.lock() = true;
+        assert!(tracker.restore("logout"));
+        assert!(!tracker.is_dirty());
+        assert_eq!(*pc.audio.lock(), chosen);
+        assert_eq!(*pc.mouse.lock(), Some(CLUB));
     }
 
     #[test]

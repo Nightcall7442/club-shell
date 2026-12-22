@@ -63,6 +63,13 @@ public sealed class ShellUserContext
     private ConnectivityState _mode;
     private Balance? _balance;
     private TaskCompletionSource? _signingOut;
+    private int _signInAttempts;
+
+    /// <summary>How many times a player tried to sign in or register at this PC (someone is at it, whatever the answer was).</summary>
+    public int SignInAttempts => Volatile.Read(ref _signInAttempts);
+
+    /// <summary>Counts one more of <see cref="SignInAttempts"/>.</summary>
+    public void NoteSignInAttempt() => Interlocked.Increment(ref _signInAttempts);
 
     /// <summary>Raised after every change (login, refresh, logout).</summary>
     public event EventHandler? Changed;
@@ -324,16 +331,17 @@ public sealed class MessageDispatcher
     private readonly Dictionary<string, HandlerDescriptor> _handlers = new(StringComparer.Ordinal);
     private readonly IClock _clock;
     private readonly ILogger<MessageDispatcher> _logger;
-    private int _signInAttempts;
+    private readonly ShellUserContext? _users;
 
     /// <summary>Creates the dispatcher and lets every group register its handlers.</summary>
-    public MessageDispatcher(IEnumerable<IIpcHandlerGroup> groups, IClock clock, ILogger<MessageDispatcher> logger)
+    public MessageDispatcher(IEnumerable<IIpcHandlerGroup> groups, IClock clock, ILogger<MessageDispatcher> logger, ShellUserContext? users = null)
     {
         ArgumentNullException.ThrowIfNull(groups);
         ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(logger);
         _clock = clock;
         _logger = logger;
+        _users = users;
         foreach (IIpcHandlerGroup group in groups)
         {
             group.Register(this);
@@ -345,9 +353,6 @@ public sealed class MessageDispatcher
             _logger.LogWarning("IPC requests without a handler: {Names}", string.Join(", ", missing));
         }
     }
-
-    /// <summary>How many times a player tried to sign in or register at this PC (someone is at it, whatever the answer was).</summary>
-    public int SignInAttempts => Volatile.Read(ref _signInAttempts);
 
     /// <summary>Registered request names.</summary>
     public IReadOnlyCollection<string> Names => _handlers.Keys;
@@ -422,7 +427,7 @@ public sealed class MessageDispatcher
 
         if (request.Name is IpcMessages.Auth.Login or IpcMessages.Auth.Register)
         {
-            Interlocked.Increment(ref _signInAttempts);
+            _users?.NoteSignInAttempt();
         }
 
         long started = _clock.GetTimestamp();

@@ -51,7 +51,6 @@ public sealed class PowerScheduler : BackgroundService
     private readonly ILogger<PowerScheduler> _logger;
     private readonly ShellUserContext _users;
     private readonly AdminMaintenance _maintenance;
-    private readonly MessageDispatcher _ipc;
     private DateOnly? _lastScheduledDate;
     private bool _deferralLogged;
 
@@ -63,7 +62,7 @@ public sealed class PowerScheduler : BackgroundService
     private int _signInAttempts;
 
     /// <summary>Creates the scheduler.</summary>
-    public PowerScheduler(PowerCommands commands, ISessionService sessions, IIdleMonitor idle, IPolicyEnforcer policies, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<PowerScheduler> logger, ShellUserContext users, AdminMaintenance maintenance, MessageDispatcher ipc)
+    public PowerScheduler(PowerCommands commands, ISessionService sessions, IIdleMonitor idle, IPolicyEnforcer policies, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<PowerScheduler> logger, ShellUserContext users, AdminMaintenance maintenance)
     {
         ArgumentNullException.ThrowIfNull(commands);
         ArgumentNullException.ThrowIfNull(sessions);
@@ -74,7 +73,6 @@ public sealed class PowerScheduler : BackgroundService
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(users);
         ArgumentNullException.ThrowIfNull(maintenance);
-        ArgumentNullException.ThrowIfNull(ipc);
         _commands = commands;
         _sessions = sessions;
         _idle = idle;
@@ -84,7 +82,6 @@ public sealed class PowerScheduler : BackgroundService
         _logger = logger;
         _users = users;
         _maintenance = maintenance;
-        _ipc = ipc;
         _startedLocal = clock.LocalNow.DateTime;
         _lastUse = clock.Provider.GetTimestamp();
     }
@@ -135,7 +132,7 @@ public sealed class PowerScheduler : BackgroundService
     /// </summary>
     public TimeSpan MeasureIdle()
     {
-        var attempts = _ipc.SignInAttempts;
+        var attempts = _users.SignInAttempts;
         if (_sessions.State.IsOpen() || _users.IsAuthenticated || _maintenance.IsActive || attempts != _signInAttempts)
         {
             _signInAttempts = attempts;

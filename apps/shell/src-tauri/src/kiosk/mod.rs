@@ -645,6 +645,17 @@ impl Kiosk {
             self.window.lower();
         }
         self.keyboard.set_admin_prompt(open);
+        if !open && self.is_locked() {
+            // The lock screen back in front: the page behind it takes no input.
+            let mut result = self.overlay.show(OverlayKind::Lock, None, None);
+            if !self.is_locked() {
+                // Unlocked meanwhile, and its hide may have come before this show.
+                result = self.overlay.unlock();
+            }
+            if let Err(e) = result {
+                tracing::warn!(error = %e, "lock overlay failed");
+            }
+        }
     }
 
     // ───────────────────────────── event bridge ─────────────────────────────

@@ -686,11 +686,13 @@ Response: `{ authenticated: bool, user?: User, session?: Session, mode: Connecti
 
 - `mode` is the server link as it is now (not as it was at sign-in): a Shell (re)started while the server is down shows offline.
 - `lockedByStaff`: the session is locked from the cash desk; only the desk unlocks it (`session.unlock` → `forbidden {reason: staffLock}`), the Shell shows no PIN/password form. Absent from older agents.
-- `kioskLocked`: the PC is sealed by the last `shell.command{lock}` (the desk's lock of a session or of a free PC, the
-  time-up lock) and not unlocked since. The Agent unlocks it itself on a new session, and the time-up lock on a sign-in too (`shell.command{unlock}`),
+- `kioskLocked`: the PC is sealed by the last `shell.command{lock}` (the desk's lock of a session or of a free PC)
+  and not unlocked since. The Agent unlocks it itself on a new session (`shell.command{unlock}`),
   unless the session is still locked. The Shell asks after every `auth.hello` and after it lagged behind the events, and
   re-applies the native lock. Absent from older agents, and until this Agent process has sent a lock or an unlock
-  (a staff lock of a session is known after a restart too): the Shell leaves the lock as it is.
+  (a staff lock of a session is known after a restart too): the Shell leaves the lock as it is. Absent too once the lock's
+  session is over (the time-up lock, the desk's lock of that session): the Shell that took it keeps it until the next
+  sign-in or session, but the one started by the profile reset comes up open, so that the next player can sign in.
 - `pinSet` (when signed in): the player has an unlock PIN (`user.flags` contains `pinSet`, or one is cached on this PC); without one the unlock form opens on the password.
 
 The signed-in player survives an Agent restart while their session runs (saved protected with DPAPI, restored when the
@@ -1080,7 +1082,7 @@ t = endsAt − 1m  : event session.warning{1}
 t = endsAt       : event session.warning{0}; state → ending; Shell shows "extend?" for graceSec
 t = endsAt+grace : POST /sessions/{id}/end (or outbox) → state ended → event session.ended{timeUp}
                    → kill job object (games) → release leases → event shell.command{lock}
-next sign-in (only the time-up lock) or session → event shell.command{unlock}
+next sign-in (not under the desk's lock of a free PC) or session → event shell.command{unlock}
 ```
 
 ### 9.3 Message size / batching
