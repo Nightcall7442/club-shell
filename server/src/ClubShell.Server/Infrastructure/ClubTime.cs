@@ -26,4 +26,11 @@ public static class ClubTime
         TimeOnly.TryParseExact(hhmm, "HH:mm", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var t)
             ? (t.Hour * 60) + t.Minute
             : null;
+
+    /// <summary>
+    /// The day whose <paramref name="from"/>–<paramref name="to"/> window (minutes since midnight) <paramref name="local"/> falls
+    /// in: past midnight, the minutes after it belong to the window opened the day before.
+    /// </summary>
+    public static int WindowDay(DateTime local, int from, int to) =>
+        (int)(to < from && (local.Hour * 60) + local.Minute < to ? local.AddDays(-1) : local).DayOfWeek;
 }

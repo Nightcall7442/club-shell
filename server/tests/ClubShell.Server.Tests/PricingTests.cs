@@ -1,3 +1,4 @@
+using ClubShell.Server.Infrastructure;
 using ClubShell.Server.Sessions.Billing;
 
 namespace ClubShell.Server.Tests;
@@ -67,6 +68,20 @@ public sealed class PricingTests
             """);
         Assert.Equal(20, Pricing.Compute(Standard, 60, null, null, "VIP", SundayEveningUtc, night).DiscountPct);
         Assert.Equal(0, Pricing.Compute(Standard, 60, null, null, "Standard", SundayEveningUtc, night).DiscountPct);
+    }
+
+    /// <summary>D-133: Friday 22:00–06:00 is Friday's night — Saturday's small hours are in it, Friday's own are not.</summary>
+    [Theory]
+    [InlineData("2026-10-02T01:00", 0)]
+    [InlineData("2026-10-02T23:00", 50)]
+    [InlineData("2026-10-03T05:59", 50)]
+    [InlineData("2026-10-03T06:00", 0)]
+    [InlineData("2026-10-03T23:00", 0)]
+    public void An_overnight_happy_hour_belongs_to_the_day_it_began(string local, int discount)
+    {
+        var club = ClubPricing.Parse("Asia/Tashkent", """{"happyHours":[{"id":"n","name":"Ночь","days":[5],"from":"22:00","to":"06:00","discountPct":50,"zones":[]}]}""");
+        var at = ClubTime.Utc(DateTime.Parse(local, System.Globalization.CultureInfo.InvariantCulture), "Asia/Tashkent");
+        Assert.Equal(discount, Pricing.Compute(Standard, 60, null, null, "", at, club).DiscountPct);
     }
 
     [Fact]

@@ -636,12 +636,13 @@ function minutesOf(hhmm: string): number {
 export function activeHappyHour(zone: string, at = new Date()): HappyHour | null {
   const mins = at.getHours() * 60 + at.getMinutes();
   for (const hh of club().happyHours) {
-    if (!hh.days.includes(at.getDay())) continue;
     if (hh.zones.length > 0 && !hh.zones.some((z) => z.toLowerCase() === zone.toLowerCase())) continue;
     const from = minutesOf(hh.from);
     const to = minutesOf(hh.to);
     const inside = from <= to ? mins >= from && mins < to : mins >= from || mins < to;
-    if (inside) return hh;
+    // Past midnight, the minutes after it belong to the window opened the day before (D-133).
+    const day = to < from && mins < to ? (at.getDay() + 6) % 7 : at.getDay();
+    if (inside && hh.days.includes(day)) return hh;
   }
   return null;
 }

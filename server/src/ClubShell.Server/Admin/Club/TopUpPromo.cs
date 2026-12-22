@@ -128,11 +128,8 @@ public sealed record TopUpPromo(bool Enabled, int BonusPct, long MinAmount, int[
             return Days.Length == 0 || Days.Contains((int)local.DayOfWeek);
         }
 
-        // Past midnight, the minutes after it belong to the window opened the day before.
-        var overnight = to < from;
-        var inside = overnight ? minute >= from || minute < to : minute >= from && minute < to;
-        var day = overnight && minute < to ? (int)local.AddDays(-1).DayOfWeek : (int)local.DayOfWeek;
-        return inside && (Days.Length == 0 || Days.Contains(day));
+        var inside = to < from ? minute >= from || minute < to : minute >= from && minute < to;
+        return inside && (Days.Length == 0 || Days.Contains(ClubTime.WindowDay(local, from, to)));
     }
 
     /// <summary>The promotion's bonus percent for a top-up of <paramref name="amount"/> at <paramref name="now"/>, 0 when it does not apply.</summary>
