@@ -16,15 +16,15 @@ public sealed class MultiClubSeedTests(ExampleCatalogFixture server) : IClassFix
         var db = server.Services.GetRequiredService<NpgsqlDataSource>();
         var gamesBefore = await RowsAsync(db, "games");
         var productsBefore = await RowsAsync(db, "products");
-        Assert.NotEmpty(gamesBefore);
+        var first = Assert.Single(gamesBefore.Select(g => g.ClubId).Distinct());
         var second = await AddClubAsync(server, "Second");
 
         await ApplyAsync(db);
 
         var games = await RowsAsync(db, "games");
         var products = await RowsAsync(db, "products");
-        Assert.Equal(gamesBefore, games.Where(g => g.ClubId != second));
-        Assert.Equal(productsBefore, products.Where(p => p.ClubId != second));
+        Assert.Equal(gamesBefore, games.Where(g => g.ClubId == first));
+        Assert.Equal(productsBefore, products.Where(p => p.ClubId == first));
         Assert.Equal(gamesBefore.Select(g => g.Title), games.Where(g => g.ClubId == second).Select(g => g.Title));
         // The first club's bar also has the dev seed's products; the file's twelve are what every club gets.
         Assert.Equal(12, products.Count(p => p.ClubId == second));
