@@ -103,6 +103,13 @@ export interface SessionExtendedData {
   minutes: number;
   /** Amount charged for the extension. */
   cost: Money;
+  /** Tariff the minutes were bought on; `null` from an older Agent: the session's own. */
+  tariffId?: string | null;
+  /**
+   * `Idempotency-Key` of the `POST /sessions/{id}/extend` whose answer the Agent did not get, so the server can tell a
+   * purchase it has already charged; `null` from an older Agent.
+   */
+  idempotencyKey?: string | null;
 }
 
 /**

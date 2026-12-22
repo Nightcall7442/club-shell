@@ -636,9 +636,14 @@ public sealed record SessionEndRequest(SessionEndReason? Reason = null);
 /// <summary>Request of <c>session.extend</c> and body of <c>POST /sessions/{id}/extend</c>.</summary>
 /// <param name="Minutes">Minutes to add.</param>
 /// <param name="TariffId">Tariff to bill; defaults to the current one.</param>
+/// <param name="IdempotencyKey">
+/// IPC only: client-generated key of one purchase, forwarded as <c>Idempotency-Key</c>; a repeat with the same key is the
+/// same purchase, not a second one. <see langword="null"/> from an older Shell: every request is a purchase of its own.
+/// </param>
 public sealed record SessionExtendRequest(
     int Minutes,
-    Guid? TariffId = null);
+    Guid? TariffId = null,
+    Guid? IdempotencyKey = null);
 
 /// <summary>Request of <c>session.quote</c>: what starting <paramref name="TariffId"/> would cost the signed-in player here.</summary>
 /// <param name="TariffId">Tariff.</param>

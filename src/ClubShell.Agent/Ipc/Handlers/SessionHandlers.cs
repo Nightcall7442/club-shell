@@ -738,9 +738,14 @@ public sealed class SessionHandlers : IIpcHandlerGroup
             throw IpcError.Validation("minutes", "min").ToException();
         }
 
+        if (request.IdempotencyKey == Guid.Empty)
+        {
+            throw IpcError.Validation("idempotencyKey", "required").ToException();
+        }
+
         User user = context.RequireUser();
         RequireOwnSessionOffline(user);
-        PlaySession session = await _sessions.ExtendAsync(request.Minutes, request.TariffId, cancellationToken).ConfigureAwait(false);
+        PlaySession session = await _sessions.ExtendAsync(request.Minutes, request.TariffId, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
         await RefreshOfflineBalanceAsync(user.Id, cancellationToken).ConfigureAwait(false);
         return session;
     }

@@ -947,6 +947,11 @@ export interface SessionExtendRequest {
   minutes: number;
   /** Tariff to bill; defaults to the current one. */
   tariffId?: string | null;
+  /**
+   * IPC only: client-generated key of one purchase, forwarded as `Idempotency-Key`; a repeat with the same key is the
+   * same purchase, not a second one. `null` from an older Shell: every request is a purchase of its own.
+   */
+  idempotencyKey?: string | null;
 }
 
 /** Request of `session.lock`. */

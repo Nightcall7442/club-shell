@@ -33,8 +33,11 @@ public interface ISessionService
     /// <summary>Ends the session and settles it.</summary>
     Task<SessionEndResult> EndAsync(SessionEndReason reason, CancellationToken cancellationToken);
 
-    /// <summary>Adds <paramref name="minutes"/> (optionally switching tariff).</summary>
-    Task<Session> ExtendAsync(int minutes, Guid? tariffId, CancellationToken cancellationToken);
+    /// <summary>
+    /// Adds <paramref name="minutes"/> (optionally switching tariff). A repeat with the same
+    /// <paramref name="idempotencyKey"/> is the same purchase: it waits for the first one and adds nothing.
+    /// </summary>
+    Task<Session> ExtendAsync(int minutes, Guid? tariffId, Guid? idempotencyKey, CancellationToken cancellationToken);
 
     /// <summary>Locks the screen; the timer keeps running unless the tariff pauses on lock.</summary>
     Task<Session> LockAsync(string? reason, CancellationToken cancellationToken);

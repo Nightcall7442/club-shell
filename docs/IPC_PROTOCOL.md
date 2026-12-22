@@ -753,11 +753,17 @@ The Agent never starts a session on its own (not after a prepaid session's time 
 
 #### `session.extend` (auth: session)
 
-Request: `{ minutes: int, tariffId?: uuid }` — `tariffId` defaults to current.
+Request: `{ minutes: int, tariffId?: uuid, idempotencyKey?: uuid }` — `tariffId` defaults to current.
 Response: `Session`.
+`idempotencyKey` names one purchase: a repeat with the same key waits for the first request and returns the session as it
+is, without buying again (also when the first was applied offline), and the Agent sends it to the server as
+`Idempotency-Key`. The Shell keeps the key while the answer is missing (`timeout`, `serverUnavailable`, …) and drops it on
+success or refusal. Without a key (an older Shell) every request is a purchase.
 Errors: `sessionNotActive`, `insufficientFunds`, `validation` (exceeds `maxMinutes`), `policyDenied`, `agentOffline`,
 `notFound` (tariff unknown offline), `forbidden {reason: otherUser}` (offline: another player's session). Offline the
-price is checked against, and taken from, the cached balance as for `session.start`.
+price is checked against, and taken from, the cached balance as for `session.start`, and the limits of an offline start
+hold too: the tariff's zone, hours and `maxMinutes`, `offline.maxOfflineMinutes` (`conflict {reason: offlineUnavailable}`)
+and the minors' curfew (`policyDenied minorCurfew`); a package adds its own minutes, whatever `minutes` says.
 
 #### `session.lock` (auth: session) — Request: `{ reason?: string }` Response: `Session` (state `locked`; timer keeps running unless tariff pauses on lock). Errors: `sessionNotActive`, `forbidden {reason: guestLock}` (a guest has no PIN or password to unlock with; the idle auto-lock skips guests too), `forbidden {reason: otherUser}`.
 

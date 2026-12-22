@@ -441,7 +441,7 @@ public sealed class CommandReceiver : IServerCommandSink, IPolicyRefresh, IConfi
             return CommandAck.Success(new SessionResult(adopted));
         }
 
-        var session = await _sessions.ExtendAsync(payload.Minutes, null, cancellationToken).ConfigureAwait(false);
+        var session = await _sessions.ExtendAsync(payload.Minutes, null, command.Id, cancellationToken).ConfigureAwait(false);
         return CommandAck.Success(new SessionResult(session));
     }
 
