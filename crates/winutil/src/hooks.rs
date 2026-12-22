@@ -121,6 +121,105 @@ fn modifier_of(vk: u32) -> Option<ModifierKind> {
     }
 }
 
+/// `true` for `Ctrl`, `Alt`, `Shift` and `Win`, either side.
+pub fn is_modifier(vk: u32) -> bool {
+    modifier_of(vk).is_some()
+}
+
+/// The physical modifier keys; the index is the bit in [`Modifiers`].
+const MODIFIER_KEYS: [u32; 8] = [
+    vk::LCONTROL,
+    vk::RCONTROL,
+    vk::LMENU,
+    vk::RMENU,
+    vk::LSHIFT,
+    vk::RSHIFT,
+    vk::LWIN,
+    vk::RWIN,
+];
+
+/// A swallowed modifier still counts as held this long after its last press (auto-repeat renews it).
+const SWALLOWED_HOLD_MS: u32 = 10_000;
+
+/// The modifier keys held, each side on its own: with one bit per kind, releasing the left `Shift`
+/// forgot the right one.
+///
+/// Presses come from the hook's events, because Windows' own key state never learns of a press the
+/// filter swallowed. A release can be missed, though (`Ctrl+Alt+Del` moves the keyboard to another
+/// desktop), and the key stayed "held" until pressed again. So before every other key
+/// [`reconcile`](Self::reconcile) compares with Windows' state, which is up to date for the
+/// modifiers then: only the event being filtered is not in it yet.
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Modifiers {
+    held: u8,
+    /// Presses Windows saw too (not swallowed).
+    passed: u8,
+    /// Event time of the last swallowed press.
+    swallowed_ms: u32,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Modifiers {
+    fn bit(vk: u32) -> Option<u8> {
+        let vk = match vk {
+            vk::CONTROL => vk::LCONTROL,
+            vk::MENU => vk::LMENU,
+            vk::SHIFT => vk::LSHIFT,
+            other => other,
+        };
+        MODIFIER_KEYS
+            .iter()
+            .position(|&key| key == vk)
+            .map(|i| 1 << i)
+    }
+
+    /// Before the filter: takes the event in. `is_down` is Windows' key state (`GetAsyncKeyState`).
+    fn event(&mut self, vk: u32, key_up: bool, time_ms: u32, is_down: impl Fn(u32) -> bool) {
+        match Self::bit(vk) {
+            Some(bit) if key_up => {
+                self.held &= !bit;
+                self.passed &= !bit;
+            }
+            Some(bit) => self.held |= bit,
+            None if !key_up => self.reconcile(time_ms, is_down),
+            None => {}
+        }
+    }
+
+    /// After the filter: what became of a modifier's press.
+    fn filtered(&mut self, vk: u32, key_up: bool, time_ms: u32, action: HookAction) {
+        match (Self::bit(vk), action) {
+            (Some(bit), HookAction::Pass) if !key_up => self.passed |= bit,
+            (Some(_), HookAction::Block) if !key_up => self.swallowed_ms = time_ms,
+            _ => {}
+        }
+    }
+
+    fn reconcile(&mut self, now_ms: u32, is_down: impl Fn(u32) -> bool) {
+        for (i, &key) in MODIFIER_KEYS.iter().enumerate() {
+            let bit = 1 << i;
+            if is_down(key) {
+                self.held |= bit;
+                self.passed |= bit;
+            } else if self.passed & bit != 0
+                || now_ms.wrapping_sub(self.swallowed_ms) > SWALLOWED_HOLD_MS
+            {
+                // Released unseen; or a swallowed press nobody renewed, which Windows never saw either.
+                self.held &= !bit;
+                self.passed &= !bit;
+            }
+        }
+    }
+
+    fn holds(&self, kind: ModifierKind) -> bool {
+        MODIFIER_KEYS
+            .iter()
+            .enumerate()
+            .any(|(i, &key)| self.held & (1 << i) != 0 && modifier_of(key) == Some(kind))
+    }
+}
+
 fn modifier_from_name(token: &str) -> Option<ModifierKind> {
     match token.to_ascii_lowercase().as_str() {
         "ctrl" | "control" | "ctl" => Some(ModifierKind::Ctrl),
@@ -437,7 +536,7 @@ pub fn edge_blocker(bounds: Rect, margin: i32, corners_only: bool) -> MouseFilte
 mod imp {
     use super::*;
     use std::panic::{catch_unwind, AssertUnwindSafe};
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::thread::JoinHandle;
 
@@ -453,17 +552,13 @@ mod imp {
         WM_QUIT, WM_SYSKEYUP, WM_USER,
     };
 
+    use crate::input::is_key_down;
     use crate::{from_error, Win32Ret};
-
-    const MOD_CTRL: u32 = 1;
-    const MOD_ALT: u32 = 2;
-    const MOD_SHIFT: u32 = 4;
-    const MOD_WIN: u32 = 8;
 
     struct KeyboardState {
         filter: RwLock<KeyFilter>,
-        /// Modifier keys currently held, as observed by this hook (`MOD_*` bits).
-        mods: AtomicU32,
+        /// Modifier keys currently held, as observed by this hook.
+        mods: Mutex<Modifiers>,
     }
 
     struct MouseState {
@@ -478,29 +573,20 @@ mod imp {
     impl KeyboardState {
         fn event(&self, info: &KBDLLHOOKSTRUCT, key_up: bool) -> KeyEvent {
             let vk = info.vkCode;
-            let bit = match modifier_of(vk) {
-                Some(ModifierKind::Ctrl) => MOD_CTRL,
-                Some(ModifierKind::Alt) => MOD_ALT,
-                Some(ModifierKind::Shift) => MOD_SHIFT,
-                Some(ModifierKind::Win) => MOD_WIN,
-                None => 0,
-            };
-            let mods = if bit == 0 {
-                self.mods.load(Ordering::Relaxed)
-            } else if key_up {
-                self.mods.fetch_and(!bit, Ordering::Relaxed) & !bit
-            } else {
-                self.mods.fetch_or(bit, Ordering::Relaxed) | bit
+            let mods = {
+                let mut mods = self.mods.lock();
+                mods.event(vk, key_up, info.time, is_key_down);
+                *mods
             };
             let flags = info.flags.0;
             KeyEvent {
                 vk,
                 scan: info.scanCode,
                 flags,
-                alt: (mods & MOD_ALT != 0) || (flags & llkhf::ALTDOWN != 0),
-                ctrl: mods & MOD_CTRL != 0,
-                shift: mods & MOD_SHIFT != 0,
-                win: mods & MOD_WIN != 0,
+                alt: mods.holds(ModifierKind::Alt) || (flags & llkhf::ALTDOWN != 0),
+                ctrl: mods.holds(ModifierKind::Ctrl),
+                shift: mods.holds(ModifierKind::Shift),
+                win: mods.holds(ModifierKind::Win),
                 key_up,
             }
         }
@@ -527,7 +613,12 @@ mod imp {
                 let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
                 let msg = wparam.0 as u32;
                 let ev = state.event(info, msg == WM_KEYUP || msg == WM_SYSKEYUP);
-                if state.decide(&ev) == HookAction::Block {
+                let action = state.decide(&ev);
+                state
+                    .mods
+                    .lock()
+                    .filtered(ev.vk, ev.key_up, info.time, action);
+                if action == HookAction::Block {
                     tracing::trace!(vk = ev.vk, key_up = ev.key_up, "blocked key");
                     return LRESULT(1);
                 }
@@ -639,7 +730,7 @@ mod imp {
         pub fn install(filter: KeyFilter) -> Result<Self> {
             let state = Arc::new(KeyboardState {
                 filter: RwLock::new(filter),
-                mods: AtomicU32::new(0),
+                mods: Mutex::new(Modifiers::default()),
             });
             {
                 let mut slot = KEYBOARD.lock();
@@ -1068,5 +1159,84 @@ mod tests {
             ..ev(1, false, false, false, false)
         }
         .injected());
+    }
+
+    /// The hook as it runs: Windows' key state follows the presses that were not swallowed.
+    #[derive(Default)]
+    struct Keyboard {
+        mods: Modifiers,
+        windows: std::collections::HashSet<u32>,
+        now_ms: u32,
+    }
+
+    impl Keyboard {
+        fn key(&mut self, vk: u32, key_up: bool, action: HookAction) -> Modifiers {
+            self.now_ms = self.now_ms.wrapping_add(50);
+            let windows = &self.windows;
+            self.mods
+                .event(vk, key_up, self.now_ms, |k| windows.contains(&k));
+            let seen = self.mods;
+            self.mods.filtered(vk, key_up, self.now_ms, action);
+            if action == HookAction::Pass {
+                if key_up {
+                    self.windows.remove(&vk);
+                } else {
+                    self.windows.insert(vk);
+                }
+            }
+            seen
+        }
+    }
+
+    const A: u32 = 0x41;
+
+    #[test]
+    fn each_side_of_a_modifier_is_held_on_its_own() {
+        let mut kb = Keyboard::default();
+        kb.key(vk::LSHIFT, false, HookAction::Pass);
+        kb.key(vk::RSHIFT, false, HookAction::Pass);
+        kb.key(vk::LSHIFT, true, HookAction::Pass);
+        assert!(
+            kb.key(A, false, HookAction::Pass)
+                .holds(ModifierKind::Shift),
+            "the right one is still held"
+        );
+        kb.key(vk::RSHIFT, true, HookAction::Pass);
+        assert!(!kb
+            .key(A, false, HookAction::Pass)
+            .holds(ModifierKind::Shift));
+    }
+
+    #[test]
+    fn a_release_the_hook_missed_does_not_leave_the_key_held() {
+        // Ctrl+Alt+Del: the presses are seen, the releases happen on the secure desktop.
+        let mut kb = Keyboard::default();
+        kb.key(vk::LCONTROL, false, HookAction::Pass);
+        kb.key(vk::LMENU, false, HookAction::Pass);
+        assert!(kb.key(A, false, HookAction::Pass).holds(ModifierKind::Alt));
+        kb.windows.clear();
+        let seen = kb.key(A, false, HookAction::Pass);
+        assert!(!seen.holds(ModifierKind::Ctrl) && !seen.holds(ModifierKind::Alt));
+        // And a press missed while no hook was installed is found.
+        kb.windows.insert(vk::RCONTROL);
+        assert!(kb.key(A, false, HookAction::Pass).holds(ModifierKind::Ctrl));
+    }
+
+    #[test]
+    fn a_swallowed_modifier_counts_as_held_although_windows_never_saw_it() {
+        // Lock-all: the admin exit chord has to be recognised from swallowed keys.
+        let mut kb = Keyboard::default();
+        for vk in [vk::LCONTROL, vk::LMENU, vk::LSHIFT] {
+            kb.key(vk, false, HookAction::Block);
+        }
+        let seen = kb.key(vk::F1 + 11, false, HookAction::Block);
+        assert!(
+            seen.holds(ModifierKind::Ctrl)
+                && seen.holds(ModifierKind::Alt)
+                && seen.holds(ModifierKind::Shift)
+        );
+        // Its release was missed: it does not stay held for good.
+        kb.now_ms = kb.now_ms.wrapping_add(SWALLOWED_HOLD_MS);
+        assert!(!kb.key(A, false, HookAction::Pass).holds(ModifierKind::Ctrl));
     }
 }

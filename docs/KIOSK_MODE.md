@@ -61,6 +61,10 @@ all live in a single filter (`Shared::decide`) running on a dedicated hook threa
 (`LowLevelKeyboardHook`). The filter budget is < 1 ms: atomics, one uncontended `RwLock` read, a channel send;
 no logging or I/O.
 
+Modifiers are tracked from the hook's own events, left and right apart (Windows never learns of a swallowed press),
+and compared with `GetAsyncKeyState` before every other key, so a release the hook missed (`Ctrl+Alt+Del` moves the
+keyboard to the secure desktop) does not leave `Ctrl` or `Alt` "held" (`Modifiers` in `crates/winutil/src/hooks.rs`).
+
 Decision order per key event:
 
 | # | Check | Result |
@@ -69,7 +73,7 @@ Decision order per key event:
 | 2 | key down | `ActivityFeed.touch()` (idle detector input) |
 | 3 | hotkey match (`Hotkey.combo.matches`, filtered by `allowed_in_game` in game mode; `lock` and `callAdmin` only while a Shell window is in front) | emit `kiosk://hotkey{name, combo}` (250 ms debounce), block if `consume` |
 | 4 | dev mode | pass |
-| 5 | `lock_all` | block everything (mouse buttons/wheel too via `mouse_filter`); while the admin PIN dialog is open and the main window has the foreground, plain typing and clicks pass (`Shared::prompt_takes`) |
+| 5 | `lock_all` | block everything (mouse buttons/wheel too via `mouse_filter`) except the release of a modifier; while the admin PIN dialog is open and the main window has the foreground, plain typing and clicks pass (`Shared::prompt_takes`) |
 | 6 | `paused` | pass |
 | 7 | chord in `combos` (or `game_combos` in game mode) | block, emit `kiosk://hotkey{blocked}` at most once per second |
 | 8 | otherwise | pass |

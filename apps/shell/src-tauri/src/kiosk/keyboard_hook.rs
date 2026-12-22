@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use clubshell_protocol::pc::ExplorerPolicy;
 use clubshell_winutil::hooks::{
-    vk, BlockedCombo, HookAction, KeyEvent, KeyFilter, LowLevelKeyboardHook, LowLevelMouseHook,
-    MouseEvent, MouseFilter,
+    is_modifier, vk, BlockedCombo, HookAction, KeyEvent, KeyFilter, LowLevelKeyboardHook,
+    LowLevelMouseHook, MouseEvent, MouseFilter,
 };
 use clubshell_winutil::window::{alt_tab_combos, foreground_window, window_pid};
 use parking_lot::{Mutex, RwLock};
@@ -482,7 +482,8 @@ impl Shared {
             return HookAction::Pass;
         }
         if self.lock_all.load(Ordering::Relaxed) {
-            return if self.prompt_takes(ev) {
+            // The release of a modifier pressed before the lock goes through, or Windows keeps it held.
+            return if self.prompt_takes(ev) || (ev.key_up && is_modifier(ev.vk)) {
                 HookAction::Pass
             } else {
                 HookAction::Block
@@ -1073,6 +1074,14 @@ mod tests {
         shared.lock_all.store(true, Ordering::Relaxed);
         assert_eq!(keys(&digit), HookAction::Block);
         assert_eq!(clicks(&click), HookAction::Block);
+        assert_eq!(
+            keys(&KeyEvent {
+                key_up: true,
+                ..key(vk::LCONTROL, false, false, false, false)
+            }),
+            HookAction::Pass,
+            "a Ctrl held when the lock came is released"
+        );
 
         shared.admin_prompt.store(true, Ordering::Relaxed);
         assert_eq!(keys(&digit), HookAction::Pass);
