@@ -309,6 +309,7 @@ impl WindowGuard {
                 guard.on_event(event);
             }
         });
+        super::webview_watch::watch(&guard.window);
         guard.spawn_sweep();
         guard.spawn_hand_off_check();
         tracing::info!(

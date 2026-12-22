@@ -25,6 +25,7 @@ pub mod open_windows;
 pub mod overlay;
 pub mod switcher;
 pub mod taskbar;
+pub mod webview_watch;
 pub mod window_guard;
 
 use std::process::{Child, Command};

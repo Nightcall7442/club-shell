@@ -368,6 +368,7 @@ impl MultiMonitor {
             .visible(false)
             .shadow(false)
             .build()?;
+        super::webview_watch::watch(&window);
         apply_bounds(&window, monitor.rect)?;
         window.show()?;
         Ok(window)

@@ -191,6 +191,7 @@ impl Overlay {
         #[cfg(not(target_os = "macos"))]
         let builder = builder.transparent(true);
         let window = builder.build()?;
+        super::webview_watch::watch(&window);
         apply_bounds(&window, *self.bounds.read())?;
         tracing::info!("overlay window created");
         Ok(window)
