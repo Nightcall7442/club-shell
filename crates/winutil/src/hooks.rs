@@ -220,6 +220,87 @@ impl Modifiers {
     }
 }
 
+/// Checks at which a key was down behind the hook's back before the hook counts as gone.
+const MISSES: u32 = 3;
+
+/// Checks skipped after that, so a hook that some other program keeps bypassing is not reinstalled
+/// over and over.
+const REST_CHECKS: u32 = 30;
+
+/// Finds out that Windows dropped the keyboard hook. It does so silently when a hook answers too late
+/// too often (`LowLevelHooksTimeout`; a game taking every core is enough): the handle stays valid and
+/// no event comes any more.
+///
+/// A key that Windows has as down although the hook never saw it go down, and not one event since, is
+/// a miss. With a working hook this does not happen: it sees every press before Windows' key state
+/// does, injected ones too, and the next event of any key starts the count again.
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct HookHealth {
+    /// Keys whose last event seen was a press, by virtual-key code.
+    down: [u128; 2],
+    misses: u32,
+    rest: u32,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl HookHealth {
+    /// The keys looked at: no mouse buttons, no side-less `Shift`/`Ctrl`/`Alt` (the hook gets the
+    /// sides), no media, gamepad or reserved codes.
+    fn keys() -> impl Iterator<Item = u32> {
+        (vk::BACK..vk::SHIFT)
+            .chain(vk::PAUSE..=vk::RMENU)
+            .chain(0xBA..=0xC2)
+            .chain(0xDB..=0xDE)
+    }
+
+    fn slot(vk: u32) -> (usize, u128) {
+        let vk = vk & 0xFF;
+        ((vk / 128) as usize, 1 << (vk % 128))
+    }
+
+    /// The hook was installed while `pressed` were already down.
+    fn installed(&mut self, pressed: &[u32]) {
+        self.misses = 0;
+        for &vk in pressed {
+            let (word, bit) = Self::slot(vk);
+            self.down[word] |= bit;
+        }
+    }
+
+    fn event(&mut self, vk: u32, key_up: bool) {
+        self.misses = 0;
+        let (word, bit) = Self::slot(vk);
+        if key_up {
+            self.down[word] &= !bit;
+        } else {
+            self.down[word] |= bit;
+        }
+    }
+
+    /// Periodic check with the [`keys`](Self::keys) Windows has as down; `true` when the hook has to be
+    /// installed again.
+    fn is_gone(&mut self, pressed: &[u32]) -> bool {
+        if self.rest > 0 {
+            self.rest -= 1;
+            return false;
+        }
+        let missed = pressed.iter().any(|&vk| {
+            let (word, bit) = Self::slot(vk);
+            self.down[word] & bit == 0
+        });
+        if missed {
+            self.misses += 1;
+        }
+        if self.misses < MISSES {
+            return false;
+        }
+        self.misses = 0;
+        self.rest = REST_CHECKS;
+        true
+    }
+}
+
 fn modifier_from_name(token: &str) -> Option<ModifierKind> {
     match token.to_ascii_lowercase().as_str() {
         "ctrl" | "control" | "ctl" => Some(ModifierKind::Ctrl),
@@ -544,7 +625,9 @@ mod imp {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
         SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, HOOKPROC, KBDLLHOOKSTRUCT,
@@ -559,6 +642,7 @@ mod imp {
         filter: RwLock<KeyFilter>,
         /// Modifier keys currently held, as observed by this hook.
         mods: Mutex<Modifiers>,
+        health: Mutex<HookHealth>,
     }
 
     struct MouseState {
@@ -569,6 +653,10 @@ mod imp {
     // Uncontended parking_lot locks are a single CAS: well inside the hook budget.
     static KEYBOARD: Mutex<Option<Arc<KeyboardState>>> = Mutex::new(None);
     static MOUSE: Mutex<Option<Arc<MouseState>>> = Mutex::new(None);
+
+    fn pressed_keys() -> Vec<u32> {
+        HookHealth::keys().filter(|&vk| is_key_down(vk)).collect()
+    }
 
     impl KeyboardState {
         fn event(&self, info: &KBDLLHOOKSTRUCT, key_up: bool) -> KeyEvent {
@@ -613,6 +701,7 @@ mod imp {
                 let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
                 let msg = wparam.0 as u32;
                 let ev = state.event(info, msg == WM_KEYUP || msg == WM_SYSKEYUP);
+                state.health.lock().event(ev.vk, ev.key_up);
                 let action = state.decide(&ev);
                 state
                     .mods
@@ -699,6 +788,11 @@ mod imp {
                 }
             };
             installed.store(true, Ordering::Release);
+            // Every key and click on the PC waits for this thread, and Windows drops a hook that answers
+            // late: a game loading every core must not keep it from running. The filters are short.
+            if let Err(e) = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) {
+                tracing::warn!(error = %e, "hook thread priority not raised");
+            }
             let _ = ready.send(Ok(GetCurrentThreadId()));
             while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
@@ -731,6 +825,7 @@ mod imp {
             let state = Arc::new(KeyboardState {
                 filter: RwLock::new(filter),
                 mods: Mutex::new(Modifiers::default()),
+                health: Mutex::new(HookHealth::default()),
             });
             {
                 let mut slot = KEYBOARD.lock();
@@ -739,6 +834,7 @@ mod imp {
                 }
                 *slot = Some(Arc::clone(&state));
             }
+            state.health.lock().installed(&pressed_keys());
             match HookThread::spawn(WH_KEYBOARD_LL, Some(keyboard_proc), "kbhook") {
                 Ok(thread) => {
                     tracing::info!("WH_KEYBOARD_LL installed");
@@ -764,6 +860,21 @@ mod imp {
         /// `true` while the hook thread holds a live hook.
         pub fn is_installed(&self) -> bool {
             self.thread.installed.load(Ordering::Acquire)
+        }
+
+        /// Call about once a second: installs the hook again when Windows dropped it (see
+        /// [`HookHealth`]). Returns whether it did.
+        pub fn check(&mut self) -> Result<bool> {
+            // Read before taking the lock the hook needs for every key.
+            let pressed = pressed_keys();
+            if !self.state.health.lock().is_gone(&pressed) {
+                return Ok(false);
+            }
+            // The new one first: there is no moment without a hook.
+            let thread = HookThread::spawn(WH_KEYBOARD_LL, Some(keyboard_proc), "kbhook")?;
+            self.state.health.lock().installed(&pressed);
+            self.thread = thread;
+            Ok(true)
         }
     }
 
@@ -849,6 +960,10 @@ mod imp {
 
         pub fn is_installed(&self) -> bool {
             false
+        }
+
+        pub fn check(&mut self) -> Result<bool> {
+            Err(WinUtilError::Unsupported)
         }
     }
 
@@ -1238,5 +1353,41 @@ mod tests {
         // Its release was missed: it does not stay held for good.
         kb.now_ms = kb.now_ms.wrapping_add(SWALLOWED_HOLD_MS);
         assert!(!kb.key(A, false, HookAction::Pass).holds(ModifierKind::Ctrl));
+    }
+
+    #[test]
+    fn a_dropped_hook_is_noticed_from_keys_it_never_saw() {
+        let mut health = HookHealth::default();
+        assert!(!health.is_gone(&[]));
+        // The player types into a hook that is gone: some checks find a key down, some do not.
+        assert!(!health.is_gone(&[A]));
+        assert!(!health.is_gone(&[]));
+        assert!(!health.is_gone(&[A + 1]));
+        assert!(health.is_gone(&[A]));
+        // Then the new one gets its time.
+        for _ in 0..REST_CHECKS {
+            assert!(!health.is_gone(&[A]));
+        }
+    }
+
+    #[test]
+    fn a_working_hook_is_never_taken_for_gone() {
+        let mut health = HookHealth::default();
+        // Held since before the installation, then for minutes without an event (another key ended its
+        // auto-repeat).
+        health.installed(&[vk::LSHIFT]);
+        health.event(A, false);
+        for _ in 0..100 {
+            assert!(!health.is_gone(&[vk::LSHIFT, A]));
+        }
+        // One press lost to a late answer, typing goes on.
+        for _ in 0..100 {
+            assert!(!health.is_gone(&[A + 2]));
+            health.event(A, true);
+        }
+        // Mouse buttons and side-less modifiers are down behind the hook's back by nature.
+        assert!(
+            HookHealth::keys().all(|vk| vk >= vk::BACK && !(vk::SHIFT..=vk::MENU).contains(&vk))
+        );
     }
 }

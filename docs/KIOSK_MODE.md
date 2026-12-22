@@ -65,6 +65,12 @@ Modifiers are tracked from the hook's own events, left and right apart (Windows 
 and compared with `GetAsyncKeyState` before every other key, so a release the hook missed (`Ctrl+Alt+Del` moves the
 keyboard to the secure desktop) does not leave `Ctrl` or `Alt` "held" (`Modifiers` in `crates/winutil/src/hooks.rs`).
 
+Windows silently drops a low-level hook that answers too late too often (`LowLevelHooksTimeout`), which a game taking
+every core can cause. The hook threads therefore run at `THREAD_PRIORITY_TIME_CRITICAL`, and once a second the Shell
+looks for a key that is down in `GetAsyncKeyState` but that the hook never saw go down (`HookHealth`): three such checks
+without a single hook event in between, and the hook is installed again (then left alone for 30 s). The mouse hook is
+installed afresh for every lock and removed with it.
+
 Decision order per key event:
 
 | # | Check | Result |

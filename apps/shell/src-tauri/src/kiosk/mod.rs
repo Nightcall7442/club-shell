@@ -65,6 +65,8 @@ use crate::gamepad::GamepadService;
 use crate::state::{AppState, CmdResult, KioskControl, ShellError};
 use crate::tray::Tray;
 
+/// How often the keyboard hook is checked ([`KeyboardHook::check`]).
+const HOOK_CHECK: Duration = Duration::from_secs(1);
 /// How often the bridge re-checks the admin unlock to show/hide the tray.
 pub const ADMIN_MODE_POLL: Duration = Duration::from_secs(5);
 /// Overlay TTL for admin messages shown over a game.
@@ -289,6 +291,15 @@ impl Kiosk {
         if !dev {
             let watch = front::spawn_watch(Arc::downgrade(&kiosk));
             kiosk.tasks.lock().push(watch);
+            let weak = Arc::downgrade(&kiosk);
+            let check = tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(HOOK_CHECK).await;
+                    let Some(kiosk) = weak.upgrade() else { break };
+                    kiosk.keyboard.check();
+                }
+            });
+            kiosk.tasks.lock().push(check);
         }
         // The player is back in the Shell after the dock put a program in front of it.
         {

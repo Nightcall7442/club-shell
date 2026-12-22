@@ -592,6 +592,18 @@ impl KeyboardHook {
             .is_some_and(LowLevelKeyboardHook::is_installed)
     }
 
+    /// Puts the hook back when Windows dropped it; called about once a second.
+    pub fn check(&self) {
+        let mut hook = self.hook.lock();
+        match hook.as_mut().map(LowLevelKeyboardHook::check) {
+            Some(Ok(true)) => {
+                tracing::warn!("keyboard hook had stopped getting keys; installed again");
+            }
+            Some(Err(e)) => tracing::error!(error = %e, "keyboard hook could not be reinstalled"),
+            Some(Ok(false)) | None => {}
+        }
+    }
+
     /// Replaces the chord sets (policy reload) without reinstalling.
     pub fn set_policy(&self, policy: &HookPolicy) {
         *self.shared.combos.write() = policy.combos();
@@ -658,18 +670,20 @@ impl KeyboardHook {
         self.shared.switching.store(false, Ordering::Relaxed);
     }
 
-    /// Lock-all: every key (except hotkeys) and every mouse button/wheel event is swallowed. Installs
-    /// the mouse hook on first use; a no-op in dev mode.
+    /// Lock-all: every key (except hotkeys) and every mouse button/wheel event is swallowed. The mouse
+    /// hook lives as long as the lock: each lock gets one Windows has had no reason to drop, and a game
+    /// has none in its way. A no-op in dev mode.
     pub fn set_lock_all(&self, on: bool) {
         if self.shared.dev {
             return;
         }
+        let mut mouse = self.mouse.lock();
         self.shared.lock_all.store(on, Ordering::Relaxed);
         self.shared.switching.store(false, Ordering::Relaxed);
         if !on {
+            *mouse = None;
             return;
         }
-        let mut mouse = self.mouse.lock();
         if mouse.is_none() {
             match LowLevelMouseHook::install(mouse_filter(Arc::clone(&self.shared))) {
                 Ok(hook) => *mouse = Some(hook),
