@@ -350,6 +350,9 @@ export class AdminError extends Error {
  */
 const MONEY_TIMEOUT_MS = 20_000;
 
+/** A read the console repeats by itself: a hung one must not hold up the next. */
+const POLL_TIMEOUT_MS = 10_000;
+
 async function call<T>(path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
   let res: Response;
   const abort = new AbortController();
@@ -1798,7 +1801,7 @@ export interface ClubPolicy {
 export const clubApi = {
   login: (pin: string, clubCode?: string): Promise<{ token: string; staff: StaffMember; shift: Shift | null }> =>
     post('/admin/login', clubCode ? { pin, clubCode, deviceId: deviceId() } : { pin, deviceId: deviceId() }),
-  me: (): Promise<{ staff: StaffMember; shift: Shift | null }> => call('/admin/me'),
+  me: (): Promise<{ staff: StaffMember; shift: Shift | null }> => call('/admin/me', undefined, POLL_TIMEOUT_MS),
   /** Revokes the staff token on the server; the caller drops it locally. */
   logout: (): Promise<unknown> => post('/admin/logout', {}),
 

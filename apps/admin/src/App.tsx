@@ -687,14 +687,25 @@ export function App(): JSX.Element {
   // A sheet left open by whoever signed out does not greet the next one.
   useEffect(() => setTopUpFor(null), [staff]);
 
-  useEffect(() => {
+  // Only the server's refusal signs out (`call` drops the token on a 401); a server that does not answer is asked again.
+  const [unreachable, setUnreachable] = useState<string | null>(null);
+  const checkToken = useCallback(() => {
     if (!hasToken()) return;
     clubApi
       .me()
-      .then((r) => setStaff(r.staff))
-      .catch(() => setToken(null))
+      .then((r) => {
+        setUnreachable(null);
+        setStaff(r.staff);
+      })
+      .catch((e: unknown) => setUnreachable(hasToken() ? describe(e) : null))
       .finally(() => setChecking(false));
   }, []);
+  useEffect(checkToken, [checkToken]);
+  useEffect(() => {
+    if (unreachable === null) return undefined;
+    const id = setInterval(checkToken, 5000);
+    return () => clearInterval(id);
+  }, [unreachable, checkToken]);
 
   // Whoever signs out takes the inbox, the bar's cart and buyer and any pending desk action with them: the next one
   // starts from the next poll, with an empty cart.
@@ -742,6 +753,7 @@ export function App(): JSX.Element {
   }, [staff]);
 
   const signOut = (): void => {
+    setUnreachable(null);
     // Revokes the token on the server (sent before it is dropped below); signing out does not wait for it.
     void clubApi.logout().catch(() => undefined);
     setToken(null);
@@ -797,6 +809,21 @@ export function App(): JSX.Element {
   }, [staff, refreshTop]);
 
   if (checking) return <div className="h-screen" />;
+  if (!staff && unreachable !== null)
+    return (
+      <main className="flex h-screen items-center justify-center p-6">
+        <div role="alert" className="flex max-w-[420px] flex-col gap-4 text-center">
+          <p className="font-display text-[22px] font-medium leading-7 text-hi">{t('Нет связи')}</p>
+          <p className="text-sm leading-6 text-dim">{unreachable}</p>
+          <Button variant="primary" autoFocus onClick={checkToken}>
+            {t('Повторить')}
+          </Button>
+          <Button variant="ghost" onClick={signOut}>
+            {t('Выйти')}
+          </Button>
+        </div>
+      </main>
+    );
   if (!staff) return <Login onDone={setStaff} />;
 
   const owner = staff.role === 'owner';

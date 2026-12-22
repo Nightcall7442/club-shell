@@ -4563,3 +4563,19 @@ test('a page that does not load says so and leaves the rest of the console; a st
   await stale();
   await expect.poll(same).toBe(false);
 });
+
+test('a server that does not answer at start does not sign the console out', async ({ page }) => {
+  await signIn(page, CASHIER_PIN);
+  await expect(page.getByRole('button', { name: 'По зонам' })).toBeVisible();
+  await page.route('**/admin/me', (route) => route.abort('failed'));
+  await page.reload();
+  await expect(page.getByText('Нет связи', { exact: true })).toBeVisible();
+  await page.unroute('**/admin/me');
+  await page.getByRole('button', { name: 'Повторить' }).click();
+  await expect(page.getByRole('button', { name: 'По зонам' })).toBeVisible();
+
+  // A token the server refuses does.
+  await page.evaluate(() => localStorage.setItem('clubshell.admin.token', 'revoked'));
+  await page.reload();
+  await expect(page.getByText('Введите PIN')).toBeVisible();
+});
