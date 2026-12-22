@@ -403,6 +403,12 @@ const pendingKeys = new Map<string, { key: string; at: number }>();
  */
 const RETRY_WINDOW_MS = 2 * 60_000;
 
+/** Whether a money action is on its way or was left without an answer: a reload would lose its key. */
+export function moneyPending(): boolean {
+  const now = Date.now();
+  return [...pendingKeys.values()].some((p) => now - p.at < RETRY_WINDOW_MS);
+}
+
 /**
  * POST of a money action with an `Idempotency-Key`. A sheet that holds its own key for the action (`held`) keeps it
  * frozen until a definite answer, however late the cashier retries (D-46). Either way the key of a lost answer (no

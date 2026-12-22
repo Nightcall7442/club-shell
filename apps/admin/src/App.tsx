@@ -42,6 +42,7 @@ import { AudioUnlockChip, CallsBell, CallsRinger, setCalls } from '@/calls';
 import { ClubContext, type ClubState } from '@/club';
 import { GlobalSearch } from '@/clientSearch';
 import { isTyping, sheetOpen, showPc, signedOut } from '@/desk';
+import { ErrorBoundary } from '@/errorBoundary';
 import { describe } from '@/errors';
 import { LANGS, currentLang, dateLocale, setLang, t, useLang } from '@/i18n';
 import {
@@ -1018,9 +1019,11 @@ export function App(): JSX.Element {
             <main className="thin-scrollbar -mx-2 -mb-2 min-h-0 overflow-y-auto px-2 pb-2 max-md:overscroll-contain">
               {/* On a phone the strip scrolls away with the page: the page keeps the screen. */}
               {counter && phone && <KpiStrip hall={hall} />}
-              <Suspense fallback={null}>
-                <Page key={`${current?.id}-${lang}`} isOwner={owner} />
-              </Suspense>
+              <ErrorBoundary key={current?.id}>
+                <Suspense fallback={null}>
+                  <Page key={`${current?.id}-${lang}`} isOwner={owner} />
+                </Suspense>
+              </ErrorBoundary>
             </main>
           </div>
         </div>

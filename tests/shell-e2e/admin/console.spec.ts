@@ -4527,3 +4527,39 @@ test('ending names the session the cashier saw: the next player on that PC keeps
     await endAt(request, pc.pcId);
   }
 });
+
+test('a page that does not load says so and leaves the rest of the console; a stale one reloads unless money is pending', async ({
+  page,
+}) => {
+  await page.route(/\/pages\/ClientsPage\.tsx/, (route) => route.abort('failed'));
+  await signIn(page, CASHIER_PIN);
+  await nav(page).getByRole('button', { name: 'Клиенты' }).click();
+  await expect(page.getByText('Страница не открылась')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Обновить страницу' })).toBeVisible();
+  await nav(page).getByRole('button', { name: 'Карта' }).click();
+  await expect(page.getByRole('button', { name: 'По зонам' })).toBeVisible();
+
+  // What Vite's build raises for a chunk the server no longer has.
+  const stale = (): Promise<unknown> =>
+    page.evaluate(() => {
+      (window as unknown as { __same: boolean }).__same = true;
+      window.dispatchEvent(new Event('vite:preloadError'));
+    });
+  const same = (): Promise<boolean> =>
+    page.evaluate(() => Boolean((window as unknown as { __same?: boolean }).__same)).catch(() => true);
+  await loseFirstAnswer(page, '/admin/shift/cash');
+  await page.getByRole('button', { name: 'Внесение и изъятие' }).click();
+  await page.getByRole('menuitem', { name: 'Внесение' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Внесение' });
+  await sheet.getByLabel('Сумма').fill('1000');
+  await sheet.getByRole('button', { name: 'Размен' }).click();
+  await sheet.getByRole('button', { name: 'Внести' }).click();
+  await expect(sheet.getByText(/Ответ сервера не пришёл/)).toBeVisible();
+  await stale();
+  await page.waitForTimeout(500);
+  expect(await same()).toBe(true);
+  await sheet.getByRole('button', { name: /^Повторить/ }).click();
+  await expect(sheet.getByRole('status')).toContainText('Внесено');
+  await stale();
+  await expect.poll(same).toBe(false);
+});
