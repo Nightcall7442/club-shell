@@ -3,12 +3,13 @@
  * sessions, average check, repair tickets, cashier signals, who is on shift, today's load by hour — the network totals,
  * the shared player base (one balance for every club), and adding a club.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import clsx from 'clsx';
 import { clubApi, type NetworkClubReport, type NetworkReport } from '@/api';
 import { describe } from '@/errors';
 import { dateLocale, t } from '@/i18n';
 import { Badge, Button, Field, Input, KpiCard, Note, NumberInput, PageHeader, Section } from '@/ui';
+import { usePolled } from '@/poll';
 import { OwnerPage, PeriodChips } from './ownerKit';
 
 const nf = new Intl.NumberFormat('ru-RU');
@@ -187,21 +188,20 @@ export default function NetworkPage(): JSX.Element {
   const [data, setData] = useState<NetworkReport | null>(null);
   const [note, setNote] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
 
-  const load = useCallback(() => {
-    clubApi
-      .network(days)
-      .then((r) => {
-        setData(r);
-        setNote(null);
-      })
-      .catch((e: unknown) => setNote({ text: describe(e), tone: 'err' }));
-  }, [days]);
+  const load = usePolled(
+    () => clubApi.network(days),
+    (r) => {
+      setData(r);
+      setNote(null);
+    },
+    (e) => setNote({ text: describe(e), tone: 'err' }),
+  );
 
   useEffect(() => {
-    load();
-    const id = setInterval(load, 60_000);
+    void load();
+    const id = setInterval(() => void load(true), 60_000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, days]);
 
   const maxDay = Math.max(1, ...(data?.clubs ?? []).flatMap((c) => c.byDay));
 
