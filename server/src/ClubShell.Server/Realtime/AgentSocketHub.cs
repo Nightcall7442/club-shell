@@ -23,6 +23,9 @@ public sealed class RealtimeOptions
     /// </summary>
     public int PongTimeoutSec { get; set; } = 20;
 
+    /// <summary>D-140: one frame has this long to leave the server; an agent that stopped reading is dropped, not waited for.</summary>
+    public int SendTimeoutSec { get; set; } = 30;
+
     public int MaxFrameBytes { get; set; } = WsFrame.MaxFrameBytes;
 }
 
@@ -167,7 +170,7 @@ public sealed class AgentSocketHub(
         }
 
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-        var connection = new Connection(socket, lifetime, clock.GetUtcNow());
+        var connection = new Connection(socket, lifetime, clock.GetUtcNow(), TimeSpan.FromSeconds(options.SendTimeoutSec));
         Connection? previous = null;
         _connections.AddOrUpdate(agent.Pc.Id, connection, (_, old) =>
         {
@@ -547,7 +550,7 @@ public sealed class AgentSocketHub(
         }
     }
 
-    private sealed class Connection(WebSocket socket, CancellationTokenSource lifetime, DateTimeOffset connectedAt)
+    private sealed class Connection(WebSocket socket, CancellationTokenSource lifetime, DateTimeOffset connectedAt, TimeSpan sendTimeout)
     {
         /// <summary>After our close frame the peer has this long to answer before the connection is dropped.</summary>
         private static readonly TimeSpan CloseGrace = TimeSpan.FromSeconds(5);
@@ -615,7 +618,18 @@ public sealed class AgentSocketHub(
             await _send.WaitAsync(cancellationToken);
             try
             {
-                await Socket.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, cancellationToken);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Lifetime.Token);
+                timeout.CancelAfter(sendTimeout);
+                try
+                {
+                    await Socket.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, timeout.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !Lifetime.IsCancellationRequested)
+                {
+                    Interlocked.CompareExchange(ref _closeReason, "sendTimeout", null);
+                    await Lifetime.CancelAsync();
+                    throw;
+                }
             }
             finally
             {
@@ -641,6 +655,8 @@ public sealed class AgentSocketHub(
 
             try
             {
+                // Before the wait for the lock: a frame stuck in front of ours holds it until the lifetime ends (D-140).
+                Lifetime.CancelAfter(CloseGrace);
                 await _send.WaitAsync(Lifetime.Token);
                 try
                 {
