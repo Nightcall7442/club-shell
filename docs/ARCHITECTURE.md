@@ -574,6 +574,7 @@ unless the key ends with `Ms`.
     "autoInstall": true,
     "applyWindow": { "from": "04:00", "to": "07:00" },  // local time, HH:mm; null = any time when idle
     "publicKeyPath": "C:\\Program Files\\ClubShell\\Agent\\update-public.pem",
+    "requireManifestSignature": false,            // true = refuse a package whose manifest the publisher did not sign (local only)
     "downloadDir": "cache\\updates"
   },
   "telemetry": {

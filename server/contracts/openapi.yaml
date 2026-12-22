@@ -17712,6 +17712,17 @@ components:
           - string
           - 'null'
           description: Минимальная версия агента (для пакетов shell).
+        manifestSignature:
+          type:
+          - string
+          - 'null'
+          description: Base64 подписи издателя RSA-PSS-SHA256 над `Signing.ManifestCanonicalBytes` (компонент, версия, адрес,
+            хеш, размер, время публикации). Нет у старого сервера; неверную агент отвергает.
+        signedUrl:
+          type:
+          - string
+          - 'null'
+          description: Адрес, который покрывает `manifestSignature`, если сервер отдаёт свою копию по другому `url`.
       x-csharp: src/ClubShell.Contracts/Commands/ServerCommand.cs:69
     UpdatesConfigOverride:
       type: object

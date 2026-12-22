@@ -529,6 +529,8 @@ virtual-key name without `VK_` (`Esc`, `Tab`, `F4`, `R`, `Delete`, `PrintScreen`
 | `mandatory` | bool | yes | |
 | `publishedAt` | datetime | yes | |
 | `minAgentVersion` | string | no | for `shell` packages |
+| `manifestSignature` | string | no | base64 RSA-PSS-SHA256 of the publisher over the canonical manifest (UPDATES.md §4.1) |
+| `signedUrl` | string | no | the URL that signature covers when `url` is the club server's own copy |
 
 ### 6.20 AuthRequest / AuthResponse
 

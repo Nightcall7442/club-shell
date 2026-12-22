@@ -93,7 +93,7 @@ Theme: turn *Implemented-untested* into *Done*, then close the gaps that block a
 | C# DTOs generated from the club-contracts schema (NSwag or similar) | Idea | Open item. The schema (OpenAPI 3.1 + AsyncAPI, vendored in `server/contracts`) is the wire's source of truth; `ClubShell.Contracts` is kept in step with it by hand (ARCHITECTURE §1.2). Generating the DTOs changes the agent's types, so it ships with an agent release |
 | Telemetry dashboards | Planned | Server-side Grafana/Metabase boards over `POST /agents/{pcId}/telemetry`: seat utilisation, crash loops, update failures, anti-cheat violations, offline minutes per PC |
 | Server-provided themes | Planned | Walk `AgentServerConfig.Themes` (`ThemeRef`) through `LocalCache` into `themes\`; `refreshConfig{themes}` triggers it (`THEMING.md` §5) |
-| Manifest-level signature | Planned | Add `manifestSignature` to `UpdateManifest`, verify with `Signing.VerifyManifest` (canonical form already defined) before trusting `url`/`sha256` |
+| Manifest-level signature | Partial | The server passes the publisher's `manifestSignature` on and the Agent verifies it. Gap: `updates.requireManifestSignature` is off by default until every club server sends it; `mandatory` is not signed |
 | `ClubShell.Updater.exe` helper | Planned | Small .NET or Rust exe: stop service → msiexec → start service → report; today msiexec is launched directly |
 | Localised theme display names | Planned | Picker prefers `settings.theme<Name>` i18n keys (`THEMING.md` §8) |
 | Windows Event Log + crash dumps (`*.dmp`) collection to the server | Planned | `ARCHITECTURE.md` §9 lists the paths; upload endpoint missing |
@@ -151,8 +151,7 @@ Explicit and known. Items are ordered by risk.
    flags, URI schemes and login flows without notice; account injection paths need per-release re-testing.
 6. **`ClubShell.Updater.exe` does not exist.** `UpdateApplier` falls back to detached `msiexec`, which
    relies on the MSI's own service stop/start actions.
-7. **Server-provided themes are not downloaded** (`AgentServerConfig.Themes` unused) and the manifest-level
-   signature is not verified (`Signing.VerifyManifest` unused).
+7. **Server-provided themes are not downloaded** (`AgentServerConfig.Themes` unused).
 8. **Tests stop at the browser and the server**: CI runs the xUnit suites (including a named-pipe server test in
    `ClubShell.Agent.Tests` and the agent's real `ServerClient` / `RealtimeClient` against the server on PostgreSQL),
    the Rust tests, and Playwright for the kiosk and the admin console in mock mode plus the admin console against the

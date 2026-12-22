@@ -2435,6 +2435,13 @@ export interface UpdateManifest {
   publishedAt: string;
   /** Minimum Agent version required (shell packages). */
   minAgentVersion?: string | null;
+  /**
+   * Base64 RSA-PSS-SHA256 signature of the publisher over component, version, URL, hash, size and publication time
+   * (UPDATES.md §4.1); absent from an older server.
+   */
+  manifestSignature?: string | null;
+  /** The URL `manifestSignature` covers when the server serves its own copy under another `url`. */
+  signedUrl?: string | null;
 }
 
 /** Response of `update.check`. */

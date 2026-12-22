@@ -110,6 +110,7 @@
     "autoInstall": true,
     "applyWindow": { "from": "04:00", "to": "07:00" },
     "publicKeyPath": "C:\\Program Files\\ClubShell\\Agent\\update-public.pem",
+    "requireManifestSignature": false,
     "downloadDir": "cache\\updates"
   },
   "telemetry": {

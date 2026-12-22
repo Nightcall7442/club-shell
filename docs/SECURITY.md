@@ -256,14 +256,17 @@ Input validation at the boundaries:
    `RSA PUBLIC KEY` or an X.509 `CERTIFICATE` PEM).
 6. Manifest-level signatures use the canonical form `Signing.ManifestCanonicalBytes`:
    `{"component":"agent","version":"…","url":"…","sha256":"…","size":N,"publishedAt":"yyyy-MM-ddTHH:mm:ss.fffZ"}` —
-   fields in that order, no whitespace, UTF-8 — verified by `Signing.VerifyManifest`.
+   fields in that order, no whitespace, UTF-8 — verified by `UpdateDownloader.VerifyManifest` before the download. It ties
+   the package to its component and version. Wrong → refused; absent → a warning, refused with
+   `updates.requireManifestSignature: true` (`agent.json`, the server cannot change it; UPDATES.md §4.1).
 7. Apply: MSI via `msiexec /i /qn /norestart`; Agent self-update detached (helper `ClubShell.Updater.exe` when present,
    otherwise `msiexec`) with SCM recovery; `pending-update\rollback-<component>.json` markers are reconciled at the next
    start and a failed version is suppressed for 6 h (`UPDATES.md` §5.4–§5.5).
 
 The private key never leaves the release pipeline (`tools/scripts/sign.ps1`, `release.yml`); the server only
 distributes what was signed offline. A compromised server can therefore withhold or replay old-but-valid packages,
-not ship new code; downgrade protection limits the replay to "current or newer".
+not ship new code. It can replay them as a rollback (`mandatory` is not signed) and, while `requireManifestSignature` is
+off, under a false version by leaving the manifest signature out.
 
 ---
 
@@ -306,7 +309,7 @@ Image / OS
 Agent
 
 - [ ] `agent.json → server.tlsPinSha256` filled with the server's SPKI pin(s) (`RetryPolicy.ComputeSpkiPin`); `server.signingEnabled = true`.
-- [ ] `updates.publicKeyPath` present, `AllowUnsignedPackages` not enabled, `updates.channel = stable` in production.
+- [ ] `updates.publicKeyPath` present, `AllowUnsignedPackages` not enabled, `updates.requireManifestSignature = true` once the club server sends manifest signatures, `updates.channel = stable` in production.
 - [ ] `PipeServer.ClientValidation = SignatureVerified` on signed release builds; Agent and Shell binaries Authenticode-signed with the same certificate.
 - [ ] `shell.kioskUser.rotatePasswordOnStart = true`, `resetProfileOnLogout = true`, `createIfMissing = true`.
 - [ ] `anticheat.reportViolations = true`; `requireSecureBoot` / `requireTpm` where the game catalogue needs it.

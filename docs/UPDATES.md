@@ -158,27 +158,33 @@ switch sets `AgentServerConfig.updates.enabled`, so without it a PC does not eve
 
 ### 4.1 What exactly is signed
 
-Two signature forms exist in `Signing.cs`; only the first is verified by the pipeline today.
+Two signature forms exist in `Signing.cs`, both made by `sign.ps1` and both verified by the Agent.
 
 **Package signature (`UpdateManifest.signature`, verified)** — RSA-PSS-SHA256 over the raw bytes of the
 `.msi`/`.exe`/`.zip` file, base64-encoded. `sign.ps1` must produce exactly this.
 
-**Manifest signature (canonical JSON, available)** — `Signing.ManifestCanonicalBytes(manifest)` builds the
+**Manifest signature (`UpdateManifest.manifestSignature`, canonical JSON)** — `Signing.ManifestCanonicalBytes(manifest)` builds the
 UTF-8 JSON object with **these fields, in this order, no whitespace**:
 
 | # | Field | Encoding |
 |---|-------|----------|
 | 1 | `component` | camelCase enum name (`"agent"` / `"shell"`) |
 | 2 | `version` | string as published |
-| 3 | `url` | string as published |
+| 3 | `url` | string as published (`signedUrl` when the club server serves its own copy under another `url`) |
 | 4 | `sha256` | string as published |
 | 5 | `size` | JSON number |
 | 6 | `publishedAt` | `yyyy-MM-dd'T'HH:mm:ss.fff'Z'`, UTC |
 
-`Signing.VerifyManifest(manifest, rsa)` checks a base64 RSA-PSS-SHA256 signature over those bytes. It is
-the hook for a manifest-level signature (defence against a compromised server swapping `url`/`sha256`),
-but `UpdateChecker` does not call it yet and the `UpdateManifest` record has a single `signature` field
-(the package one). Adding a `manifestSignature` field is tracked in `ROADMAP.md`.
+The package signature says who built the bytes, not which component and version they are; this one does, so an old
+package cannot be offered as a new version, nor the Shell's as the Agent's. The club server sends it from
+`manifest.json → manifestSignatures` (`Release.Component`); `UpdateDownloader.VerifyManifest` checks it before the
+download. One that is there and wrong refuses the package. One that is absent (a club server older than this, or a release
+such a server imported) is only a warning in the log until `updates.requireManifestSignature` is `true` in the PC's
+`agent.json` (the server cannot set it). Turn it on once the club server is updated and has taken a release since:
+until then a compromised server can leave the signature out.
+
+`mandatory` is **not** signed: it is the server's own flag for a rollback, and with it a server can still send the PCs
+back to an older package the publisher once signed (§3, `IsApplicable`).
 
 ---
 
