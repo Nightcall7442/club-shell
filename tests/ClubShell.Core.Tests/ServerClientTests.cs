@@ -382,6 +382,76 @@ public sealed class ServerClientTests : IDisposable
     }
 
     [Fact]
+    public async Task A_caller_that_gives_up_does_not_lose_the_rotated_tokens()
+    {
+        await RegisterAsync();
+        using var caller = new CancellationTokenSource();
+        var body = new GatedStream(JsonDefaults.Serialize(new AgentRefreshResponse("access-2", "refresh-2", _clock.UtcNow.AddHours(1))));
+        _handler.Responder = request => IsRefresh(request)
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(body) }
+            : Ok(SamplePc());
+
+        var refresh = _client.RefreshAsync(caller.Token);
+        await body.Reading;
+        await caller.CancelAsync();
+        await FluentActions.Awaiting(() => refresh).Should().ThrowAsync<OperationCanceledException>();
+        body.Open();
+
+        await _client.GetPcAsync(PcId, CancellationToken.None);
+        for (var i = 0; i < 200 && _tokens.Agent!.RefreshToken != "refresh-2"; i++)
+        {
+            await Task.Delay(10);
+        }
+
+        _tokens.Agent!.RefreshToken.Should().Be("refresh-2", "the server has already spent refresh-1");
+        _tokens.Agent.AccessToken.Should().Be("access-2");
+    }
+
+    [Fact]
+    public async Task Refreshed_tokens_that_cannot_be_saved_are_still_used()
+    {
+        await RegisterAsync();
+        _handler.Responder = request => IsRefresh(request)
+            ? Ok(new AgentRefreshResponse("access-2", "refresh-2", _clock.UtcNow.AddHours(1)))
+            : Ok(SamplePc());
+        var file = Path.Combine(_tempDir, "agent.tokens");
+        File.Delete(file);
+        Directory.CreateDirectory(Path.Combine(file, "in-the-way")); // the write cannot replace a directory
+
+        await _client.RefreshAsync(CancellationToken.None);
+
+        _tokens.Agent!.RefreshToken.Should().Be("refresh-2");
+        await _client.GetPcAsync(PcId, CancellationToken.None);
+        _handler.Requests[^1].Header("Authorization").Should().Be("Bearer access-2");
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, ErrorCode.Timeout)]
+    [InlineData(HttpStatusCode.Conflict, ErrorCode.Conflict)]
+    public async Task A_body_that_never_arrives_ends_the_call(HttpStatusCode status, ErrorCode expected)
+    {
+        await RegisterAsync();
+        _settings.Server.TimeoutSec = 1;
+        _handler.Responder = _ => new HttpResponseMessage(status) { Content = new StreamContent(new GatedStream("{}")) };
+
+        var call = _client.GetPcAsync(PcId, CancellationToken.None);
+        Func<Task> act = () => call.WaitAsync(TimeSpan.FromSeconds(20));
+
+        (await act.Should().ThrowAsync<ServerApiException>()).Which.Code.Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task A_connection_dropped_inside_the_body_is_a_server_error()
+    {
+        await RegisterAsync();
+        _handler.Responder = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new GatedStream(null)) };
+
+        Func<Task> act = () => _client.GetPcAsync(PcId, CancellationToken.None);
+
+        (await act.Should().ThrowAsync<ServerApiException>()).Which.Code.Should().Be(ErrorCode.ServerUnavailable);
+    }
+
+    [Fact]
     public async Task Second_unauthorized_after_refresh_is_surfaced_to_the_caller()
     {
         await RegisterAsync();
@@ -1136,6 +1206,30 @@ internal sealed record CapturedRequest(HttpMethod Method, Uri Uri, Dictionary<st
 {
     /// <summary>Header value (comma-joined when repeated) or <see langword="null"/> when absent.</summary>
     public string? Header(string name) => Headers.TryGetValue(name, out var value) ? value : null;
+}
+
+/// <summary>A response body that arrives once <see cref="Open"/> is called; without content the connection drops instead.</summary>
+internal sealed class GatedStream(string? content) : MemoryStream(Encoding.UTF8.GetBytes(content ?? string.Empty))
+{
+    private readonly TaskCompletionSource _open = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _reading = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes when the body is first read.</summary>
+    public Task Reading => _reading.Task;
+
+    public void Open() => _open.TrySetResult();
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        _reading.TrySetResult();
+        if (content is null)
+        {
+            throw new IOException("connection reset");
+        }
+
+        await _open.Task.WaitAsync(cancellationToken);
+        return await base.ReadAsync(buffer, cancellationToken);
+    }
 }
 
 /// <summary>Primary handler that records every request and answers through <see cref="Responder"/>.</summary>
