@@ -1956,6 +1956,7 @@ export const UZ: Record<string, string> = {
     'Oxirgi pul amali server javobisiz qoldi: yangilangandan soʻng, takrorlashdan oldin uni smena tasmasidan toping.',
   'Обновить страницу': 'Sahifani yangilash',
   'Нет связи': 'Aloqa yoʻq',
+  'Эта продажа уже отправлена — ждём ответ сервера': 'Bu sotuv allaqachon yuborilgan — server javobi kutilmoqda',
 };
 export const EN: Record<string, string> = {
   Принято: 'Taken',
@@ -3902,4 +3903,5 @@ export const EN: Record<string, string> = {
     'The last money operation got no answer from the server: after reloading, look for it in the shift feed before repeating it.',
   'Обновить страницу': 'Reload the page',
   'Нет связи': 'No connection',
+  'Эта продажа уже отправлена — ждём ответ сервера': "This sale has been sent — waiting for the server's answer",
 };

@@ -4624,3 +4624,58 @@ test('on a slow link the map asks once at a time, and an old answer never replac
   held.splice(0).forEach((go) => go());
   await endAt(request, pc.pcId);
 });
+
+test('a bar sale answered after the page was left ends there: a fresh cart, no second sale under its number', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  const item = await newProduct(request, 'left', { stockQty: 5 });
+  await signIn(page, CASHIER_PIN);
+  await page.goto('/#/bar');
+  const cart = cartOf(page);
+  const tile = goods(page).getByRole('button', { name: new RegExp(`^${item.title}`) });
+  let answer = (): void => undefined;
+  let sales = 0;
+  await page.route('**/admin/shop/sales', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    sales += 1;
+    const response = await route.fetch();
+    if (sales === 1) await new Promise<void>((resolve) => (answer = resolve));
+    // The second answer is lost.
+    return sales === 2 ? route.abort('failed') : route.fulfill({ response });
+  });
+  const leave = async (): Promise<void> => {
+    await nav(page).getByRole('button', { name: 'Карта', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'По зонам' })).toBeVisible();
+  };
+  const back = (): Promise<void> => nav(page).getByRole('button', { name: 'Бар', exact: true }).click();
+
+  await tile.click();
+  await cart.getByRole('button', { name: /^Продать · Наличные/ }).click();
+  await expect.poll(() => sales).toBe(1);
+  await leave();
+  await back();
+  // Still on its way: the cart is as sent and cannot be paid again.
+  await expect(cart.getByText('Эта продажа уже отправлена')).toBeVisible();
+  await expect(cart.getByRole('button', { name: /^Продать · Наличные/ })).toBeDisabled();
+  await leave();
+  answer();
+  await page.waitForTimeout(300);
+  await back();
+  await expect(cart.getByText(/^Продано/)).toBeVisible();
+  await expect(cart.locator(`[data-line="${item.id}"]`)).toHaveCount(0);
+
+  // The next sale, whose answer is lost after leaving, waits frozen and is booked once.
+  await tile.click();
+  await tile.click();
+  await cart.getByRole('button', { name: /^Продать · Наличные/ }).click();
+  await leave();
+  await expect.poll(() => sales).toBe(2);
+  await page.waitForTimeout(300);
+  await back();
+  await expect(cart.getByText(/Корзина заморожена/)).toBeVisible();
+  await cart.getByRole('button', { name: /^Продать · Наличные/ }).click();
+  await expect(cart.getByText(/^Продано/)).toBeVisible();
+  expect((await productOf(request, item.id))?.stockQty).toBe(2);
+});
