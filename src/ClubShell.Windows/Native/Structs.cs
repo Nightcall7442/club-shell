@@ -1411,6 +1411,33 @@ public struct LSA_OBJECT_ATTRIBUTES
     public static LSA_OBJECT_ATTRIBUTES Create() => new() { Length = (uint)Unsafe.SizeOf<LSA_OBJECT_ATTRIBUTES>() };
 }
 
+/// <summary>IO_STATUS_BLOCK (16 bytes on x64): the NTSTATUS shares its slot with a pointer.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct IO_STATUS_BLOCK
+{
+    public nint Status;
+    public nuint Information;
+}
+
+/// <summary>FILE_ATTRIBUTE_TAG_INFO (<see cref="NativeConst.FileAttributeTagInfo"/>, 8 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct FILE_ATTRIBUTE_TAG_INFO
+{
+    public uint FileAttributes;
+    public uint ReparseTag;
+}
+
+/// <summary>FILE_BASIC_INFO (<see cref="NativeConst.FileBasicInfo"/>, 40 bytes); a time of 0 leaves that time unchanged.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct FILE_BASIC_INFO
+{
+    public long CreationTime;
+    public long LastAccessTime;
+    public long LastWriteTime;
+    public long ChangeTime;
+    public uint FileAttributes;
+}
+
 /// <summary>KNOWNFOLDERID GUIDs for SHGetKnownFolderPath.</summary>
 [SupportedOSPlatform("windows")]
 public static class KnownFolders
@@ -1462,6 +1489,8 @@ public static class NativeConst
     public const int ERROR_INVALID_HANDLE = 6;
     public const int ERROR_NOT_ENOUGH_MEMORY = 8;
     public const int ERROR_INVALID_DATA = 13;
+    public const int ERROR_NO_MORE_FILES = 18;
+    public const int ERROR_WRITE_PROTECT = 19;
     public const int ERROR_NOT_READY = 21;
     public const int ERROR_SHARING_VIOLATION = 32;
     public const int ERROR_NOT_SUPPORTED = 50;
@@ -2114,7 +2143,40 @@ public static class NativeConst
     public const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
     public const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
     public const uint FILE_FLAG_OVERLAPPED = 0x40000000;
+    public const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+
+    /// <summary>On a directory: FILE_LIST_DIRECTORY.</summary>
+    public const uint FILE_READ_DATA = 0x0001;
+
+    /// <summary>On a directory: FILE_ADD_FILE.</summary>
+    public const uint FILE_WRITE_DATA = 0x0002;
+
+    /// <summary>On a directory: FILE_ADD_SUBDIRECTORY.</summary>
+    public const uint FILE_APPEND_DATA = 0x0004;
+    public const uint FILE_TRAVERSE = 0x0020;
+    public const uint FILE_DELETE_CHILD = 0x0040;
     public const uint FILE_READ_ATTRIBUTES = 0x0080;
+    public const uint FILE_WRITE_ATTRIBUTES = 0x0100;
+
+    // ---- FILE_INFO_BY_HANDLE_CLASS -------------------------------------------------------------
+    public const int FileBasicInfo = 0;
+    public const int FileDispositionInfo = 4;
+    public const int FileAttributeTagInfo = 9;
+    public const int FileFullDirectoryInfo = 14;
+    public const int FileFullDirectoryRestartInfo = 15;
+
+    // ---- NtCreateFile --------------------------------------------------------------------------
+    public const uint OBJ_CASE_INSENSITIVE = 0x00000040;
+    public const uint FILE_OPEN = 1;
+    public const uint FILE_CREATE = 2;
+    public const uint FILE_DIRECTORY_FILE = 0x00000001;
+    public const uint FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020;
+    public const uint FILE_OPEN_FOR_BACKUP_INTENT = 0x00004000;
+    public const uint FILE_OPEN_REPARSE_POINT = 0x00200000;
+
+    // ---- SECURITY_INFORMATION ------------------------------------------------------------------
+    public const uint OWNER_SECURITY_INFORMATION = 0x00000001;
+    public const uint DACL_SECURITY_INFORMATION = 0x00000004;
     public const uint FILE_DEVICE_MASS_STORAGE = 0x0000002D;
     public const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
     public const uint IOCTL_STORAGE_GET_DEVICE_NUMBER = 0x002D1080;

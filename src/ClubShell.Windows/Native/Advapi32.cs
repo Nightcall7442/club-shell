@@ -177,6 +177,16 @@ public static partial class Advapi32
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool LogonUserW(string lpszUsername, string? lpszDomain, string? lpszPassword, uint dwLogonType, uint dwLogonProvider, out SafeTokenHandle phToken);
 
+    // ---- object security ----------------------------------------------------------------------
+
+    /// <summary>
+    /// Sets the security of the object behind <paramref name="Handle"/> alone: unlike SetSecurityInfo it never walks a
+    /// directory's children. <paramref name="SecurityDescriptor"/> is self-relative.
+    /// </summary>
+    [LibraryImport(Lib, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetKernelObjectSecurity(SafeHandle Handle, uint SecurityInformation, [In] byte[] SecurityDescriptor);
+
     // ---- accounts / SIDs ----------------------------------------------------------------------
 
     /// <summary><paramref name="Sid"/> points at a caller buffer of <paramref name="cbSid"/> bytes (call once with 0 to size). Domain buffer is in chars.</summary>

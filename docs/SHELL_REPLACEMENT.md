@@ -134,7 +134,8 @@ StartAsync (≤ StartupTimeout 60 s) ─▶ ProvisionAsync
 `TempUserProvisioner.ApplyFolderRedirect` → `FolderRedirect.Apply(sid, target, ntUserDat)` rewrites
 `HKU\<sid>\...\Explorer\User Shell Folders` (and the cached `Shell Folders`) for Desktop, Documents, Downloads,
 Pictures, Videos and Saved Games to `<root>\ClubShell\Users\<user>\<folder>`, creating the directories with an ACL
-of SYSTEM / Administrators / the user. `<root>` is `RedirectRoot` or, by default, the largest non-system fixed drive
+of SYSTEM / Administrators / the user (the user cannot replace the folders themselves, SECURITY.md §7; a link anywhere
+above `<user>` is refused, so a configured root must be a real path, not a junction or a volume mounted in a folder). `<root>` is `RedirectRoot` or, by default, the largest non-system fixed drive
 (`DetectDataRoot`); no such drive → redirection skipped. It works on the live hive or on `NTUSER.DAT` loaded through
 `RegistryHelper.LoadUserHive` when the user is logged off, and is deferred (returns `false`) until the profile has
 been created by the first logon.

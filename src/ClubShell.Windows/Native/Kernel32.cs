@@ -259,6 +259,16 @@ public static partial class Kernel32
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool DeviceIoControl(SafeHandle hDevice, uint dwIoControlCode, nint lpInBuffer, uint nInBufferSize, nint lpOutBuffer, uint nOutBufferSize, out uint lpBytesReturned, nint lpOverlapped);
 
+    /// <summary><paramref name="FileInformationClass"/> is a <c>File…Info</c> constant of <see cref="NativeConst"/>.</summary>
+    [LibraryImport(Lib, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetFileInformationByHandleEx(SafeHandle hFile, int FileInformationClass, nint lpFileInformation, uint dwBufferSize);
+
+    /// <summary><paramref name="FileInformationClass"/> is a <c>File…Info</c> constant of <see cref="NativeConst"/>.</summary>
+    [LibraryImport(Lib, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetFileInformationByHandle(SafeHandle hFile, int FileInformationClass, nint lpFileInformation, uint dwBufferSize);
+
     // ---- modules ------------------------------------------------------------------------------
 
     /// <summary><paramref name="lpModuleName"/> = <see langword="null"/> returns the executable's HMODULE (the value to pass to SetWindowsHookExW).</summary>
