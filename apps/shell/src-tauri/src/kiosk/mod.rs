@@ -825,7 +825,7 @@ impl KioskControl for Kiosk {
         let result = if locked {
             self.overlay.show(OverlayKind::Lock, None, None)
         } else {
-            self.overlay.hide()
+            self.overlay.unlock()
         };
         if let Err(e) = result {
             tracing::warn!(locked, error = %e, "lock overlay failed");

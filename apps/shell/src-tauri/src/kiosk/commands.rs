@@ -80,13 +80,20 @@ pub async fn kiosk_set_fullscreen(
     kiosk.window().set_fullscreen(on)
 }
 
-/// `kiosk_show_overlay`; `kind: "none"` hides it.
+/// `kiosk_show_overlay`; `kind: "none"` hides it. The lock is the Agent's: the page neither shows it
+/// nor puts anything over it.
 #[tauri::command]
 pub async fn kiosk_show_overlay(
     kiosk: State<'_, Arc<Kiosk>>,
     kind: OverlayKind,
     payload: Option<Value>,
 ) -> CmdResult<()> {
+    if kind == OverlayKind::Lock {
+        return Err(ShellError::validation(
+            "kind",
+            "the lock is set by the agent",
+        ));
+    }
     kiosk.overlay().show(kind, payload, None)
 }
 

@@ -139,7 +139,8 @@ A second, lazily created transparent webview (label `overlay`, `index.html#/over
 screen. Kinds: `lock` (opaque, captures input; shown by `set_locked` when `kiosk.overlayOnLock`), `ads`,
 `message` (click-through so the game keeps the mouse). Used while a game owns the primary monitor and the main
 webview is hidden: `shell.command{showAds|showMessage}`, `admin.message`, `session.warning`, remote-control
-indicator (`TOAST_TTL` 15 s). Every `show` broadcasts `kiosk://overlay{kind, payload}`.
+indicator (`TOAST_TTL` 15 s). Every `show` broadcasts `kiosk://overlay{kind, payload}`. The lock outranks every other
+kind: `Overlay` refuses to show anything over it or to hide it, until `set_locked(false)`.
 
 ### 2.6 Multi-monitor (`multi_monitor.rs`)
 
