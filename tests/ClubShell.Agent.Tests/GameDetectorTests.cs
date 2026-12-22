@@ -232,6 +232,14 @@ internal sealed class FakeTimeProvider : TimeProvider
     }
 }
 
+/// <summary>File work without another user's rights: the tests have no kiosk account.</summary>
+internal sealed class DirectFileAccess : ClubShell.Agent.Users.IKioskFileAccess
+{
+    public static DirectFileAccess Instance { get; } = new();
+
+    public T Run<T>(Func<T> action) => action();
+}
+
 /// <summary>A unique directory under <c>%TEMP%\clubshell-tests</c>, deleted on dispose.</summary>
 internal sealed class TempDir : IDisposable
 {

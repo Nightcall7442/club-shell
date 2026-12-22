@@ -59,7 +59,7 @@ public sealed class PlayerSettingsSyncTests : IDisposable
         settings.Paths.ProgramData = _dir.Sub(pc, "programdata");
         var http = Substitute.For<IHttpClientFactory>();
         http.CreateClient(Arg.Any<string>()).Returns(_ => new HttpClient(_club.Handler));
-        return new PlayerSettingsSync(http, _club.Server, profile, TestSupport.Monitor(settings), NullLogger<PlayerSettingsSync>.Instance, _events, _users, new SystemClock(TimeProvider.System))
+        return new PlayerSettingsSync(http, _club.Server, profile, DirectFileAccess.Instance, TestSupport.Monitor(settings), NullLogger<PlayerSettingsSync>.Instance, _events, _users, new SystemClock(TimeProvider.System))
         {
             RunningGames = () => _running.ToHashSet(),
             FlushPoll = TimeSpan.FromMilliseconds(20),
