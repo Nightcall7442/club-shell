@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ClubShell.Agent.Policy;
+using ClubShell.Agent.Users;
 using ClubShell.Contracts.Errors;
 using ClubShell.Contracts.Games;
 using ClubShell.Contracts.Ipc;
@@ -90,6 +91,7 @@ public sealed class AccountInjector
         GameDetector detector,
         ProcessKiller killer,
         IKioskCredentials kioskAccount,
+        IKioskFileAccess files,
         IOptionsMonitor<AgentSettings> settings,
         ILogger<AccountInjector> logger)
     {
@@ -99,16 +101,16 @@ public sealed class AccountInjector
         _detector = detector;
         _killer = killer;
         _logger = logger;
-        var files = new ProfileFiles(profile, logger);
+        var launcherFiles = new ProfileFiles(profile, files, logger);
         Func<bool> allowPassword = () => settings.CurrentValue.Games.AccountPool.AllowPasswordOnCommandLine;
         _strategies = new ILauncherCredentialStrategy[]
         {
-            new SteamStrategy(files, kioskAccount, allowPassword, logger),
-            new EpicStrategy(files, allowPassword, logger),
-            new BattleNetStrategy(files, logger),
-            new RiotStrategy(files),
-            new EaStrategy(files, logger),
-            new UbisoftStrategy(files, logger),
+            new SteamStrategy(launcherFiles, kioskAccount, allowPassword, logger),
+            new EpicStrategy(launcherFiles, allowPassword, logger),
+            new BattleNetStrategy(launcherFiles, logger),
+            new RiotStrategy(launcherFiles),
+            new EaStrategy(launcherFiles, logger),
+            new UbisoftStrategy(launcherFiles, logger),
             new ExeStrategy(),
         }.ToDictionary(s => s.Launcher);
     }
@@ -373,130 +375,6 @@ public sealed class AccountInjector
 
     // ---- helpers ---------------------------------------------------------------------------------
 
-    /// <summary>In-memory backups of small config files, restored (or deleted when they did not exist) on undo.</summary>
-    private sealed class FileBackups
-    {
-        private const long MaxBackupBytes = 8 * 1024 * 1024;
-        private readonly List<(string Path, byte[]? Content)> _entries = new();
-
-        public void Capture(string path)
-        {
-            if (_entries.Any(e => e.Path.Equals(path, StringComparison.OrdinalIgnoreCase)))
-            {
-                return;
-            }
-
-            byte[]? content = null;
-            if (File.Exists(path))
-            {
-                if (new FileInfo(path).Length > MaxBackupBytes)
-                {
-                    throw new IOException($"{path} is too large to back up");
-                }
-
-                content = File.ReadAllBytes(path);
-            }
-
-            _entries.Add((path, content));
-        }
-
-        public bool IsEmpty => _entries.Count == 0;
-
-        public async Task RestoreAsync(CancellationToken cancellationToken)
-        {
-            foreach ((string path, byte[]? content) in _entries)
-            {
-                if (content is null)
-                {
-                    File.Delete(path);
-                }
-                else
-                {
-                    await AtomicFile.WriteAllBytesAsync(path, content, cancellationToken).ConfigureAwait(false);
-                }
-            }
-        }
-
-        public InjectionResult ToResult(string? extraArgs, IReadOnlyCollection<string>? problems = null) =>
-            new(extraArgs, ImmutableDictionary<string, string>.Empty, IsEmpty ? null : RestoreAsync, problems is { Count: > 0 } ? string.Join("; ", problems) : null);
-    }
-
-    /// <summary>Writes server-provided session files (<c>extra.files</c>: path → base64) into the kiosk profile.</summary>
-    private sealed class ProfileFiles
-    {
-        private readonly IKioskProfilePaths _profile;
-        private readonly ILogger _logger;
-
-        public ProfileFiles(IKioskProfilePaths profile, ILogger logger)
-        {
-            _profile = profile;
-            _logger = logger;
-        }
-
-        public string Expand(string path) => path
-            .Replace("%LOCALAPPDATA%", _profile.LocalAppData, StringComparison.OrdinalIgnoreCase)
-            .Replace("%APPDATA%", _profile.RoamingAppData, StringComparison.OrdinalIgnoreCase)
-            .Replace("%USERPROFILE%", _profile.UserProfile, StringComparison.OrdinalIgnoreCase);
-
-        public string Local(params string[] parts) => Path.Combine(new[] { _profile.LocalAppData }.Concat(parts).ToArray());
-
-        public string Roaming(params string[] parts) => Path.Combine(new[] { _profile.RoamingAppData }.Concat(parts).ToArray());
-
-        /// <summary>Applies <c>extra.files</c>; returns how many files were written.</summary>
-        public async Task<int> ApplyAsync(ActiveLease lease, FileBackups backups, CancellationToken cancellationToken)
-        {
-            if (lease.Extra is not { ValueKind: JsonValueKind.Object } extra || !extra.TryGetProperty("files", out JsonElement files) || files.ValueKind != JsonValueKind.Object)
-            {
-                return 0;
-            }
-
-            int written = 0;
-            foreach (JsonProperty entry in files.EnumerateObject())
-            {
-                if (entry.Value.ValueKind != JsonValueKind.String)
-                {
-                    continue;
-                }
-
-                string target = Path.GetFullPath(Expand(entry.Name));
-                if (!IsInsideProfile(target))
-                {
-                    _logger.LogWarning("Refusing to write lease file outside the kiosk profile: {Path}", target);
-                    continue;
-                }
-
-                byte[] content;
-                try
-                {
-                    content = Convert.FromBase64String(entry.Value.GetString() ?? string.Empty);
-                }
-                catch (FormatException)
-                {
-                    _logger.LogWarning("Lease file {Path} is not valid base64; skipped", target);
-                    continue;
-                }
-
-                backups.Capture(target);
-                await AtomicFile.WriteAllBytesAsync(target, content, cancellationToken).ConfigureAwait(false);
-                written++;
-            }
-
-            return written;
-        }
-
-        public async Task WriteTextAsync(string path, string text, FileBackups backups, CancellationToken cancellationToken)
-        {
-            backups.Capture(path);
-            await AtomicFile.WriteAllTextAsync(path, text, AtomicFile.Utf8NoBom, cancellationToken).ConfigureAwait(false);
-        }
-
-        private bool IsInsideProfile(string fullPath)
-        {
-            string root = Path.GetFullPath(_profile.UserProfile).TrimEnd('\\') + "\\";
-            return fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase);
-        }
-    }
-
     private static readonly SearchValues<char> QuoteTriggers = SearchValues.Create(" \"\t");
 
     private static string Quote(string value) =>
@@ -548,7 +426,7 @@ public sealed class AccountInjector
 
         public async Task<InjectionResult> InjectAsync(Game game, ActiveLease lease, string? launcherExe, CancellationToken cancellationToken)
         {
-            var backups = new FileBackups();
+            var backups = new FileBackups(_files);
             var problems = new List<string>();
             bool session = await _files.ApplyAsync(lease, backups, cancellationToken).ConfigureAwait(false) > 0;
             if (SetAutoLogin(session ? lease.Username : string.Empty) is { } error)
@@ -609,14 +487,19 @@ public sealed class AccountInjector
         {
             string? steamDir = launcherExe is null ? null : Path.GetDirectoryName(launcherExe);
             string? loginUsers = steamDir is null ? null : Path.Combine(steamDir, "config", "loginusers.vdf");
-            if (loginUsers is null || !File.Exists(loginUsers))
+            if (loginUsers is null)
             {
                 return;
             }
 
             try
             {
-                VdfNode root = VdfNode.Parse(await File.ReadAllTextAsync(loginUsers, cancellationToken).ConfigureAwait(false));
+                if (await _files.ReadTextAsync(loginUsers, cancellationToken).ConfigureAwait(false) is not { } text)
+                {
+                    return;
+                }
+
+                VdfNode root = VdfNode.Parse(text);
                 VdfNode? users = root["users"];
                 if (users is null)
                 {
@@ -630,8 +513,7 @@ public sealed class AccountInjector
                     user.Set("AllowAutoLogin", "0");
                 }
 
-                backups.Capture(loginUsers);
-                await AtomicFile.WriteAllTextAsync(loginUsers, root.Serialize(), AtomicFile.Utf8NoBom, cancellationToken).ConfigureAwait(false);
+                await _files.WriteTextAsync(loginUsers, root.Serialize(), backups, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
             {
@@ -661,16 +543,14 @@ public sealed class AccountInjector
 
         public async Task<InjectionResult> InjectAsync(Game game, ActiveLease lease, string? launcherExe, CancellationToken cancellationToken)
         {
-            var backups = new FileBackups();
+            var backups = new FileBackups(_files);
             var problems = new List<string>();
             string ini = _files.Local("EpicGamesLauncher", "Saved", "Config", "Windows", "GameUserSettings.ini");
-            if (File.Exists(ini))
+            try
             {
-                try
+                if (await _files.ReadLinesAsync(ini, cancellationToken).ConfigureAwait(false) is { } lines)
                 {
-                    backups.Capture(ini);
-                    string[] lines = await File.ReadAllLinesAsync(ini, cancellationToken).ConfigureAwait(false);
-                    var kept = new List<string>(lines.Length);
+                    var kept = new StringBuilder();
                     bool inRememberMe = false;
                     foreach (string line in lines)
                     {
@@ -685,16 +565,16 @@ public sealed class AccountInjector
                             continue;
                         }
 
-                        kept.Add(line);
+                        kept.Append(line).Append(Environment.NewLine);
                     }
 
-                    await AtomicFile.WriteAllLinesAsync(ini, kept, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    await _files.WriteTextAsync(ini, kept.ToString(), backups, cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    _logger.LogWarning(ex, "Cannot strip remembered Epic login from {File}", ini);
-                    problems.Add("Epic remembered login could not be removed: " + ex.Message);
-                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Cannot strip remembered Epic login from {File}", ini);
+                problems.Add("Epic remembered login could not be removed: " + ex.Message);
             }
 
             bool session = await _files.ApplyAsync(lease, backups, cancellationToken).ConfigureAwait(false) > 0;
@@ -725,12 +605,12 @@ public sealed class AccountInjector
 
         public async Task<InjectionResult> InjectAsync(Game game, ActiveLease lease, string? launcherExe, CancellationToken cancellationToken)
         {
-            var backups = new FileBackups();
+            var backups = new FileBackups(_files);
             string config = _files.Roaming("Battle.net", "Battle.net.config");
             try
             {
-                JsonObject root = File.Exists(config)
-                    ? JsonNode.Parse(await File.ReadAllTextAsync(config, cancellationToken).ConfigureAwait(false)) as JsonObject ?? new JsonObject()
+                JsonObject root = await _files.ReadTextAsync(config, cancellationToken).ConfigureAwait(false) is { } text
+                    ? JsonNode.Parse(text) as JsonObject ?? new JsonObject()
                     : new JsonObject();
                 if (root["Client"] is not JsonObject client)
                 {
@@ -767,7 +647,7 @@ public sealed class AccountInjector
 
         public async Task<InjectionResult> InjectAsync(Game game, ActiveLease lease, string? launcherExe, CancellationToken cancellationToken)
         {
-            var backups = new FileBackups();
+            var backups = new FileBackups(_files);
             int written = 0;
             string? yaml = lease.ExtraString("privateSettingsYaml");
             if (!string.IsNullOrWhiteSpace(yaml))
@@ -810,7 +690,7 @@ public sealed class AccountInjector
 
         public async Task<InjectionResult> InjectAsync(Game game, ActiveLease lease, string? launcherExe, CancellationToken cancellationToken)
         {
-            var backups = new FileBackups();
+            var backups = new FileBackups(_files);
             var hint = new JsonObject { ["username"] = lease.Username, ["gameId"] = game.Id.ToString(), ["leasedAt"] = lease.LeasedAt.ToString("O") };
             await _files.WriteTextAsync(_files.Local("Electronic Arts", "EA Desktop", "clubshell-account.json"), hint.ToJsonString(), backups, cancellationToken).ConfigureAwait(false);
             int written = await _files.ApplyAsync(lease, backups, cancellationToken).ConfigureAwait(false);
@@ -839,16 +719,11 @@ public sealed class AccountInjector
 
         public async Task<InjectionResult> InjectAsync(Game game, ActiveLease lease, string? launcherExe, CancellationToken cancellationToken)
         {
-            var backups = new FileBackups();
+            var backups = new FileBackups(_files);
             string settings = _files.Local("Ubisoft Game Launcher", "settings.yml");
             try
             {
-                var lines = new List<string>();
-                if (File.Exists(settings))
-                {
-                    lines.AddRange(await File.ReadAllLinesAsync(settings, cancellationToken).ConfigureAwait(false));
-                }
-
+                List<string> lines = await _files.ReadLinesAsync(settings, cancellationToken).ConfigureAwait(false) ?? [];
                 int userIndex = lines.FindIndex(l => l.TrimEnd().Equals("user:", StringComparison.Ordinal));
                 int loginIndex = lines.FindIndex(l => l.TrimStart().StartsWith("login:", StringComparison.Ordinal));
                 string loginLine = "  login: " + lease.Username;
