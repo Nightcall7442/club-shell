@@ -37,7 +37,7 @@ public static partial class CounterEndpoints
     /// back (<c>403 ownerOnly</c>); the owner: any desk top-up of the open shift. The player must still have the money:
     /// what the balance can spend (an open postpaid session's bill counted) must cover the top-up, less the corrected top-up
     /// (<c>409 topUpSpent {spendable, required}</c>), and the bonus account the bonus it gave (D-106; <c>409 topUpSpent
-    /// {account: bonus, spendable, required}</c>) — a top-up booked before the bonus account had its bonus on the main
+    /// {account: bonus, spendable, required}</c>), with what the automation gave for it (D-129) — a top-up booked before the bonus account had its bonus on the main
     /// balance, which then covers it and gives it back. Cash leaves the drawer under the strong shift lock
     /// (<c>409 cashShort {available}</c>). Ledger: a <c>topUp</c> row of −amount in the same method and a <c>bonus</c> row of
     /// −bonus (<c>meta {kind: topUpCancel, cancelOf}</c>, <c>ref</c> = the top-up), so every sum by method — X/Z, the
@@ -148,8 +148,16 @@ public static partial class CounterEndpoints
                 "SELECT account, sum(amount)::bigint FROM ledger_entries WHERE op_id = @OpId AND type = 'bonus' GROUP BY account", new { top.OpId }, tx))
                 .ToDictionary(b => b.Account, b => b.Amount);
             var bonusOnMain = bonuses.GetValueOrDefault(Ledger.Main);
-            var bonusOnBonus = bonuses.GetValueOrDefault(Ledger.Bonus);
-            var bonus = bonusOnMain + bonusOnBonus;
+            // What the automation gave for it after its commit goes back too (D-129).
+            var ruleBonuses = (await c.QueryAsync<(long Amount, long Reached, string RuleId, string Description)>(
+                """
+                SELECT amount, (meta ->> 'reached')::bigint, meta ->> 'ruleId', description FROM ledger_entries
+                WHERE user_id = @UserId AND type = 'bonus' AND ref = @ref AND meta ->> 'kind' = @kind
+                """,
+                new { top.UserId, @ref = transactionId.ToString(), kind = AutomationService.TopUpRuleKind }, tx)).ToList();
+            var bonusOnBonus = bonuses.GetValueOrDefault(Ledger.Bonus) + ruleBonuses.Sum(b => b.Amount);
+            // The bonuses of the rules the right amount still reaches: given back for the right top-up.
+            var kept = new List<LedgerLine>();
             if (corrected is { } right)
             {
                 if (right == top.Amount)
@@ -158,13 +166,33 @@ public static partial class CounterEndpoints
                 }
 
                 // The right top-up first: the balance never dips below zero between the two, and its bonus is the tier's.
-                paid = await PostTopUpAsync(c, tx, staff, effects, top.UserId, right, method, now, correctionOf: transactionId, ownerOp: top.OwnerOp) with { ReachedBefore = top.Amount };
+                paid = await PostTopUpAsync(c, tx, staff, effects, top.UserId, right, method, now, correctionOf: transactionId, ownerOp: top.OwnerOp);
+                kept.AddRange(ruleBonuses.Where(b => right >= b.Reached).Select(b => new LedgerLine(
+                    "bonus", b.Amount, b.Description, staff.ClubId, Ref: paid.Id.ToString(), OwnerOp: top.OwnerOp,
+                    Meta: new { kind = AutomationService.TopUpRuleKind, ruleId = b.RuleId, reached = b.Reached })));
+
+                // The other rules that fired for the wrong top-up have fired for the right one: after the commit only the
+                // rules new to it do.
+                await c.ExecuteAsync(
+                    """
+                    INSERT INTO rule_firings (club_id, rule_id, target_key, fired_at)
+                    SELECT club_id, rule_id, @right, fired_at FROM rule_firings WHERE club_id = @ClubId AND target_key = @wrong AND NOT (rule_id = ANY(@back))
+                    """,
+                    new
+                    {
+                        staff.ClubId, right = AutomationService.TopUpTarget(paid.Id), wrong = AutomationService.TopUpTarget(transactionId),
+                        back = ruleBonuses.Where(b => right < b.Reached).Select(b => b.RuleId).ToArray(),
+                    },
+                    tx);
             }
 
             // Nothing spent is taken back, not even in part (D-91): the main balance must still hold the top-up (and an old
             // top-up's bonus), the bonus account the bonus it gave — what the right top-up brought counts towards both.
+            var keptBonus = kept.Sum(l => l.Amount);
+            var bonus = bonusOnMain + bonusOnBonus - keptBonus;
             var (balance, bonusLeft) = await c.QuerySingleAsync<(long, long)>(
                 "SELECT main_balance, bonus_balance FROM wallets WHERE user_id = @UserId", new { top.UserId }, tx);
+            bonusLeft += keptBonus;
             var spendable = await ShopSaleEndpoints.SpendableAsync(c, tx, top.UserId, balance, now, bonusLeft - bonusOnBonus);
             if (spendable < top.Amount + bonusOnMain)
             {
@@ -182,20 +210,21 @@ public static partial class CounterEndpoints
                 {
                     reason = "topUpSpent",
                     account = Ledger.Bonus,
-                    spendable = Money.Uzs(Math.Max(0, bonusLeft - (paid?.Bonus ?? 0))),
-                    required = Money.Uzs(bonusOnBonus - (paid?.Bonus ?? 0)),
+                    spendable = Money.Uzs(Math.Max(0, bonusLeft - (paid?.Bonus ?? 0) - keptBonus)),
+                    required = Money.Uzs(bonusOnBonus - (paid?.Bonus ?? 0) - keptBonus),
                 });
             }
 
             var id = Guid.CreateVersion7(now);
             var meta = new { kind = TopUpCancelKind, cancelOf = transactionId, reasonCode = reason };
             balance = await Ledger.PostAsync(c, tx, top.UserId, allowOverdraft: false, now,
+                [.. kept,
                 new LedgerLine("topUp", -top.Amount, "Отмена: " + char.ToLowerInvariant(TopUpDescription(method)[0]) + TopUpDescription(method)[1..],
                     staff.ClubId, Method: method, StaffId: staff.StaffId, Meta: meta, Id: id, ShiftRequired: true, Ref: transactionId.ToString(), OwnerOp: top.OwnerOp),
                 new LedgerLine("bonus", -bonusOnBonus, "Отмена бонуса за пополнение", staff.ClubId, StaffId: staff.StaffId, Meta: meta, Ref: transactionId.ToString(),
                     OwnerOp: top.OwnerOp, Account: Ledger.Bonus),
                 new LedgerLine("bonus", -bonusOnMain, "Отмена бонуса за пополнение", staff.ClubId, StaffId: staff.StaffId, Meta: meta, Ref: transactionId.ToString(),
-                    OwnerOp: top.OwnerOp, Account: Ledger.Main));
+                    OwnerOp: top.OwnerOp, Account: Ledger.Main)]);
             await Audit.WriteAsync(c, tx, staff, now, "topUpCancel", top.UserId, amount: top.Amount, detail: top.Who,
                 meta: new
                 {
