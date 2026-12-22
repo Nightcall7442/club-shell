@@ -19,6 +19,7 @@ import { create } from 'zustand';
 import { subscribeWithSelector } from 'zustand/middleware';
 import { track } from '@/lib/analytics';
 import { log } from '@/lib/logger';
+import { buyTime } from '@/lib/buyTime';
 import { api, toShellApiError, type ShellError } from '@/lib/tauri';
 import { secondsUntil, syncServerTime } from '@/lib/time';
 import { asShellError, type AsyncStatus } from './settings';
@@ -139,7 +140,7 @@ export const useSessionStore = create<SessionStore>()(
       },
 
       extend(minutes, tariffId) {
-        return run('extend', () => api.session.extend(minutes, tariffId), applySession);
+        return run('extend', () => buyTime(get().session, minutes, tariffId, get().setSession), applySession);
       },
 
       end(reason) {

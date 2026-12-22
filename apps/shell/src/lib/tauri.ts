@@ -530,7 +530,9 @@ export const api = {
     /** The server's price for this PC and player (day rate, discount); nothing is created or charged. */
     quote: (req: SessionQuoteIpcRequest): Promise<SessionQuote> => invoke('session_quote', { req }),
     end: (reason?: SessionEndReason): Promise<SessionEndResult> => invoke('session_end', { reason }),
-    extend: (minutes: number, tariffId?: string): Promise<Session> => invoke('session_extend', { minutes, tariffId }),
+    /** `idempotencyKey`: a repeat with the same key is the same purchase (`lib/buyTime.ts` holds it). */
+    extend: (minutes: number, tariffId: string | undefined, idempotencyKey: string): Promise<Session> =>
+      invoke('session_extend', { minutes, tariffId, idempotencyKey }),
     lock: (reason?: string): Promise<Session> => invoke('session_lock', { reason }),
     unlock: (secret: { password?: string; pin?: string }): Promise<Session> =>
       invoke('session_unlock', { password: secret.password, pin: secret.pin }),

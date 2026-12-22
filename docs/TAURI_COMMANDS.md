@@ -80,11 +80,14 @@ and offers a retry.
 | `session_pause` | — (staff only: the Agent answers a player `403 staffOnly`; the UI has no pause) | `{ reason?: string }` | `Session` | `session.pause` |
 | `session_resume` | — (staff only, as `session_pause`) | `{}` | `Session` | `session.resume` |
 | `session_end` | `api.session.end(reason?: SessionEndReason): Promise<SessionEndResult>` | `{ reason?: SessionEndReason }` | `{ session: Session; charged: Money; refunded: Money }` | `session.end` |
-| `session_extend` | `api.session.extend(minutes: number, tariffId?: string): Promise<Session>` | `{ minutes: number; tariffId?: string }` | `Session` | `session.extend` |
+| `session_extend` | `api.session.extend(minutes: number, tariffId: string \| undefined, idempotencyKey: string): Promise<Session>` | `{ minutes: number; tariffId?: string; idempotencyKey?: string }` | `Session` | `session.extend` |
 | `session_lock` | `api.session.lock(reason?: string): Promise<Session>` | `{ reason?: string }` | `Session` | `session.lock` |
 | `session_unlock` | `api.session.unlock(secret: { password?: string; pin?: string }): Promise<Session>` | `{ password?: string; pin?: string }` | `Session` | `session.unlock` |
 | `session_time_left` | `api.session.timeLeft(): Promise<SessionTimeLeftResponse>` | `{}` | `{ sessionId?: string; state: SessionState; secondsLeft: number; secondsUsed: number; endsAt?: string; serverTime: string }` | `session.timeLeft` |
 | `session_quote` | `api.session.quote(req: SessionQuoteIpcRequest): Promise<SessionQuote>` | `{ req: { tariffId: string; minutes?: number } }` | `{ minutes: number; base: Money; total: Money; dayPct: number; discountPct: number; discountReason?: string; package: boolean }` | `session.quote` |
+
+`idempotencyKey` of `session_extend` is held by `lib/buyTime.ts` for one purchase: kept while the answer is missing (the
+session is then read again), dropped on success or refusal.
 
 ### 2.3 games
 
