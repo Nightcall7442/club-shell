@@ -59,4 +59,50 @@ public sealed class DeskPackageTests(LongClockServerFixture server) : LedgerChec
         Assert.Equal(600_000, Amount(ended.GetProperty("refunded")));
         Assert.Equal(20_000_000 - 5_000_000, Amount(ended.GetProperty("balance")));
     }
+
+    [Fact]
+    public async Task Free_time_is_not_refunded_from_what_another_purchase_paid()
+    {
+        // D-131: a free extension writes no ledger row, so its unused minutes were refunded as the paid hour's.
+        var owner = await LoginAsync(Server, OwnerPin);
+        var cashier = await LoginAsync(Server, CashierPin);
+        await OpenShiftAsync(Server, cashier);
+        var free = (await ExpectAsync(Server, 200, HttpMethod.Post, "/tariffs", owner, new
+        {
+            name = "Подарок", pricePerHour = 0, minMinutes = 30, maxMinutes = (int?)null, zones = Array.Empty<string>(), timeWindows = Array.Empty<object>(), isPackage = false,
+        })).GetProperty("tariff").GetProperty("id").GetGuid();
+
+        // Bought by (tariff, minutes) in this order, played for so long, ended by the desk: what comes back. An hour costs 1 200 000.
+        async Task<long> RefundAsync((Guid Tariff, int Minutes)[] bought, int played, bool recorded = true)
+        {
+            var agent = await TestAgent.CreateAsync(Server);
+            var member = await Players.CreateAsync(Server, balance: 20_000_000);
+            var opened = await ExpectAsync(Server, 201, HttpMethod.Post, "/sessions", cashier,
+                new { pcId = agent.PcId, userId = member.Id, tariffId = bought[0].Tariff, minutes = bought[0].Minutes });
+            var id = opened.GetProperty("session").GetProperty("id").GetGuid();
+            foreach (var (tariff, minutes) in bought.Skip(1))
+            {
+                Server.Clock.Advance(TimeSpan.FromSeconds(1));
+                await ExpectAsync(Server, 200, HttpMethod.Post, "/sessions/extend", cashier, new { sessionId = id, minutes, tariffId = tariff });
+            }
+
+            if (!recorded)
+            {
+                // A session that was open when D-131 came: its free time is on no record.
+                await Players.ExecuteAsync(Server,
+                    "SET session_replication_role = replica; DELETE FROM session_events WHERE session_id = @id AND type = 'freeTime'; SET session_replication_role = origin", new { id });
+            }
+
+            Server.Clock.Advance(TimeSpan.FromMinutes(played) - TimeSpan.FromSeconds(bought.Length - 1));
+            return Amount((await ExpectAsync(Server, 200, HttpMethod.Post, "/sessions/end", cashier, new { sessionId = id })).GetProperty("refunded"));
+        }
+
+        var (paid, gift) = ((Players.Standard, 60), (free, 60));
+        Assert.Equal(0, await RefundAsync([paid, gift], played: 60));
+        Assert.Equal(600_000, await RefundAsync([paid, gift], played: 30));
+        Assert.Equal(1_200_000, await RefundAsync([gift, paid], played: 60));
+        Assert.Equal(1_200_000, await RefundAsync([paid, gift, paid], played: 120));
+        Assert.Equal(0, await RefundAsync([paid, gift], played: 60, recorded: false));
+        Assert.Equal(1_200_000, await RefundAsync([gift, paid], played: 60, recorded: false));
+    }
 }

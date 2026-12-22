@@ -483,6 +483,10 @@ public sealed class SessionService(
                 "charge", -row.ChargedTotal, $"Сеанс {minutes} мин · {tariff.Name}", club.Id, row.Id, pc.Id, StaffId: staff?.StaffId, Meta: quote, OwnerOp: staff?.OwnerOp ?? false));
             effects.Wallets.Add(buyer.Id);
         }
+        else if (row.IsPrepaid)
+        {
+            await RecordFreeTimeAsync(c, tx, row, quote, opening: true, now);
+        }
 
         var session = row.ToWire(now);
         effects.Sessions.Add(session);
@@ -774,6 +778,10 @@ public sealed class SessionService(
                 Meta: new { quote, extend = "online" }, OwnerOp: staff?.OwnerOp ?? false));
             effects.Wallets.Add(s.UserId);
         }
+        else
+        {
+            await RecordFreeTimeAsync(c, tx, s, quote, opening: false, now);
+        }
 
         s.PricePerHourSnapshot = tariff.PricePerHour;
         s.Extend(minutes * 60, tariff.Id, quote.Total, now);
@@ -859,7 +867,7 @@ public sealed class SessionService(
         {
             if (reason is SessionEndReason.Admin or SessionEndReason.Error && purchased > used && paid > 0)
             {
-                refunded = Math.Min(paid, await RefundableAsync(c, tx, s.Id, purchased - used)) / 100 * 100;
+                refunded = Math.Min(paid, await RefundableAsync(c, tx, s.Id, purchased, purchased - used)) / 100 * 100;
             }
         }
         else
@@ -998,6 +1006,10 @@ public sealed class SessionService(
                         Meta: new { quote, extend = "offline", agentCost = extended.Cost }));
                     effects.Wallets.Add(s.UserId);
                 }
+                else
+                {
+                    await RecordFreeTimeAsync(c, tx, s, quote, opening: false, clock.GetUtcNow());
+                }
 
                 s.Extend(minutes * 60, s.TariffId, quote.Total, t);
                 return true;
@@ -1129,24 +1141,49 @@ public sealed class SessionService(
             new { required = Money.Uzs(required), available = Money.Uzs(available) });
 
     /// <summary>
-    /// The refund for <paramref name="unusedSec"/> seconds of a prepaid session, unfloored: the unused seconds are the
-    /// last ones bought, so the charges are walked newest first, each covering its quote's minutes; a package part is
-    /// never refunded, an hourly part pro rata to what that charge took (§5.7). A charge paid partly from the bonus account
-    /// is two rows of one operation (D-106): they count as one charge.
+    /// A purchase that cost nothing (a zero price, a 100 % discount) writes no ledger row, so its minutes are kept as a
+    /// <c>server</c>/<c>freeTime</c> session event for <see cref="RefundableAsync"/> (D-131). <paramref name="opening"/>: the
+    /// session began with it.
     /// </summary>
-    private static async Task<long> RefundableAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid sessionId, int unusedSec)
-    {
-        var charges = await c.QueryAsync<(long Paid, int Minutes, bool Package)>(
+    private static Task RecordFreeTimeAsync(NpgsqlConnection c, NpgsqlTransaction tx, SessionRow s, Quote quote, bool opening, DateTimeOffset now) =>
+        c.ExecuteAsync(
             """
-            SELECT -sum(amount)::bigint, coalesce(min((coalesce(meta->'quote', meta)->>'minutes')::int), 0),
-                   coalesce(bool_or((coalesce(meta->'quote', meta)->>'package')::boolean), false)
-            FROM ledger_entries WHERE session_id = @sessionId AND type = 'charge'
-            GROUP BY op_id
-            ORDER BY max(created_at) DESC, op_id DESC
+            INSERT INTO session_events (session_id, club_id, source, type, at, received_at, data, applied)
+            VALUES (@Id, @ClubId, 'server', 'freeTime', @now, @now, jsonb_build_object('minutes', @Minutes, 'package', @Package, 'opening', @opening), true)
             """,
-            new { sessionId }, tx);
+            new { s.Id, s.ClubId, now, quote.Minutes, quote.Package, opening }, tx);
+
+    /// <summary>
+    /// The refund for <paramref name="unusedSec"/> of the <paramref name="purchasedSec"/> seconds of a prepaid session,
+    /// unfloored: the unused seconds are the last ones bought, so the purchases — the charges and the free ones
+    /// (<see cref="RecordFreeTimeAsync"/>) — are walked newest first, each covering its quote's minutes; a package part is
+    /// never refunded, an hourly part pro rata to what that charge took (§5.7). A charge paid partly from the bonus account
+    /// is two rows of one operation (D-106): they count as one charge. Free time bought before D-131 has no record: it is
+    /// what the purchases do not add up to — the opening when none is on record, else taken as the last extension.
+    /// </summary>
+    private static async Task<long> RefundableAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid sessionId, int purchasedSec, int unusedSec)
+    {
+        var purchases = (await c.QueryAsync<(long Paid, int Minutes, bool Package, bool Opening)>(
+            """
+            SELECT paid, minutes, package, opening FROM (
+                SELECT -sum(amount)::bigint AS paid, coalesce(min((coalesce(meta->'quote', meta)->>'minutes')::int), 0) AS minutes,
+                       coalesce(bool_or((coalesce(meta->'quote', meta)->>'package')::boolean), false) AS package,
+                       bool_or(meta->>'extend' IS NULL) AS opening, max(created_at) AS at, op_id
+                FROM ledger_entries WHERE session_id = @sessionId AND type = 'charge'
+                GROUP BY op_id
+                UNION ALL
+                SELECT 0, (data->>'minutes')::int, (data->>'package')::boolean, (data->>'opening')::boolean, at, NULL
+                FROM session_events WHERE session_id = @sessionId AND source = 'server' AND type = 'freeTime') p
+            ORDER BY at DESC, op_id DESC
+            """,
+            new { sessionId }, tx)).ToList();
+        if (purchases.Any(p => p.Opening))
+        {
+            unusedSec -= Math.Min(unusedSec, Math.Max(0, purchasedSec - purchases.Sum(p => p.Minutes * 60)));
+        }
+
         var refund = 0L;
-        foreach (var (paid, minutes, package) in charges)
+        foreach (var (paid, minutes, package, _) in purchases)
         {
             var take = Math.Min(unusedSec, minutes * 60);
             refund += package || take <= 0 ? 0 : paid * take / (minutes * 60);
