@@ -40,7 +40,7 @@ public sealed class PolicyRegistry
     public const string DeviceInstallRestrictionsKey = @"SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions";
 
     /// <summary>Setup class GUID of Human Interface Devices.</summary>
-    public const string HidClassGuid = "{745a17a0-74d3-11d0-b6fe-00a0c9f57da2}";
+    public const string HidClassGuid = "{745a17a0-74d3-11d0-b6fe-00a0c90f57da}";
 
     private const int ServiceStartManual = 3;
     private const int ServiceStartDisabled = 4;

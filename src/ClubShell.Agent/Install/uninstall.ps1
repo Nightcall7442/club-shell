@@ -158,8 +158,9 @@ if ((Test-Path -LiteralPath $usbStor) -and $PSCmdlet.ShouldProcess('USBSTOR', 'A
 }
 # The HID install block the policy may have set (DenyDeviceClasses\1 = HID class); left alone when it is someone else's.
 $deviceInstall = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions'
-$hidClass = '{745a17a0-74d3-11d0-b6fe-00a0c9f57da2}'
-if ((Get-ItemProperty -LiteralPath "$deviceInstall\DenyDeviceClasses" -Name '1' -ErrorAction SilentlyContinue).'1' -eq $hidClass) {
+# The second one is what agents up to 1.0.34 wrote by mistake.
+$hidClass = '{745a17a0-74d3-11d0-b6fe-00a0c90f57da}', '{745a17a0-74d3-11d0-b6fe-00a0c9f57da2}'
+if ((Get-ItemProperty -LiteralPath "$deviceInstall\DenyDeviceClasses" -Name '1' -ErrorAction SilentlyContinue).'1' -in $hidClass) {
     Remove-RegistryValueSafe -Path "$deviceInstall\DenyDeviceClasses" -Name '1'
     Set-ItemProperty -LiteralPath $deviceInstall -Name 'DenyDeviceClasses' -Value 0 -Type DWord -ErrorAction SilentlyContinue
 }

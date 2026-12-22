@@ -190,7 +190,7 @@ Registry rules produced by `PolicyRegistry.RulesFor` (all `REG_DWORD` 1/0 unless
 | same | `NoControlPanel`, `NoClose`, `NoLogoff` | `explorer.disableSettings` |
 | same | `NoWinKeys` | `explorer.disableWinKey` |
 | `HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR` | `Start` = 3 (allow) / 4 (disabled) | `usb.allowStorage` |
-| `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions` | `DenyDeviceClasses` = 0/1, `DenyDeviceClassesRetroactive` = 0, `DenyDeviceClasses\1` = HID class GUID `{745a17a0-…}` (`REG_SZ`) or deleted | `usb.allowHid` |
+| `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions` | `DenyDeviceClasses` = 0/1, `DenyDeviceClassesRetroactive` = 0, `DenyDeviceClasses\1` = HID class GUID `{745a17a0-74d3-11d0-b6fe-00a0c90f57da}` (`REG_SZ`; agents up to 1.0.34 wrote a mistyped one that blocked nothing, replaced at the next apply) or deleted. Devices already installed keep working; one plugged into another port, or a replacement keyboard or mouse, counts as new and is blocked | `usb.allowHid` |
 
 Not registry-backed (by design, see the class remarks in `PolicyRegistry`): `hideTaskbar` (StuckRects blob is
 undocumented → runtime hide), `disableAltTab` and `blockedKeyCombos` (hook only).
@@ -444,6 +444,7 @@ Run on a real PC (not a VM) with the release build, `policies.example.json` appl
 | 4 | `Alt+F4`, `PrintScreen`, `F1` (call admin), `Ctrl+L` (lock) | Shell stays; `F1` opens the call-admin dialog; `Ctrl+L` locks |
 | 5 | Plug a USB stick | not mounted (`USBSTOR Start=4`); already-mounted stick ejected on policy apply |
 | 6 | Plug a USB keyboard/mouse (`allowHid: true`) | works |
+| 6a | With `allowHid: false`, plug a keyboard/mouse this PC has never seen, then restart with the old ones attached | the new one is not installed; the old ones work |
 | 7 | Start a game; press `Alt+Tab`, `Alt+F4`, `PrintScreen` in the game | pass through to the game; `Win` and `Ctrl+Shift+Esc` still blocked |
 | 8 | Game exits | Shell back in front within one sweep (≤ 3 s), guards re-armed, idle detector resumed |
 | 9 | Kill `clubshell-shell.exe` from the admin panel | relaunched within `watchdogIntervalMs` + `restartDelayMs` |
