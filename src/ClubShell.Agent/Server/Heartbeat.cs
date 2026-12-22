@@ -48,8 +48,60 @@ public interface IPolicyRefresh
 /// <summary>Re-fetches server config / catalogue caches (heartbeat version mismatch).</summary>
 public interface IConfigRefresh
 {
-    /// <summary>Refreshes the caches selected by <paramref name="command"/> (all when empty).</summary>
-    Task RefreshAsync(RefreshConfigCommand command, CancellationToken cancellationToken);
+    /// <summary>
+    /// Refreshes the caches selected by <paramref name="command"/> (all when empty); returns the names of those that were
+    /// (<c>config</c>, <c>games</c> …): a failure is logged and leaves its name out.
+    /// </summary>
+    Task<IReadOnlyList<string>> RefreshAsync(RefreshConfigCommand command, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// The config and catalogue versions this Agent holds against those a heartbeat names: a newer one is fetched. A version
+/// counts as held only once its refresh worked, so a server that failed right then is asked again on the next beat.
+/// </summary>
+public sealed class CacheVersions(IConfigRefresh refresh, ILogger logger)
+{
+    private int _config = -1;
+    private string? _catalog;
+
+    /// <summary>Fetches what <paramref name="response"/> says is newer.</summary>
+    public async Task ApplyAsync(HeartbeatResponse response, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+
+        // The first heartbeat refreshes both: the start-up catalogue load may have run before the server link was up
+        // (then only the cached copy, possibly empty, was served), and nothing fetches the server config before it.
+        var configChanged = response.ConfigVersion != _config;
+        var catalogChanged = !string.Equals(response.CatalogVersion, _catalog, StringComparison.Ordinal);
+        if (!configChanged && !catalogChanged)
+        {
+            return;
+        }
+
+        var command = new RefreshConfigCommand(
+            Config: configChanged ? true : null,
+            Games: catalogChanged ? true : null,
+            Apps: catalogChanged ? true : null);
+
+        logger.LogInformation("Cache versions changed (config={Config}, catalog={Catalog}); refreshing", configChanged, catalogChanged);
+        try
+        {
+            var refreshed = await refresh.RefreshAsync(command, cancellationToken).ConfigureAwait(false);
+            if (refreshed.Contains("config"))
+            {
+                _config = response.ConfigVersion;
+            }
+
+            if (refreshed.Contains("games"))
+            {
+                _catalog = response.CatalogVersion;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Config refresh failed");
+        }
+    }
 }
 
 /// <summary>
@@ -79,7 +131,7 @@ public sealed class HeartbeatService : BackgroundService
     private readonly IShellConnectionState _shell;
     private readonly IServerCommandSink _commandSink;
     private readonly IPolicyRefresh _policyRefresh;
-    private readonly IConfigRefresh _configRefresh;
+    private readonly CacheVersions _cacheVersions;
     private readonly NetworkProbe _network;
     private readonly GamesShareMounter _gamesVolume;
     private readonly WmiQueries _wmi;
@@ -88,8 +140,6 @@ public sealed class HeartbeatService : BackgroundService
     private readonly IOptionsMonitor<AgentSettings> _settings;
     private readonly ILogger<HeartbeatService> _logger;
 
-    private int _lastConfigVersion = -1;
-    private string? _lastCatalogVersion;
     private bool? _tpmPresent;
 
     /// <summary>Creates the heartbeat service.</summary>
@@ -151,7 +201,7 @@ public sealed class HeartbeatService : BackgroundService
         _shell = shell;
         _commandSink = commandSink;
         _policyRefresh = policyRefresh;
-        _configRefresh = configRefresh;
+        _cacheVersions = new CacheVersions(configRefresh, logger);
         _network = network;
         _gamesVolume = gamesVolume;
         _wmi = wmi;
@@ -257,7 +307,7 @@ public sealed class HeartbeatService : BackgroundService
             }
         }
 
-        await ApplyCacheVersionsAsync(response, cancellationToken).ConfigureAwait(false);
+        await _cacheVersions.ApplyAsync(response, cancellationToken).ConfigureAwait(false);
 
         if (response.PendingCommands > 0)
         {
@@ -321,36 +371,6 @@ public sealed class HeartbeatService : BackgroundService
             SessionState.Starting or SessionState.Active or SessionState.Paused or SessionState.Ending => PcStatus.Busy,
             _ => PcStatus.Free,
         };
-    }
-
-    private async Task ApplyCacheVersionsAsync(HeartbeatResponse response, CancellationToken cancellationToken)
-    {
-        // The first heartbeat refreshes both: the start-up catalogue load may have run before the server link was up
-        // (then only the cached copy, possibly empty, was served), and nothing fetches the server config before it.
-        var configChanged = response.ConfigVersion != _lastConfigVersion;
-        var catalogChanged = !string.Equals(response.CatalogVersion, _lastCatalogVersion, StringComparison.Ordinal);
-        _lastConfigVersion = response.ConfigVersion;
-        _lastCatalogVersion = response.CatalogVersion;
-
-        if (!configChanged && !catalogChanged)
-        {
-            return;
-        }
-
-        var command = new RefreshConfigCommand(
-            Config: configChanged ? true : null,
-            Games: catalogChanged ? true : null,
-            Apps: catalogChanged ? true : null);
-
-        _logger.LogInformation("Cache versions changed (config={Config}, catalog={Catalog}); refreshing", configChanged, catalogChanged);
-        try
-        {
-            await _configRefresh.RefreshAsync(command, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Config refresh failed");
-        }
     }
 
     private async Task SafeRefreshPolicyAsync(CancellationToken cancellationToken)

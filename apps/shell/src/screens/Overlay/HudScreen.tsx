@@ -18,6 +18,7 @@ import { useLocale } from '@/hooks/useLocale';
 import { useQuote } from '@/hooks/usePrice';
 import { CRITICAL_MINUTES, WARNING_MINUTES } from '@/hooks/useSession';
 import { timeFunds } from '@/lib/bonus';
+import { buyTime } from '@/lib/buyTime';
 import { formatMoney } from '@/lib/format';
 import { log } from '@/lib/logger';
 import { listPrice, priceView, type PriceView } from '@/lib/pricing';
@@ -194,7 +195,7 @@ export function HudScreen({ onClose }: { onClose: () => void }): JSX.Element {
     setBusy('extend');
     setNote(null);
     try {
-      setSession(await api.session.extend(EXTEND_MINUTES, session.tariffId));
+      setSession(await buyTime(session, EXTEND_MINUTES, session.tariffId, setSession));
       setNote({ text: t('session.extended', { minutes: EXTEND_MINUTES }), tone: 'ok' });
     } catch (e) {
       log.warn('hud: extend', e);

@@ -151,6 +151,13 @@ pub struct SessionExtendedData {
     pub minutes: i32,
     /// Amount charged for the extension.
     pub cost: Money,
+    /// Tariff the minutes were bought on; `null` from an older Agent: the session's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tariff_id: Option<Uuid>,
+    /// `Idempotency-Key` of the `POST /sessions/{id}/extend` whose answer the Agent did not get, so
+    /// the server can tell a purchase it has already charged; `null` from an older Agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<Uuid>,
 }
 
 /// Response of `GET /sessions/{id}/handoff` (beyond the contract, SHELL_CHANGES 92): whether the PC
@@ -408,7 +415,12 @@ impl SessionEvent {
             session_id,
             r#type: SessionEventType::Extended,
             at,
-            data: Some(to_value_infallible(&SessionExtendedData { minutes, cost })),
+            data: Some(to_value_infallible(&SessionExtendedData {
+                minutes,
+                cost,
+                tariff_id: None,
+                idempotency_key: None,
+            })),
         }
     }
 

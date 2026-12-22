@@ -994,6 +994,11 @@ pub struct SessionExtendRequest {
     /// Tariff to bill; defaults to the current one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tariff_id: Option<Uuid>,
+    /// IPC only: client-generated key of one purchase, forwarded as `Idempotency-Key`; a repeat
+    /// with the same key is the same purchase, not a second one. `null` from an older Shell: every
+    /// request is a purchase of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<Uuid>,
 }
 
 /// Request of `session.lock`.
@@ -3685,7 +3690,8 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&SessionExtendRequest {
                 minutes: 30,
-                tariff_id: None
+                tariff_id: None,
+                idempotency_key: None
             })
             .unwrap(),
             r#"{"minutes":30}"#

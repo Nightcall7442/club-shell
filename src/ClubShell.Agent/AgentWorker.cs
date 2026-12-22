@@ -465,6 +465,7 @@ public sealed class AgentWorker : BackgroundService
             await TickStepAsync("profile reset", _profileReset.ResetIfDirtyAsync, cancellationToken).ConfigureAwait(false);
             // games.scanIntervalSec, and at once when the games disk mounts after startup (SHELL_CHANGES 31).
             await TickStepAsync("games rescan", async ct => _ = await _games.RescanIfDueAsync(ct).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+            await TickStepAsync("session end", _sessions.FinishEndingAsync, cancellationToken).ConfigureAwait(false);
             if (_connection.IsOnline)
             {
                 await TickStepAsync("outbox", FlushOutboxAsync, cancellationToken).ConfigureAwait(false);

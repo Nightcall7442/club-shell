@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -78,6 +79,7 @@ public sealed class OfflineSessionStore : IDisposable
 
     private static readonly TimeSpan MinBackoff = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan MinDeferral = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan DeadLetterRetention = TimeSpan.FromDays(30);
     private const int DeadLetterCap = 1000;
 
@@ -92,6 +94,9 @@ public sealed class OfflineSessionStore : IDisposable
     private long _nextFlushAllowedAt;
     private TimeSpan _backoff = MinBackoff;
     private bool _backoffActive;
+
+    /// <summary>Finished sessions waiting for another open session to end: row id → last refusal and how long to wait after it.</summary>
+    private readonly ConcurrentDictionary<long, (long At, TimeSpan Delay)> _deferredFinished = new();
 
     /// <summary>
     /// Creates the store; the file is created on first use. <paramref name="tokens"/> tells whose player token a queued
@@ -347,6 +352,37 @@ public sealed class OfflineSessionStore : IDisposable
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Types of the events of <paramref name="sessionId"/> the server has not taken yet, an end still owed as a finished
+    /// offline session included: until they are delivered the server's view of that session is older than this PC's.
+    /// </summary>
+    public async Task<IReadOnlySet<SessionEventType>> UndeliveredAsync(Guid sessionId, CancellationToken cancellationToken)
+    {
+        await InitializeAsync(cancellationToken).ConfigureAwait(false);
+        var types = new HashSet<SessionEventType>();
+        using (var connection = await OpenAsync(cancellationToken).ConfigureAwait(false))
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT DISTINCT json_extract(json, '$.type') FROM events WHERE deadLetter = 0 AND sessionId = @sessionId AND json_valid(json);";
+            command.Parameters.AddWithValue("@sessionId", sessionId.ToString("D"));
+            using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (!reader.IsDBNull(0) && Enum.TryParse<SessionEventType>(reader.GetString(0), ignoreCase: true, out var type))
+                {
+                    types.Add(type);
+                }
+            }
+        }
+
+        if ((await PendingFinishedAsync(cancellationToken).ConfigureAwait(false)).Any(f => f.Create.Request.ClientSessionId == sessionId))
+        {
+            types.Add(SessionEventType.Ended);
+        }
+
+        return types;
     }
 
     /// <summary>Removes every persisted session row (called once a session is settled).</summary>
@@ -635,11 +671,10 @@ public sealed class OfflineSessionStore : IDisposable
             return new OfflineFlushResult(0, 0, stats.Pending, null, null);
         }
 
-        var deadLettered = 0;
         DateTimeOffset? from = null;
         DateTimeOffset? to = null;
         // Finished offline sessions first: they are older than anything still queued for a session the server knows.
-        var (sent, stopped) = await ReplayFinishedAsync(server, cancellationToken).ConfigureAwait(false);
+        var (sent, deadLettered, stopped) = await ReplayFinishedAsync(server, cancellationToken).ConfigureAwait(false);
         while (!stopped)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -743,14 +778,21 @@ public sealed class OfflineSessionStore : IDisposable
 
     /// <summary>
     /// Replays every finished offline session as <c>POST /sessions</c> (same idempotency key, so a repeat after a lost
-    /// answer is the same session) and <c>POST /sessions/{id}/end</c>. Returns the number replayed and whether the round
-    /// stopped (server unreachable: backoff armed). A rejection counts one attempt and keeps the row for diagnostics.
+    /// answer is the same session) and <c>POST /sessions/{id}/end</c>. Returns the number replayed, the number given up, and
+    /// whether the round stopped (server unreachable: backoff armed). A rejection counts one attempt and keeps the row for
+    /// diagnostics; <c>sessionAlreadyActive</c> only defers the row (15 s → 5 min).
     /// </summary>
-    private async Task<(int Sent, bool Stopped)> ReplayFinishedAsync(IServerClient server, CancellationToken cancellationToken)
+    private async Task<(int Sent, int DeadLettered, bool Stopped)> ReplayFinishedAsync(IServerClient server, CancellationToken cancellationToken)
     {
         var sent = 0;
+        var deadLettered = 0;
         foreach (var item in await PendingFinishedAsync(cancellationToken).ConfigureAwait(false))
         {
+            if (_deferredFinished.TryGetValue(item.Id, out var deferred) && _clock.GetElapsedTime(deferred.At) < deferred.Delay)
+            {
+                continue;
+            }
+
             try
             {
                 var created = await server.CreateSessionAsync(item.Create.Request, item.Create.IdempotencyKey, cancellationToken).ConfigureAwait(false);
@@ -764,6 +806,7 @@ public sealed class OfflineSessionStore : IDisposable
                 }
 
                 await UpdateByIdsAsync("DELETE FROM finished WHERE id IN ({0});", [item.Id], null, cancellationToken).ConfigureAwait(false);
+                _ = _deferredFinished.TryRemove(item.Id, out _);
                 sent++;
                 ResetBackoff();
                 _logger.LogInformation("Offline session {SessionId} replayed: {Seconds} s played, ended {EndedAt}", created.Id, item.End.SecondsUsed, item.End.EndedAt);
@@ -772,10 +815,20 @@ public sealed class OfflineSessionStore : IDisposable
             {
                 _logger.LogWarning("Offline session replay paused: {Code} ({Message}); next attempt in {Backoff}", ex.Code, ex.Message, _backoff);
                 ArmBackoff();
-                return (sent, true);
+                return (sent, deadLettered, true);
+            }
+            catch (ServerApiException ex) when (ex.Code == ErrorCode.SessionAlreadyActive)
+            {
+                // The PC or the player has another session open: temporary, so no attempt is counted. Only this row waits —
+                // the `ended` that frees the PC may be in the events behind it.
+                var delay = deferred.Delay == TimeSpan.Zero ? MinDeferral : deferred.Delay * 2;
+                delay = delay > MaxBackoff ? MaxBackoff : delay;
+                _deferredFinished[item.Id] = (_clock.GetTimestamp(), delay);
+                _logger.LogInformation("Offline session {SessionId} waits for another open session ({Message}); next attempt in {Delay}", item.Create.Request.ClientSessionId, ex.Message, delay);
             }
             catch (ServerApiException ex)
             {
+                deadLettered += item.Attempts + 1 >= MaxDeliveryAttempts ? 1 : 0;
                 await UpdateByIdsAsync("UPDATE finished SET attempts = attempts + 1, lastError = @error WHERE id IN ({0});", [item.Id], $"{ex.Code}: {ex.Message}", cancellationToken).ConfigureAwait(false);
                 _logger.LogError("Offline session {SessionId} ({Seconds} s played) rejected by the server: {Code} ({Message}); attempt {Attempt} of {Max}", item.Create.Request.ClientSessionId, item.End.SecondsUsed, ex.Code, ex.Message, item.Attempts + 1, MaxDeliveryAttempts);
             }
@@ -783,11 +836,11 @@ public sealed class OfflineSessionStore : IDisposable
             {
                 _logger.LogWarning(ex, "Offline session replay transport failure; next attempt in {Backoff}", _backoff);
                 ArmBackoff();
-                return (sent, true);
+                return (sent, deadLettered, true);
             }
         }
 
-        return (sent, false);
+        return (sent, deadLettered, false);
     }
 
     #endregion

@@ -151,9 +151,9 @@ always-on-top window per secondary monitor (`ads`, `ads-2`, … = `index.html#/a
 idle`: `dimAfterSec` → `timeoutSec` → `screensaverAfterSec`; each crossing and the return to activity emit
 `kiosk://idle`. Paused in game mode. `kiosk_idle_reset` touches the feed (gamepad navigation).
 
-The Agent has its own session-0 `IdleDetector` (`src/ClubShell.Windows/Input/IdleDetector.cs`, adapter
-`IdleMonitorAdapter`) for `session.autoLockOnIdleSec` and `power.idleShutdownMin`; it cannot see interactive
-input directly and is superseded by the Shell's signal where available.
+The Agent's session-0 `IdleDetector` (`src/ClubShell.Windows/Input/IdleDetector.cs`, adapter `IdleMonitorAdapter`)
+cannot see interactive input. `power.idleShutdownMin` therefore counts from the last use the Agent knows of
+(`PowerScheduler.MeasureIdle`): an open session, a signed-in player, a sign-in attempt, a staff maintenance window.
 
 ### 2.8 Lock, cursor, virtual keyboard
 
