@@ -4735,3 +4735,24 @@ test('a hall plan being drawn survives a reload of the PCs', async ({ page, requ
   await expect(plan.locator('[data-object="bar"]')).toHaveCount(0);
   expect((await hallOf(request)).plan ?? null).toBeNull();
 });
+
+test('an X report is not printed without its cash moves when the server does not give them', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  await stubPrint(page);
+  await signIn(page, CASHIER_PIN);
+  await page.route('**/admin/shift/operations*', (route) => route.abort('failed'));
+  const printX = async (): Promise<void> => {
+    await page.getByRole('button', { name: 'Внесение и изъятие' }).click();
+    await page.getByRole('menuitem', { name: 'Печать X' }).click();
+  };
+  await printX();
+  const menu = page.getByRole('button', { name: 'Внесение и изъятие' }).locator('..');
+  await expect(menu.getByText('Нет связи с сервером клуба')).toBeVisible();
+  expect(await printed(page)).toBe('');
+  await page.unroute('**/admin/shift/operations*');
+  await printX();
+  await expect.poll(() => printed(page)).toContain('X-отчёт');
+});

@@ -125,7 +125,10 @@ export async function printX(club: string | null): Promise<void> {
   );
 }
 
-/** Cash in / out and payouts of a shift, oldest first, for the X / Z slip; none from a server without the feed. */
+/**
+ * Cash in / out and payouts of a shift, oldest first, for the X / Z slip; none from a server without the feed. Any other
+ * failure is thrown: a slip without its moves would look complete.
+ */
 export async function drawerMoves(shiftId: string): Promise<ReportMove[]> {
   try {
     const out: ReportMove[] = [];
@@ -149,8 +152,9 @@ export async function drawerMoves(shiftId: string): Promise<ReportMove[]> {
       before = r.next;
     }
     return out.reverse();
-  } catch {
-    return [];
+  } catch (e) {
+    if (e instanceof AdminError && e.status === 404 && e.details?.['what'] !== 'shift') return [];
+    throw e;
   }
 }
 
