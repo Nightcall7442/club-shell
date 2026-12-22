@@ -3046,6 +3046,8 @@ cmd(
   { fast: true },
 );
 
+cmd('kiosk_admin_prompt', (): null => null, { fast: true });
+
 cmd('kiosk_monitors', () => clone(MONITORS), { fast: true });
 
 cmd(

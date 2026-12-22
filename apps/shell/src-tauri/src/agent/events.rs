@@ -3,15 +3,18 @@
 //! pipe state changes become `kiosk://connectivity`, and a few events also update [`AppState`]
 //! caches / the kiosk seam before they are forwarded.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clubshell_protocol::commands::names::events as ev;
+use clubshell_protocol::commands::{names, AuthStatusResponse, GamesRunningResponse};
 use clubshell_protocol::events::{
     ConnectivityEvent, GameStateChanged, ShellCommand, ShellCommandKind,
 };
 use clubshell_protocol::games::RunningGame;
 use clubshell_protocol::ipc::IpcEnvelope;
 use clubshell_protocol::session::Session;
+use parking_lot::Mutex;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::error::RecvError;
@@ -45,17 +48,22 @@ impl EventForwarder {
             let mut events = state.agent.events();
             let mut link = state.agent.state();
             let mut filter = EventFilter::default();
+            let lock = Arc::new(LockSync::default());
             // Publish the current pipe state once so a late-listening webview still learns it.
             let status = link.borrow_and_update().clone();
             if status.is_connected() {
-                restore_game_mode(&state);
+                resync(&state, &lock);
             }
             emit_connectivity(&app, &status);
             loop {
                 tokio::select! {
                     next = events.recv() => match next {
-                        Ok(env) => forward(&app, &state, &mut filter, env),
-                        Err(RecvError::Lagged(n)) => tracing::warn!(skipped = n, "webview event forwarding lagged"),
+                        Ok(env) => forward(&app, &state, &mut filter, &lock, env),
+                        Err(RecvError::Lagged(n)) => {
+                            // A lock, an unlock or a game's exit may be among the lost ones.
+                            tracing::warn!(skipped = n, "webview event forwarding lagged; asking the agent again");
+                            resync(&state, &lock);
+                        }
                         Err(RecvError::Closed) => break,
                     },
                     changed = link.changed() => {
@@ -64,7 +72,7 @@ impl EventForwarder {
                         }
                         let status = link.borrow_and_update().clone();
                         if status.is_connected() {
-                            restore_game_mode(&state);
+                            resync(&state, &lock);
                         }
                         emit_connectivity(&app, &status);
                     }
@@ -96,6 +104,64 @@ impl EventFilter {
     }
 }
 
+/// The native lock as the Agent wants it: the last `shell.command{lock|unlock}`, or the state it
+/// reports when asked. An answer is dropped when a command came after the question: the command is
+/// newer.
+#[derive(Default)]
+struct LockSync {
+    commands: Mutex<u64>,
+}
+
+impl LockSync {
+    fn asked(&self) -> u64 {
+        *self.commands.lock()
+    }
+
+    fn command(&self, state: &AppState, locked: bool) {
+        let mut commands = self.commands.lock();
+        *commands += 1;
+        state.kiosk().set_locked(locked);
+    }
+
+    fn answer(&self, state: &AppState, asked: u64, locked: bool) {
+        let commands = self.commands.lock();
+        if *commands == asked {
+            state.kiosk().set_locked(locked);
+        }
+    }
+}
+
+/// What the Agent's events would have told, asked again: they are lost while no Shell is connected
+/// (a crash, an update, an Agent restart) and when the forwarder lags.
+fn resync(state: &AppState, lock: &Arc<LockSync>) {
+    restore_game_mode(state);
+    if state.config.kiosk.overlay_on_lock {
+        let (state, lock) = (state.clone(), Arc::clone(lock));
+        tauri::async_runtime::spawn(async move { restore_lock(&state, &lock).await });
+    }
+}
+
+/// Seals or opens the PC as `auth.status.kioskLocked` says. Without it a Shell that restarted under a
+/// lock came up open, and one that missed the unlock stayed sealed. Absent (an older Agent, or one
+/// that has seen no lock or unlock): unchanged.
+async fn restore_lock(state: &AppState, lock: &LockSync) {
+    let asked = lock.asked();
+    match state
+        .agent
+        .request::<_, AuthStatusResponse>(names::auth::STATUS, &())
+        .await
+    {
+        Ok(status) => {
+            if let Some(locked) = status.kiosk_locked {
+                lock.answer(state, asked, locked);
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "auth.status after hello failed; the kiosk lock is unchanged")
+        }
+    }
+}
+
 /// After every hello (a Shell that started or reconnected while a game runs: crash, update, the
 /// Agent's heartbeat watchdog, an Agent restart) the Shell asks the Agent what runs and restores
 /// game mode with those games' pids allowed. Without it the new Shell started with game mode off and
@@ -105,10 +171,7 @@ fn restore_game_mode(state: &AppState) {
     tauri::async_runtime::spawn(async move {
         match state
             .agent
-            .request::<_, clubshell_protocol::commands::GamesRunningResponse>(
-                clubshell_protocol::commands::names::games::RUNNING,
-                &(),
-            )
+            .request::<_, GamesRunningResponse>(names::games::RUNNING, &())
             .await
         {
             Ok(resp) => {
@@ -140,7 +203,13 @@ fn emit_connectivity(app: &AppHandle, status: &ConnectivityStatus) {
 }
 
 /// Applies the side effects of one Agent event and forwards it as `agent://<name>`.
-fn forward(app: &AppHandle, state: &AppState, filter: &mut EventFilter, env: IpcEnvelope) {
+fn forward(
+    app: &AppHandle,
+    state: &AppState,
+    filter: &mut EventFilter,
+    lock: &LockSync,
+    env: IpcEnvelope,
+) {
     if !ev::ALL.contains(&env.name.as_str()) {
         tracing::debug!(name = %env.name, "unknown agent event ignored");
         return;
@@ -187,8 +256,8 @@ fn forward(app: &AppHandle, state: &AppState, filter: &mut EventFilter, env: Ipc
                 tracing::info!(command = %command.command, id = %command.command_id, "shell command");
                 if state.config.kiosk.overlay_on_lock {
                     match command.command {
-                        ShellCommandKind::Lock => state.kiosk().set_locked(true),
-                        ShellCommandKind::Unlock => state.kiosk().set_locked(false),
+                        ShellCommandKind::Lock => lock.command(state, true),
+                        ShellCommandKind::Unlock => lock.command(state, false),
                         _ => {}
                     }
                 }
@@ -205,6 +274,9 @@ fn forward(app: &AppHandle, state: &AppState, filter: &mut EventFilter, env: Ipc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::AgentClient;
+    use crate::config::ShellConfig;
+    use crate::state::KioskControl;
 
     #[test]
     fn metrics_are_rate_limited_to_one_per_second() {
@@ -213,6 +285,52 @@ mod tests {
         assert!(!f.allow_metrics());
         f.last_metrics = Some(Instant::now() - METRICS_MIN_INTERVAL - Duration::from_millis(1));
         assert!(f.allow_metrics());
+    }
+
+    #[derive(Default)]
+    struct FakeKiosk {
+        locked: Mutex<Option<bool>>,
+    }
+
+    impl KioskControl for FakeKiosk {
+        fn set_locked(&self, locked: bool) {
+            *self.locked.lock() = Some(locked);
+        }
+        fn set_game_mode(&self, _on: bool) {}
+        fn shutdown(&self) {}
+    }
+
+    fn state_with_kiosk() -> (AppState, Arc<FakeKiosk>) {
+        let cfg = ShellConfig::defaults();
+        let state = AppState::new(cfg.clone(), AgentClient::mock(&cfg));
+        let kiosk = Arc::new(FakeKiosk::default());
+        state.set_kiosk(kiosk.clone());
+        (state, kiosk)
+    }
+
+    #[test]
+    fn the_agents_answer_sets_the_lock_unless_a_newer_command_came() {
+        let (state, kiosk) = state_with_kiosk();
+        let lock = LockSync::default();
+        lock.answer(&state, lock.asked(), true);
+        assert_eq!(*kiosk.locked.lock(), Some(true), "sealed after a restart");
+
+        // The desk unlocks between the question and its answer.
+        let asked = lock.asked();
+        lock.command(&state, false);
+        lock.answer(&state, asked, true);
+        assert_eq!(*kiosk.locked.lock(), Some(false), "the command is newer");
+
+        lock.answer(&state, lock.asked(), true);
+        assert_eq!(*kiosk.locked.lock(), Some(true));
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_does_not_report_the_lock_leaves_it_alone() {
+        // The mock answers `auth.status` without `kioskLocked`, as an older Agent does.
+        let (state, kiosk) = state_with_kiosk();
+        restore_lock(&state, &LockSync::default()).await;
+        assert_eq!(*kiosk.locked.lock(), None);
     }
 
     /// Tauri 2's own rule for event names (`tauri::event::EventName`, not public): an `emit` with

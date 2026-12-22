@@ -80,14 +80,29 @@ pub async fn kiosk_set_fullscreen(
     kiosk.window().set_fullscreen(on)
 }
 
-/// `kiosk_show_overlay`; `kind: "none"` hides it.
+/// `kiosk_show_overlay`; `kind: "none"` hides it. The lock is the Agent's: the page neither shows it
+/// nor puts anything over it.
 #[tauri::command]
 pub async fn kiosk_show_overlay(
     kiosk: State<'_, Arc<Kiosk>>,
     kind: OverlayKind,
     payload: Option<Value>,
 ) -> CmdResult<()> {
+    if kind == OverlayKind::Lock {
+        return Err(ShellError::validation(
+            "kind",
+            "the lock is set by the agent",
+        ));
+    }
     kiosk.overlay().show(kind, payload, None)
+}
+
+/// `kiosk_admin_prompt`: the page opened or closed the admin PIN dialog; under the lock it needs the
+/// input ([`Kiosk::set_admin_prompt`]).
+#[tauri::command]
+pub async fn kiosk_admin_prompt(kiosk: State<'_, Arc<Kiosk>>, open: bool) -> CmdResult<()> {
+    kiosk.set_admin_prompt(open);
+    Ok(())
 }
 
 /// `kiosk_monitors`.

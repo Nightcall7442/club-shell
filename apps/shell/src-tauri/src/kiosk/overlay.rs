@@ -109,9 +109,18 @@ const fn hud_action(current: OverlayKind) -> HudAction {
     }
 }
 
+/// The lock stays on top until [`Overlay::unlock`]: ads, a staff message, the HUD, a TTL or the page's
+/// "hide" would otherwise replace it with a click-through window over a PC the desk sealed.
+const fn may_replace(current: OverlayKind, next: OverlayKind) -> bool {
+    !matches!(current, OverlayKind::Lock) || matches!(next, OverlayKind::Lock)
+}
+
 /// Controller of the overlay window.
 pub struct Overlay {
     app: AppHandle,
+    /// Held while the window goes from one kind to another, so a toast already on its way cannot land
+    /// on a lock. The window calls inside wait for the main thread: never show or hide from there.
+    changing: Mutex<()>,
     kind: Mutex<OverlayKind>,
     /// Bumped on every show/hide so a stale TTL task never hides a newer overlay.
     generation: AtomicU64,
@@ -133,6 +142,7 @@ impl Overlay {
     pub fn new(app: &AppHandle, bounds: Rect) -> Arc<Self> {
         Arc::new(Self {
             app: app.clone(),
+            changing: Mutex::new(()),
             kind: Mutex::new(OverlayKind::Hidden),
             generation: AtomicU64::new(0),
             bounds: RwLock::new(bounds),
@@ -191,13 +201,14 @@ impl Overlay {
         #[cfg(not(target_os = "macos"))]
         let builder = builder.transparent(true);
         let window = builder.build()?;
+        super::webview_watch::watch(&window);
         apply_bounds(&window, *self.bounds.read())?;
         tracing::info!("overlay window created");
         Ok(window)
     }
 
     /// Shows `kind` with an optional payload for the overlay route and an optional auto-hide TTL.
-    /// `Hidden` behaves like [`hide`](Self::hide).
+    /// `Hidden` behaves like [`hide`](Self::hide). Nothing but the lock itself is shown over a lock.
     pub fn show(
         self: &Arc<Self>,
         kind: OverlayKind,
@@ -206,6 +217,11 @@ impl Overlay {
     ) -> CmdResult<()> {
         if kind == OverlayKind::Hidden {
             return self.hide();
+        }
+        let _changing = self.changing.lock();
+        if !may_replace(self.kind(), kind) {
+            tracing::info!(?kind, "overlay not shown over the lock");
+            return Ok(());
         }
         let window = self.ensure_window()?;
         let interactive = Self::interactive(kind);
@@ -244,7 +260,23 @@ impl Overlay {
     }
 
     /// Hides the overlay (keeps the window for reuse) and broadcasts `kind: "none"` if it was shown.
+    /// A lock stays: only [`unlock`](Self::unlock) takes it down.
     pub fn hide(&self) -> CmdResult<()> {
+        let _changing = self.changing.lock();
+        if may_replace(self.kind(), OverlayKind::Hidden) {
+            self.hide_now()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Takes the lock down (or whatever is shown).
+    pub fn unlock(&self) -> CmdResult<()> {
+        let _changing = self.changing.lock();
+        self.hide_now()
+    }
+
+    fn hide_now(&self) -> CmdResult<()> {
         self.cancel_ttl();
         self.generation.fetch_add(1, Ordering::AcqRel);
         let previous = std::mem::replace(&mut *self.kind.lock(), OverlayKind::Hidden);
@@ -378,6 +410,22 @@ mod tests {
             serde_json::to_value(OverlayKind::Switcher).unwrap(),
             "switcher"
         );
+    }
+
+    #[test]
+    fn nothing_replaces_the_lock_but_the_lock() {
+        for next in [
+            OverlayKind::Ads,
+            OverlayKind::Message,
+            OverlayKind::Hud,
+            OverlayKind::Switcher,
+            OverlayKind::Hidden,
+        ] {
+            assert!(!may_replace(OverlayKind::Lock, next), "{next:?}");
+            assert!(may_replace(next, OverlayKind::Lock), "{next:?}");
+            assert!(may_replace(OverlayKind::Message, next), "{next:?}");
+        }
+        assert!(may_replace(OverlayKind::Lock, OverlayKind::Lock));
     }
 
     #[test]

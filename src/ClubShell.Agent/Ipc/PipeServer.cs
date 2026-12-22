@@ -83,6 +83,10 @@ public sealed class IpcEventBridge :
     private int _connected;
     private long _published;
     private long _dropped;
+    private int _kioskLock = KioskLockUnknown;
+    private Guid? _signedIn;
+
+    private const int KioskLockUnknown = -1;
 
     /// <summary>Creates the bridge. <paramref name="services"/> resolves the session service lazily (it depends on this bridge).</summary>
     public IpcEventBridge(ShellUserContext users, ShellSettingsStore shellSettings, IServiceProvider services, IClock clock, ILogger<IpcEventBridge> logger)
@@ -97,6 +101,8 @@ public sealed class IpcEventBridge :
         _services = services;
         _clock = clock;
         _logger = logger;
+        _signedIn = users.User?.Id;
+        _users.Changed += OnUsersChanged;
     }
 
     /// <summary>Raised when <see cref="IsConnected"/> changes.</summary>
@@ -114,6 +120,16 @@ public sealed class IpcEventBridge :
     /// <summary>Last connectivity event published.</summary>
     public ConnectivityEvent? LastConnectivity => Volatile.Read(ref _lastConnectivity);
 
+    /// <summary>
+    /// The last <c>shell.command{lock|unlock}</c> published, whether or not a Shell was connected to take it
+    /// (<c>auth.status.kioskLocked</c>); <see langword="null"/> when none was since the Agent started.
+    /// </summary>
+    public bool? KioskLocked => Volatile.Read(ref _kioskLock) switch
+    {
+        KioskLockUnknown => null,
+        int locked => locked == 1,
+    };
+
     /// <summary>Events accepted into the outbox.</summary>
     public long Published => Interlocked.Read(ref _published);
 
@@ -121,8 +137,16 @@ public sealed class IpcEventBridge :
     public long Dropped => Interlocked.Read(ref _dropped);
 
     /// <inheritdoc />
-    public ValueTask PublishAsync<TPayload>(string eventName, TPayload payload, CancellationToken cancellationToken) =>
-        PublishAsync(IpcEnvelope.Event(eventName, payload, _clock.UtcNow), cancellationToken);
+    public ValueTask PublishAsync<TPayload>(string eventName, TPayload payload, CancellationToken cancellationToken)
+    {
+        if (payload is ShellCommand { Command: ShellCommandKind.Lock or ShellCommandKind.Unlock } command)
+        {
+            // Before the event goes out: an auth.status answered after it never carries the older state.
+            Volatile.Write(ref _kioskLock, command.Command == ShellCommandKind.Lock ? 1 : 0);
+        }
+
+        return PublishAsync(IpcEnvelope.Event(eventName, payload, _clock.UtcNow), cancellationToken);
+    }
 
     /// <inheritdoc />
     public ValueTask PublishAsync(IpcEnvelope envelope, CancellationToken cancellationToken)
@@ -153,6 +177,11 @@ public sealed class IpcEventBridge :
     ValueTask ISessionEventSink.PublishAsync(SessionEvent sessionEvent, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sessionEvent);
+        if (sessionEvent.Type == SessionEventType.Started)
+        {
+            return ReleaseKioskLockAsync("session started", cancellationToken);
+        }
+
         if (sessionEvent.Type != SessionEventType.Warning)
         {
             // Every other transition is mirrored by session.updated / session.ended.
@@ -345,6 +374,32 @@ public sealed class IpcEventBridge :
             : LastConnectivity ?? new ConnectivityEvent(ConnectivityState.Offline, _clock.UtcNow, queued);
         Volatile.Write(ref _lastConnectivity, current);
         return PublishAsync(IpcMessages.Events.SysConnectivity, current, cancellationToken);
+    }
+
+    private void OnUsersChanged(object? sender, EventArgs e)
+    {
+        Guid? user = _users.User?.Id;
+        if (user != _signedIn)
+        {
+            _signedIn = user;
+            if (user is not null)
+            {
+                // Completes synchronously: publishing only queues the event.
+                _ = ReleaseKioskLockAsync("signed in", CancellationToken.None);
+            }
+        }
+    }
+
+    /// <summary>A new sign-in or session opens a PC left sealed (the time-up lock, a free PC's lock); a locked session stays locked.</summary>
+    private ValueTask ReleaseKioskLockAsync(string why, CancellationToken cancellationToken)
+    {
+        if (KioskLocked != true || _services.GetService<ISessionService>()?.State == SessionState.Locked)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        _logger.LogInformation("Kiosk lock released: {Why}", why);
+        return PublishAsync(IpcMessages.Events.ShellCommand, new ShellCommand(ShellCommandKind.Unlock, null, Guid.NewGuid()), cancellationToken);
     }
 
     private static string ShortId(Guid id) => id.ToString("N")[..8];

@@ -654,6 +654,8 @@ export const api = {
     setFullscreen: (on: boolean): Promise<void> => invoke<null>('kiosk_set_fullscreen', { on }).then(() => undefined),
     showOverlay: (kind: OverlayKind, payload?: Record<string, unknown>): Promise<void> =>
       invoke<null>('kiosk_show_overlay', { kind, payload }).then(() => undefined),
+    /** The admin PIN dialog opened or closed: under the desk's lock the native layer gives it the input meanwhile. */
+    adminPrompt: (open: boolean): Promise<void> => invoke<null>('kiosk_admin_prompt', { open }).then(() => undefined),
     monitors: (): Promise<KioskMonitor[]> => invoke('kiosk_monitors'),
     moveToMonitor: (index: number): Promise<void> =>
       invoke<null>('kiosk_move_to_monitor', { index }).then(() => undefined),

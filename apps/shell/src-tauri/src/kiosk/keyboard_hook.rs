@@ -17,10 +17,10 @@ use std::sync::Arc;
 
 use clubshell_protocol::pc::ExplorerPolicy;
 use clubshell_winutil::hooks::{
-    vk, BlockedCombo, HookAction, KeyEvent, KeyFilter, LowLevelKeyboardHook, LowLevelMouseHook,
-    MouseEvent, MouseFilter,
+    is_modifier, vk, BlockedCombo, HookAction, KeyEvent, KeyFilter, LowLevelKeyboardHook,
+    LowLevelMouseHook, MouseEvent, MouseFilter,
 };
-use clubshell_winutil::window::{alt_tab_combos, is_foreground};
+use clubshell_winutil::window::{alt_tab_combos, foreground_window, window_pid};
 use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use tokio::sync::mpsc::UnboundedSender;
@@ -33,9 +33,9 @@ pub const HOTKEY_EVENT: &str = "kiosk://hotkey";
 
 /// Secondary admin-unlock chord (same `exit` semantics as `kiosk.exitHotkey`: opens the PIN dialog).
 pub const ADMIN_UNLOCK_CHORD: &str = "Ctrl+Alt+Shift+A";
-/// `callAdmin` hotkey (Shell UI only, never while a game runs).
+/// `callAdmin` hotkey (only while a Shell window is in front, never while a game runs).
 pub const CALL_ADMIN_CHORD: &str = "F1";
-/// `lock` hotkey (Shell UI only).
+/// `lock` hotkey (only while a Shell window is in front).
 pub const LOCK_CHORD: &str = "Ctrl+L";
 /// `hud` hotkey: toggles the in-game quick panel (time, balance, extend, call admin); works while a game runs.
 pub const HUD_CHORD: &str = "Ctrl+Shift+H";
@@ -108,6 +108,12 @@ impl HotkeyKind {
                 | Self::Blocked
                 | Self::DevFullscreen
         )
+    }
+
+    /// Chords that belong to the Shell's own screens: in a program the player works with, `Ctrl+L` is
+    /// the browser's address bar and `F1` its help.
+    pub const fn needs_shell_in_front(self) -> bool {
+        matches!(self, Self::Lock | Self::CallAdmin)
     }
 
     /// Handled in Rust; never forwarded to the webview.
@@ -309,6 +315,29 @@ pub fn parse_combos(items: &[String]) -> Vec<BlockedCombo> {
         .collect()
 }
 
+/// Whose window has the foreground, as far as the filter cares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Foreground {
+    /// The Shell's main window.
+    Main,
+    /// Another window of the Shell's process (the overlay).
+    Shell,
+    Other,
+}
+
+type ForegroundProbe = Box<dyn Fn() -> Foreground + Send + Sync>;
+
+/// The real [`ForegroundProbe`]: two user32 reads, asked only for the keys that need it.
+fn foreground_probe(main: isize) -> ForegroundProbe {
+    let own_pid = std::process::id();
+    Box::new(move || match foreground_window() {
+        0 => Foreground::Other,
+        hwnd if hwnd == main => Foreground::Main,
+        hwnd if window_pid(hwnd).is_ok_and(|pid| pid == own_pid) => Foreground::Shell,
+        _ => Foreground::Other,
+    })
+}
+
 /// State read by the filter on the hook thread.
 struct Shared {
     combos: RwLock<Vec<BlockedCombo>>,
@@ -317,14 +346,16 @@ struct Shared {
     policy: Mutex<HookPolicy>,
     paused: AtomicBool,
     lock_all: AtomicBool,
+    /// The admin PIN dialog is open in the main window over the lock: see [`Shared::prompt_takes`].
+    admin_prompt: AtomicBool,
     game_mode: AtomicBool,
     /// The kiosk switcher takes Alt+Tab (D-113); off in dev mode, where Windows' own switcher works.
     switcher: AtomicBool,
     /// An Alt+Tab is in progress: Alt is still held after a swallowed Tab.
     switching: AtomicBool,
     dev: bool,
-    /// Shell window; in dev mode hotkeys fire only while it is the foreground window.
-    hwnd: isize,
+    /// In dev mode hotkeys fire only while the main window is the foreground window.
+    foreground: ForegroundProbe,
     feed: Arc<ActivityFeed>,
     tx: UnboundedSender<HotkeyEvent>,
     last_hotkey_ms: AtomicU64,
@@ -332,6 +363,47 @@ struct Shared {
 }
 
 impl Shared {
+    fn new(
+        policy: HookPolicy,
+        hotkeys: Vec<Hotkey>,
+        feed: Arc<ActivityFeed>,
+        tx: UnboundedSender<HotkeyEvent>,
+        dev: bool,
+        foreground: ForegroundProbe,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            combos: RwLock::new(policy.combos()),
+            game_combos: RwLock::new(policy.game_combos()),
+            hotkeys: RwLock::new(hotkeys),
+            policy: Mutex::new(policy),
+            paused: AtomicBool::new(false),
+            lock_all: AtomicBool::new(false),
+            admin_prompt: AtomicBool::new(false),
+            game_mode: AtomicBool::new(false),
+            switcher: AtomicBool::new(!dev),
+            switching: AtomicBool::new(false),
+            dev,
+            foreground,
+            feed,
+            tx,
+            last_hotkey_ms: AtomicU64::new(0),
+            last_blocked_ms: AtomicU64::new(0),
+        })
+    }
+
+    /// The main window, showing the admin PIN dialog over the lock, may have the input.
+    fn prompt_has_input(&self) -> bool {
+        self.admin_prompt.load(Ordering::Relaxed) && (self.foreground)() == Foreground::Main
+    }
+
+    /// Under the lock the PIN dialog gets plain typing and nothing more: no `Ctrl` / `Alt` / `Win`
+    /// chord and no blocked one, and nothing at all unless the main window has the foreground.
+    fn prompt_takes(&self, ev: &KeyEvent) -> bool {
+        self.prompt_has_input()
+            && !(ev.ctrl || ev.alt || ev.win)
+            && !BlockedCombo::any_matches(&self.combos.read(), ev)
+    }
+
     /// `true` when at least `min_ms` passed since the slot was last stamped (then stamps it).
     fn debounce(&self, slot: &AtomicU64, min_ms: u64) -> bool {
         let now = self.feed.now_ms();
@@ -386,13 +458,12 @@ impl Shared {
             self.feed.touch();
         }
         let game = self.game_mode.load(Ordering::Relaxed);
-        if !self.dev || is_foreground(self.hwnd) {
-            let hit = self
-                .hotkeys
-                .read()
-                .iter()
-                .copied()
-                .find(|h| h.combo.matches(ev) && (!game || h.kind.allowed_in_game()));
+        if !self.dev || (self.foreground)() == Foreground::Main {
+            let hit = self.hotkeys.read().iter().copied().find(|h| {
+                h.combo.matches(ev)
+                    && (!game || h.kind.allowed_in_game())
+                    && (!h.kind.needs_shell_in_front() || (self.foreground)() != Foreground::Other)
+            });
             if let Some(hotkey) = hit {
                 if !ev.key_up && self.debounce(&self.last_hotkey_ms, HOTKEY_DEBOUNCE_MS) {
                     let _ = self.tx.send(HotkeyEvent {
@@ -411,7 +482,12 @@ impl Shared {
             return HookAction::Pass;
         }
         if self.lock_all.load(Ordering::Relaxed) {
-            return HookAction::Block;
+            // The release of a modifier pressed before the lock goes through, or Windows keeps it held.
+            return if self.prompt_takes(ev) || (ev.key_up && is_modifier(ev.vk)) {
+                HookAction::Pass
+            } else {
+                HookAction::Block
+            };
         }
         if self.paused.load(Ordering::Relaxed) {
             return HookAction::Pass;
@@ -447,10 +523,14 @@ fn key_filter(shared: Arc<Shared>) -> KeyFilter {
 }
 
 /// Mouse filter used in lock-all mode: swallows buttons and wheel, lets moves through (the cursor is
-/// clipped to the overlay monitor by the kiosk).
+/// clipped to the overlay monitor by the kiosk). The admin PIN dialog over the lock gets them.
 fn mouse_filter(shared: Arc<Shared>) -> MouseFilter {
     Arc::new(move |ev: &MouseEvent| {
-        if shared.lock_all.load(Ordering::Relaxed) && !ev.injected() && !ev.is_move() {
+        if shared.lock_all.load(Ordering::Relaxed)
+            && !ev.injected()
+            && !ev.is_move()
+            && !shared.prompt_has_input()
+        {
             HookAction::Block
         } else {
             HookAction::Pass
@@ -477,23 +557,7 @@ impl KeyboardHook {
         dev: bool,
         shell_hwnd: isize,
     ) -> Self {
-        let shared = Arc::new(Shared {
-            combos: RwLock::new(policy.combos()),
-            game_combos: RwLock::new(policy.game_combos()),
-            hotkeys: RwLock::new(hotkeys),
-            policy: Mutex::new(policy),
-            paused: AtomicBool::new(false),
-            lock_all: AtomicBool::new(false),
-            game_mode: AtomicBool::new(false),
-            switcher: AtomicBool::new(!dev),
-            switching: AtomicBool::new(false),
-            dev,
-            hwnd: shell_hwnd,
-            feed,
-            tx,
-            last_hotkey_ms: AtomicU64::new(0),
-            last_blocked_ms: AtomicU64::new(0),
-        });
+        let shared = Shared::new(policy, hotkeys, feed, tx, dev, foreground_probe(shell_hwnd));
         let hook = match LowLevelKeyboardHook::install(key_filter(Arc::clone(&shared))) {
             Ok(hook) => {
                 tracing::info!(
@@ -526,6 +590,18 @@ impl KeyboardHook {
             .lock()
             .as_ref()
             .is_some_and(LowLevelKeyboardHook::is_installed)
+    }
+
+    /// Puts the hook back when Windows dropped it; called about once a second.
+    pub fn check(&self) {
+        let mut hook = self.hook.lock();
+        match hook.as_mut().map(LowLevelKeyboardHook::check) {
+            Some(Ok(true)) => {
+                tracing::warn!("keyboard hook had stopped getting keys; installed again");
+            }
+            Some(Err(e)) => tracing::error!(error = %e, "keyboard hook could not be reinstalled"),
+            Some(Ok(false)) | None => {}
+        }
     }
 
     /// Replaces the chord sets (policy reload) without reinstalling.
@@ -594,18 +670,20 @@ impl KeyboardHook {
         self.shared.switching.store(false, Ordering::Relaxed);
     }
 
-    /// Lock-all: every key (except hotkeys) and every mouse button/wheel event is swallowed. Installs
-    /// the mouse hook on first use; a no-op in dev mode.
+    /// Lock-all: every key (except hotkeys) and every mouse button/wheel event is swallowed. The mouse
+    /// hook lives as long as the lock: each lock gets one Windows has had no reason to drop, and a game
+    /// has none in its way. A no-op in dev mode.
     pub fn set_lock_all(&self, on: bool) {
         if self.shared.dev {
             return;
         }
+        let mut mouse = self.mouse.lock();
         self.shared.lock_all.store(on, Ordering::Relaxed);
         self.shared.switching.store(false, Ordering::Relaxed);
         if !on {
+            *mouse = None;
             return;
         }
-        let mut mouse = self.mouse.lock();
         if mouse.is_none() {
             match LowLevelMouseHook::install(mouse_filter(Arc::clone(&self.shared))) {
                 Ok(hook) => *mouse = Some(hook),
@@ -614,6 +692,12 @@ impl KeyboardHook {
                 }
             }
         }
+    }
+
+    /// Lets the main window take typing and clicks over the lock (the admin PIN dialog); see
+    /// `Kiosk::set_admin_prompt`.
+    pub fn set_admin_prompt(&self, on: bool) {
+        self.shared.admin_prompt.store(on, Ordering::Relaxed);
     }
 
     pub fn is_lock_all(&self) -> bool {
@@ -757,23 +841,15 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let feed = ActivityFeed::new();
         let policy = HookPolicy::from_config(&cfg.kiosk, &[]);
-        let shared = Arc::new(Shared {
-            combos: RwLock::new(policy.combos()),
-            game_combos: RwLock::new(policy.game_combos()),
-            hotkeys: RwLock::new(default_hotkeys(&cfg.kiosk, false)),
-            policy: Mutex::new(policy),
-            paused: AtomicBool::new(false),
-            lock_all: AtomicBool::new(false),
-            game_mode: AtomicBool::new(false),
-            switcher: AtomicBool::new(false),
-            switching: AtomicBool::new(false),
-            dev: false,
-            hwnd: 0,
-            feed: Arc::clone(&feed),
+        let shared = Shared::new(
+            policy,
+            default_hotkeys(&cfg.kiosk, false),
+            Arc::clone(&feed),
             tx,
-            last_hotkey_ms: AtomicU64::new(0),
-            last_blocked_ms: AtomicU64::new(0),
-        });
+            false,
+            Box::new(|| Foreground::Main),
+        );
+        shared.switcher.store(false, Ordering::Relaxed);
         // Wait past the debounce windows measured from the feed epoch.
         std::thread::sleep(std::time::Duration::from_millis(1050));
         let filter = key_filter(Arc::clone(&shared));
@@ -924,23 +1000,14 @@ mod tests {
         let cfg = ShellConfig::defaults();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let policy = HookPolicy::from_config(&cfg.kiosk, &[]);
-        let shared = Arc::new(Shared {
-            combos: RwLock::new(policy.combos()),
-            game_combos: RwLock::new(policy.game_combos()),
-            hotkeys: RwLock::new(default_hotkeys(&cfg.kiosk, false)),
-            policy: Mutex::new(policy),
-            paused: AtomicBool::new(false),
-            lock_all: AtomicBool::new(false),
-            game_mode: AtomicBool::new(false),
-            switcher: AtomicBool::new(true),
-            switching: AtomicBool::new(false),
-            dev: false,
-            hwnd: 0,
-            feed: ActivityFeed::new(),
+        let shared = Shared::new(
+            policy,
+            default_hotkeys(&cfg.kiosk, false),
+            ActivityFeed::new(),
             tx,
-            last_hotkey_ms: AtomicU64::new(0),
-            last_blocked_ms: AtomicU64::new(0),
-        });
+            false,
+            Box::new(|| Foreground::Main),
+        );
         let filter = key_filter(Arc::clone(&shared));
         let alt_up = KeyEvent {
             key_up: true,
@@ -992,5 +1059,109 @@ mod tests {
         shared.lock_all.store(true, Ordering::Relaxed);
         assert_eq!(filter(&alt(vk::TAB, false, false)), HookAction::Block);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn under_the_lock_only_the_admin_prompt_in_front_gets_plain_typing() {
+        let cfg = ShellConfig::defaults();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let front = Arc::new(Mutex::new(Foreground::Main));
+        let probe = Arc::clone(&front);
+        let shared = Shared::new(
+            HookPolicy::from_config(&cfg.kiosk, &[]),
+            default_hotkeys(&cfg.kiosk, false),
+            ActivityFeed::new(),
+            tx,
+            false,
+            Box::new(move || *probe.lock()),
+        );
+        let keys = key_filter(Arc::clone(&shared));
+        let clicks = mouse_filter(Arc::clone(&shared));
+        let digit = key(u32::from(b'1'), false, false, false, false);
+        let click = MouseEvent {
+            x: 10,
+            y: 10,
+            message: 0x0201,
+            data: 0,
+            flags: 0,
+        };
+        shared.lock_all.store(true, Ordering::Relaxed);
+        assert_eq!(keys(&digit), HookAction::Block);
+        assert_eq!(clicks(&click), HookAction::Block);
+        assert_eq!(
+            keys(&KeyEvent {
+                key_up: true,
+                ..key(vk::LCONTROL, false, false, false, false)
+            }),
+            HookAction::Pass,
+            "a Ctrl held when the lock came is released"
+        );
+
+        shared.admin_prompt.store(true, Ordering::Relaxed);
+        assert_eq!(keys(&digit), HookAction::Pass);
+        assert_eq!(clicks(&click), HookAction::Pass);
+        for (blocked, what) in [
+            (key(vk::TAB, false, true, false, false), "Alt+Tab"),
+            (key(vk::LWIN, false, false, false, true), "Win"),
+            (key(vk::F1 + 3, false, true, false, false), "Alt+F4"),
+            (key(vk::SNAPSHOT, false, false, false, false), "PrintScreen"),
+            (key(u32::from(b'T'), true, false, false, false), "Ctrl+T"),
+        ] {
+            assert_eq!(keys(&blocked), HookAction::Block, "{what}");
+        }
+        // The overlay or a game took the foreground: sealed again, whatever the page thinks.
+        for other in [Foreground::Shell, Foreground::Other] {
+            *front.lock() = other;
+            assert_eq!(keys(&digit), HookAction::Block);
+            assert_eq!(clicks(&click), HookAction::Block);
+        }
+    }
+
+    #[test]
+    fn lock_and_call_admin_fire_only_while_the_shell_is_in_front() {
+        let cfg = ShellConfig::defaults();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let front = Arc::new(Mutex::new(Foreground::Other));
+        let probe = Arc::clone(&front);
+        let shared = Shared::new(
+            HookPolicy::from_config(&cfg.kiosk, &[]),
+            default_hotkeys(&cfg.kiosk, false),
+            ActivityFeed::new(),
+            tx,
+            false,
+            Box::new(move || *probe.lock()),
+        );
+        let filter = key_filter(Arc::clone(&shared));
+        let settle = || std::thread::sleep(std::time::Duration::from_millis(HOTKEY_DEBOUNCE_MS));
+        let lock = key(u32::from(b'L'), true, false, false, false);
+        let call = key(vk::F1, false, false, false, false);
+        settle();
+        // A browser is in front: its address bar and its help.
+        assert_eq!(filter(&lock), HookAction::Pass);
+        assert_eq!(filter(&call), HookAction::Pass);
+        assert!(rx.try_recv().is_err());
+        // The admin exit, the HUD and the volume keys work there as before.
+        for (ev, kind) in [
+            (key(vk::F1 + 11, true, true, true, false), HotkeyKind::Exit),
+            (
+                key(u32::from(b'H'), true, false, true, false),
+                HotkeyKind::Hud,
+            ),
+            (key(0xAF, false, false, false, false), HotkeyKind::VolumeUp),
+        ] {
+            filter(&ev);
+            assert_eq!(rx.try_recv().unwrap().kind, kind);
+            settle();
+        }
+        // The main window or the overlay is in front.
+        for shell in [Foreground::Main, Foreground::Shell] {
+            *front.lock() = shell;
+            assert_eq!(filter(&lock), HookAction::Block);
+            assert_eq!(rx.try_recv().unwrap().kind, HotkeyKind::Lock);
+            settle();
+            assert_eq!(filter(&call), HookAction::Block);
+            assert_eq!(rx.try_recv().unwrap().kind, HotkeyKind::CallAdmin);
+            settle();
+        }
     }
 }
