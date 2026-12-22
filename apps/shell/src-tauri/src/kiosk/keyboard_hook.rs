@@ -33,9 +33,9 @@ pub const HOTKEY_EVENT: &str = "kiosk://hotkey";
 
 /// Secondary admin-unlock chord (same `exit` semantics as `kiosk.exitHotkey`: opens the PIN dialog).
 pub const ADMIN_UNLOCK_CHORD: &str = "Ctrl+Alt+Shift+A";
-/// `callAdmin` hotkey (Shell UI only, never while a game runs).
+/// `callAdmin` hotkey (only while a Shell window is in front, never while a game runs).
 pub const CALL_ADMIN_CHORD: &str = "F1";
-/// `lock` hotkey (Shell UI only).
+/// `lock` hotkey (only while a Shell window is in front).
 pub const LOCK_CHORD: &str = "Ctrl+L";
 /// `hud` hotkey: toggles the in-game quick panel (time, balance, extend, call admin); works while a game runs.
 pub const HUD_CHORD: &str = "Ctrl+Shift+H";
@@ -108,6 +108,12 @@ impl HotkeyKind {
                 | Self::Blocked
                 | Self::DevFullscreen
         )
+    }
+
+    /// Chords that belong to the Shell's own screens: in a program the player works with, `Ctrl+L` is
+    /// the browser's address bar and `F1` its help.
+    pub const fn needs_shell_in_front(self) -> bool {
+        matches!(self, Self::Lock | Self::CallAdmin)
     }
 
     /// Handled in Rust; never forwarded to the webview.
@@ -453,12 +459,11 @@ impl Shared {
         }
         let game = self.game_mode.load(Ordering::Relaxed);
         if !self.dev || (self.foreground)() == Foreground::Main {
-            let hit = self
-                .hotkeys
-                .read()
-                .iter()
-                .copied()
-                .find(|h| h.combo.matches(ev) && (!game || h.kind.allowed_in_game()));
+            let hit = self.hotkeys.read().iter().copied().find(|h| {
+                h.combo.matches(ev)
+                    && (!game || h.kind.allowed_in_game())
+                    && (!h.kind.needs_shell_in_front() || (self.foreground)() != Foreground::Other)
+            });
             if let Some(hotkey) = hit {
                 if !ev.key_up && self.debounce(&self.last_hotkey_ms, HOTKEY_DEBOUNCE_MS) {
                     let _ = self.tx.send(HotkeyEvent {
@@ -1086,6 +1091,54 @@ mod tests {
             *front.lock() = other;
             assert_eq!(keys(&digit), HookAction::Block);
             assert_eq!(clicks(&click), HookAction::Block);
+        }
+    }
+
+    #[test]
+    fn lock_and_call_admin_fire_only_while_the_shell_is_in_front() {
+        let cfg = ShellConfig::defaults();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let front = Arc::new(Mutex::new(Foreground::Other));
+        let probe = Arc::clone(&front);
+        let shared = Shared::new(
+            HookPolicy::from_config(&cfg.kiosk, &[]),
+            default_hotkeys(&cfg.kiosk, false),
+            ActivityFeed::new(),
+            tx,
+            false,
+            Box::new(move || *probe.lock()),
+        );
+        let filter = key_filter(Arc::clone(&shared));
+        let settle = || std::thread::sleep(std::time::Duration::from_millis(HOTKEY_DEBOUNCE_MS));
+        let lock = key(u32::from(b'L'), true, false, false, false);
+        let call = key(vk::F1, false, false, false, false);
+        settle();
+        // A browser is in front: its address bar and its help.
+        assert_eq!(filter(&lock), HookAction::Pass);
+        assert_eq!(filter(&call), HookAction::Pass);
+        assert!(rx.try_recv().is_err());
+        // The admin exit, the HUD and the volume keys work there as before.
+        for (ev, kind) in [
+            (key(vk::F1 + 11, true, true, true, false), HotkeyKind::Exit),
+            (
+                key(u32::from(b'H'), true, false, true, false),
+                HotkeyKind::Hud,
+            ),
+            (key(0xAF, false, false, false, false), HotkeyKind::VolumeUp),
+        ] {
+            filter(&ev);
+            assert_eq!(rx.try_recv().unwrap().kind, kind);
+            settle();
+        }
+        // The main window or the overlay is in front.
+        for shell in [Foreground::Main, Foreground::Shell] {
+            *front.lock() = shell;
+            assert_eq!(filter(&lock), HookAction::Block);
+            assert_eq!(rx.try_recv().unwrap().kind, HotkeyKind::Lock);
+            settle();
+            assert_eq!(filter(&call), HookAction::Block);
+            assert_eq!(rx.try_recv().unwrap().kind, HotkeyKind::CallAdmin);
+            settle();
         }
     }
 }

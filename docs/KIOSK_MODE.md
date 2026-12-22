@@ -67,7 +67,7 @@ Decision order per key event:
 |---|-------|--------|
 | 1 | `ev.injected()` (`LLKHF_INJECTED`) | pass — remote-control input and `SendInput` are never filtered |
 | 2 | key down | `ActivityFeed.touch()` (idle detector input) |
-| 3 | hotkey match (`Hotkey.combo.matches`, filtered by `allowed_in_game` in game mode) | emit `kiosk://hotkey{name, combo}` (250 ms debounce), block if `consume` |
+| 3 | hotkey match (`Hotkey.combo.matches`, filtered by `allowed_in_game` in game mode; `lock` and `callAdmin` only while a Shell window is in front) | emit `kiosk://hotkey{name, combo}` (250 ms debounce), block if `consume` |
 | 4 | dev mode | pass |
 | 5 | `lock_all` | block everything (mouse buttons/wheel too via `mouse_filter`); while the admin PIN dialog is open and the main window has the foreground, plain typing and clicks pass (`Shared::prompt_takes`) |
 | 6 | `paused` | pass |
@@ -97,8 +97,8 @@ Hotkeys (`default_hotkeys`):
 |-------|--------------|----------|-----------------|
 | `shell.json → kiosk.exitHotkey` (default `Ctrl+Alt+Shift+F12`) | `exit` | yes | yes |
 | `Ctrl+Alt+Shift+A` (`ADMIN_UNLOCK_CHORD`) | `exit` | yes | yes |
-| `F1` (`CALL_ADMIN_CHORD`) | `callAdmin` | yes | no |
-| `Ctrl+L` (`LOCK_CHORD`) | `lock` | yes | no |
+| `F1` (`CALL_ADMIN_CHORD`) | `callAdmin` | yes, while a Shell window is in front; otherwise it is the program's key | no |
+| `Ctrl+L` (`LOCK_CHORD`) | `lock` | as `F1` | no |
 | `Ctrl+Shift+H` (`HUD_CHORD`) | `hud` | yes | yes — toggles the in-game quick panel natively (`Overlay::toggle_hud`), then forwarded |
 | media volume keys | `volumeUp` / `volumeDown` / `mute` | no | yes |
 | `F11` (dev only) | `devFullscreen` | yes | handled natively |
