@@ -85,6 +85,7 @@ import {
   type TopUpContext,
 } from '@/paybox';
 import { guestSignIn, type ReceiptData } from '@/print';
+import { usePolled } from '@/poll';
 import { useShift } from '@/shift';
 
 /**
@@ -4164,22 +4165,21 @@ export function MapPage(): JSX.Element {
     if (pcId) setPanelState('seat');
   };
 
-  const load = useCallback(async () => {
-    try {
-      const o = await adminApi.overview();
+  const load = usePolled(
+    adminApi.overview,
+    (o) => {
       if (typeof o.minorAge === 'number') clubMinorAge = o.minorAge;
       setData(o);
       // The map polls faster than the top bar: the calls ring and stop sooner here.
       setCalls(o.calls);
       setError(null);
-    } catch (e) {
-      setError(describe(e));
-    }
-  }, []);
+    },
+    (e) => setError(describe(e)),
+  );
 
   useEffect(() => {
     void load();
-    const poll = setInterval(() => void load(), POLL_MS);
+    const poll = setInterval(() => void load(true), POLL_MS);
     const clock = setInterval(() => setTick((n) => n + 1), 1000);
     return () => {
       clearInterval(poll);

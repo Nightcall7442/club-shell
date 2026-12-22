@@ -73,6 +73,7 @@ import {
 } from '@/icons';
 import { KpiStrip, type HallCounts } from '@/kpi';
 import { TopUpSheet } from '@/paybox';
+import { usePolled } from '@/poll';
 import { useInstall } from '@/pwa';
 import { CashMenu, ShiftChip, ShiftProvider } from '@/shift';
 import { Button, PHONE_QUERY, inputCls, useMedia } from '@/ui';
@@ -721,22 +722,18 @@ export function App(): JSX.Element {
     return () => window.removeEventListener('admin:signed-out', out);
   }, []);
 
-  const refreshTop = useCallback(async () => {
-    try {
-      const o = await adminApi.overview();
-      // Occupied: seats with a session (an offline, locked or serviced PC without one is not).
-      setHall({
-        occupied: o.seats.filter((s) => s.session).length,
-        free: o.club.free,
-        total: o.club.total,
-        zones: new Set(o.seats.map((s) => s.pc.zone)).size,
-      });
-      // The players' calls ride on the same poll (the map's own poll refreshes them faster).
-      setCalls(o.calls);
-    } catch {
-      // the pages show their own errors
-    }
-  }, []);
+  // A failure shows nowhere here: the pages show their own errors.
+  const refreshTop = usePolled(adminApi.overview, (o) => {
+    // Occupied: seats with a session (an offline, locked or serviced PC without one is not).
+    setHall({
+      occupied: o.seats.filter((s) => s.session).length,
+      free: o.club.free,
+      total: o.club.total,
+      zones: new Set(o.seats.map((s) => s.pc.zone)).size,
+    });
+    // The players' calls ride on the same poll (the map's own poll refreshes them faster).
+    setCalls(o.calls);
+  });
 
   // "/" — the client search, from anywhere but a field being typed in or a sheet on top. The same key on the Russian
   // layout types "." (`code` Slash), so the key counts, not the character.
@@ -800,7 +797,7 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (!staff) return undefined;
     void refreshTop();
-    const a = setInterval(() => void refreshTop(), 5000);
+    const a = setInterval(() => void refreshTop(true), 5000);
     const b = setInterval(() => setNow(new Date()), 1000);
     return () => {
       clearInterval(a);

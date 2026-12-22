@@ -4579,3 +4579,48 @@ test('a server that does not answer at start does not sign the console out', asy
   await page.reload();
   await expect(page.getByText('Введите PIN')).toBeVisible();
 });
+
+test('on a slow link the map asks once at a time, and an old answer never replaces a newer one', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  const pc = await registerAgent(request, 'slow');
+  await heartbeat(request, pc);
+  await signIn(page, CASHIER_PIN);
+  const seat = page.locator(`#seat-${pc.pcId}`);
+  await expect(seat).toBeVisible();
+
+  // The first polls (the map's and the header's) hang; those of an action do not.
+  const held: (() => void)[] = [];
+  let asked = 0;
+  const freed = JSON.stringify(
+    await (await request.get(`${API}/admin/overview`, { headers: auth(await tokenFor(request, CASHIER_PIN)) })).json(),
+  );
+  let hold = true;
+  await page.route('**/admin/overview', async (route) => {
+    asked += 1;
+    if (!hold) return route.continue();
+    await new Promise<void>((resolve) => held.push(resolve));
+    return route.fulfill({ contentType: 'application/json', body: freed }).catch(() => undefined);
+  });
+  await page.waitForTimeout(6500);
+  expect(asked).toBeLessThanOrEqual(2);
+
+  hold = false;
+  await seat.click();
+  await page
+    .getByRole('radio', { name: 'Гость' })
+    .or(page.getByRole('button', { name: 'Гость', exact: true }))
+    .click();
+  await page.getByRole('button', { name: /^Посадить гостя · Наличные/ }).click();
+  await expect(page.getByRole('button', { name: 'Завершить сеанс', exact: true })).toBeVisible();
+  // The hung answers, from before the seat, arrive now: the PC stays taken.
+  hold = true;
+  held.splice(0).forEach((go) => go());
+  await page.waitForTimeout(700);
+  await expect(page.getByRole('button', { name: 'Завершить сеанс', exact: true })).toBeVisible();
+  await page.unroute('**/admin/overview');
+  held.splice(0).forEach((go) => go());
+  await endAt(request, pc.pcId);
+});

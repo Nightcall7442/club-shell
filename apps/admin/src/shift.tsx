@@ -12,7 +12,6 @@
  */
 import {
   createContext,
-  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -39,6 +38,7 @@ import { describe, isLostAnswer } from '@/errors';
 import { money, moneyExact } from '@/format';
 import { t } from '@/i18n';
 import { REASONS, REASON_LABEL } from '@/labels';
+import { usePolled } from '@/poll';
 import { CashSlip, ShiftReport, printDocument, type ReportMove } from '@/print';
 import { LogoutIcon, PlusMinusIcon } from '@/icons';
 import { Button, Field, Kbd, MoneyInput, Note, Sheet, StatusDot, inputCls } from '@/ui';
@@ -176,27 +176,23 @@ export function ShiftProvider({
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
   const checked = useRef(false);
 
-  const refresh = useCallback(async (): Promise<void> => {
-    try {
-      const r = await clubApi.shift();
-      setShift(r.shift);
-      setX(r.x);
-      setExpectedCash(r.shift && r.x ? (r.expectedCash ?? expectedOf(r.shift.openingCash, r.x)) : null);
-      // History is newest first.
-      setLastClosingCash(r.history[0]?.closingCash ?? null);
-      setLoaded(true);
-      setVersion((v) => v + 1);
-      if (r.shift) setGate(null);
-      else if (!checked.current) setGate('auto');
-      checked.current = true;
-    } catch {
-      // the pages show their own errors; the chip keeps the last answer
-    }
-  }, []);
+  // A failure shows nowhere here: the pages show their own errors; the chip keeps the last answer.
+  const refresh = usePolled(clubApi.shift, (r) => {
+    setShift(r.shift);
+    setX(r.x);
+    setExpectedCash(r.shift && r.x ? (r.expectedCash ?? expectedOf(r.shift.openingCash, r.x)) : null);
+    // History is newest first.
+    setLastClosingCash(r.history[0]?.closingCash ?? null);
+    setLoaded(true);
+    setVersion((v) => v + 1);
+    if (r.shift) setGate(null);
+    else if (!checked.current) setGate('auto');
+    checked.current = true;
+  });
 
   useEffect(() => {
     void refresh();
-    const id = window.setInterval(() => void refresh(), POLL_MS);
+    const id = window.setInterval(() => void refresh(true), POLL_MS);
     return () => window.clearInterval(id);
   }, [refresh]);
 

@@ -684,7 +684,7 @@ export interface BulkResponse {
 const BULK_TIMEOUT_MS = 45_000;
 
 export const adminApi = {
-  overview: (): Promise<Overview> => call<Overview>('/admin/overview'),
+  overview: (): Promise<Overview> => call<Overview>('/admin/overview', undefined, POLL_TIMEOUT_MS),
   /**
    * A member's seat. `minutes` stays required by the contract: 60 for a package or postpaid, which the server ignores
    * there. `prepaid: false` — postpaid (no payment with it).
@@ -1835,7 +1835,7 @@ export const clubApi = {
 
   /** `expectedCash` — what the open shift's drawer should hold now (absent from an older server). */
   shift: (): Promise<{ shift: Shift | null; x: ShiftTotals | null; history: Shift[]; expectedCash?: number | null }> =>
-    call('/admin/shift'),
+    call('/admin/shift', undefined, POLL_TIMEOUT_MS),
   openShift: (openingCash: number): Promise<{ shift: Shift }> => post('/admin/shift/open', { openingCash }),
   closeShift: (closingCash: number): Promise<{ shift: Shift; expectedCash: number }> =>
     postMoney('/admin/shift/close', { closingCash }),
