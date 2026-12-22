@@ -331,11 +331,11 @@ reason, cloudSave)` → `POST /games/{id}/accounts/{leaseId}/release`).
 |------|-------|
 | Enabled | `agent.json → games.cloudSave.enabled` |
 | Bundle dir | `games.cloudSave.root` (default `cache\saves`), files `<leaseId>-download.zip` / `<leaseId>-upload.zip`, deleted afterwards |
-| Size cap | `games.cloudSave.maxMb` (default 512) — download stream is bounded (`CopyBoundedAsync`), upload is skipped above the cap or above `SaveUploadTarget.MaxBytes` |
+| Size cap | `games.cloudSave.maxMb` (default 512) — download stream is bounded (`CopyBoundedAsync`), upload is skipped above the cap or above `SaveUploadTarget.MaxBytes`. Unpacked, a bundle may hold 20 × `maxMb` and 20 000 entries (`CloudSaveBundle`); a larger one is refused before anything is written |
 | Transfer timeout | `CloudSaveSync.TransferTimeout` = 5 min |
 | Save directory | `ResolveSaveDir`: `lease.extra.saveDir` template, else the per-launcher default (section 3); placeholders `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%`, `{installPath}`, `{title}`; unresolved `{installPath}` or a relative result → skipped |
-| Download | `ActiveLease.CloudSave` (`url`, `sha256`, `sizeBytes`) → HTTP GET via the `RetryPolicy.DownloadHttpClientName` client → `Signing.Sha256FileAsync` must match → `ZipFile.ExtractToDirectory(overwrite)` |
-| Upload | `ZipFile.CreateFromDirectory` → sha256 → `IServerClient.GetSaveUploadTargetAsync(gameId, leaseId)` → HTTP PUT `application/zip` → `CloudSaveUpload(url, sha256, size)` returned to the lease release |
+| Download | `ActiveLease.CloudSave` (`url`, `sha256`, `sizeBytes`) → HTTP GET via the `RetryPolicy.DownloadHttpClientName` client → `Signing.Sha256FileAsync` must match → `CloudSaveBundle.Unpack` (overwrites, with the kiosk user's rights) |
+| Upload | `CloudSaveBundle.Pack` (with the kiosk user's rights, links left out) → sha256 → `IServerClient.GetSaveUploadTargetAsync(gameId, leaseId)` → HTTP PUT `application/zip` → `CloudSaveUpload(url, sha256, size)` returned to the lease release |
 | Failure policy | every failure is logged and swallowed: saves never block a launch or an exit |
 
 ### 7.1 Player settings (`PlayerSettingsSync`)

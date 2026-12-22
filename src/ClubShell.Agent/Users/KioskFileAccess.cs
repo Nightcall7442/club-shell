@@ -42,7 +42,8 @@ public static class KioskFileAccessExtensions
 /// <summary>
 /// <see cref="IKioskFileAccess"/> with a logon of the kiosk account made from the credentials the Agent holds, so it also
 /// works when nobody is logged on, and drive letters a player defines in their own session do not apply. The logon is
-/// made once per account; the token stays valid when the password rotates.
+/// made once per account; the token stays valid when the password rotates. The service runs without
+/// SeImpersonatePrivilege: Windows lets a process impersonate a token its own logon session created with LogonUser.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class KioskFileAccess : IKioskFileAccess, IDisposable
