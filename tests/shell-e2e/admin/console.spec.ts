@@ -4382,3 +4382,148 @@ test('the «Закрытие смены» row opens the full report of the close
   await report.getByRole('button', { name: 'Печать Z' }).click();
   await expect.poll(() => printed(page)).toContain('Z-отчёт');
 });
+
+/** Lets the server do the first POST of `path` and loses its answer; the keys and bodies of every one sent. */
+async function loseFirstAnswer(page: Page, path: string): Promise<{ key: string; body: unknown }[]> {
+  const sent: { key: string; body: unknown }[] = [];
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    sent.push({ key: route.request().headers()['idempotency-key'] ?? '', body: route.request().postDataJSON() });
+    if (sent.length > 1) return route.continue();
+    await route.fetch();
+    return route.abort('failed');
+  });
+  return sent;
+}
+
+/** The next poll of the map after now has been drawn. */
+async function mapPolled(page: Page): Promise<void> {
+  for (let i = 0; i < 2; i += 1) await page.waitForResponse((r) => r.url().endsWith('/admin/overview') && r.ok());
+}
+
+test('an extension whose answer was lost is repeated as it was, though the balance changed meanwhile (D-46)', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  const pc = await registerAgent(request, 'lost-extend');
+  await heartbeat(request, pc);
+  const client = await newClient(request, 'lost-extend');
+  const sessionId = await seatMember(request, pc, client.id);
+  const hour = (await seatOf(request, pc.pcId)).session!.cost.amount;
+  await signIn(page, CASHIER_PIN);
+  await page.locator(`#seat-${pc.pcId}`).click();
+  const dialog = page.getByRole('dialog', { name: /^Продлить/ });
+  const open = async (): Promise<void> => {
+    await page.getByRole('button', { name: 'Продлить', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: /^\+1 ч/ })).toContainText('сум');
+  };
+
+  // Paid in cash with an hour more than needed: the lost answer leaves the balance able to pay the hour by itself.
+  let sent = await loseFirstAnswer(page, '/admin/sessions/extend');
+  await open();
+  await dialog.getByLabel('Сумма', { exact: true }).fill(String((hour * 2) / 100));
+  await dialog.getByRole('button', { name: /^Продлить · Наличные/ }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Ответ сервера не пришёл');
+  await mapPolled(page);
+  await expect(dialog.getByRole('button', { name: /^Продлить на/ })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /^\+1 ч/ })).toBeDisabled();
+  await dialog.getByRole('button', { name: /^Повторить/ }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+  expect(sent[0]?.body).toMatchObject({ pcId: pc.pcId, sessionId });
+  let seat = await seatOf(request, pc.pcId);
+  expect([seat.session?.cost.amount, seat.user?.balance.amount]).toEqual([hour * 2, hour]);
+
+  // From the balance, which that hour empties: the pay box must not take its place and ask for the hour again.
+  await page.unroute('**/admin/sessions/extend');
+  sent = await loseFirstAnswer(page, '/admin/sessions/extend');
+  await mapPolled(page);
+  await open();
+  const extend = dialog.getByRole('button', { name: /^Продлить на/ });
+  await extend.click();
+  await expect(dialog.getByText(/Ответ сервера не пришёл/)).toBeVisible();
+  await mapPolled(page);
+  await expect(dialog.getByRole('button', { name: /^\+1 ч/ })).toBeDisabled();
+  await extend.click();
+  await expect(dialog).toHaveCount(0);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+  seat = await seatOf(request, pc.pcId);
+  expect([seat.session?.cost.amount, seat.user?.balance.amount]).toEqual([hour * 3, 0]);
+  await endAt(request, pc.pcId);
+});
+
+test('a guest seat whose answer was lost is only repeated: the choices are off until the server answers', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  const pc = await registerAgent(request, 'lost-seat');
+  await heartbeat(request, pc);
+  await signIn(page, CASHIER_PIN);
+  await page.locator(`#seat-${pc.pcId}`).click();
+  await page
+    .getByRole('radio', { name: 'Гость' })
+    .or(page.getByRole('button', { name: 'Гость', exact: true }))
+    .click();
+  // The request never reaches the server.
+  const keys: string[] = [];
+  await page.route('**/admin/sessions/guest', async (route) => {
+    keys.push(route.request().headers()['idempotency-key'] ?? '');
+    return keys.length > 1 ? route.continue() : route.abort('failed');
+  });
+  await page.getByRole('button', { name: /^Посадить гостя · Наличные/ }).click();
+  await expect(page.getByRole('button', { name: /^Повторить/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: '30 мин', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: /^Повторить/ }).click();
+  await expect(page.getByText(/Сеанс открыт/)).toBeVisible();
+  expect(keys[1]).toBe(keys[0]);
+  await endAt(request, pc.pcId);
+});
+
+test('ending names the session the cashier saw: the next player on that PC keeps playing', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  const pcs = [await registerAgent(request, 'end-a'), await registerAgent(request, 'end-b')];
+  const seatNew = async (): Promise<string[]> => {
+    const ids: string[] = [];
+    for (const pc of pcs) ids.push(await seatMember(request, pc, (await newClient(request, 'end')).id));
+    return ids;
+  };
+  for (const pc of pcs) await heartbeat(request, pc);
+  await seatNew();
+  await signIn(page, CASHIER_PIN);
+
+  // One PC: its session ends and another player sits down while the question is on the screen, before the next poll.
+  const [a] = pcs;
+  await page.locator(`#seat-${a!.pcId}`).click();
+  await page.getByRole('button', { name: 'Завершить сеанс', exact: true }).click();
+  const ask = page.getByRole('dialog', { name: /^Завершить сеанс/ });
+  await expect(ask).toBeVisible();
+  await page.route('**/admin/overview', (route) => route.abort('failed'));
+  for (const pc of pcs) await endAt(request, pc.pcId);
+  let next = await seatNew();
+  await ask.getByRole('button', { name: 'Завершить сеанс' }).click();
+  await expect(page.getByText('Сеанс уже завершён — карта обновлена')).toBeVisible();
+  expect((await seatOf(request, a!.pcId)).session?.id).toBe(next[0]);
+  await page.unroute('**/admin/overview');
+  await mapPolled(page);
+
+  // Several PCs: the same between the list and «Завершить».
+  await page.keyboard.press('Escape');
+  for (const pc of pcs) await page.locator(`#seat-${pc.pcId}`).click({ modifiers: ['Control'] });
+  await page.getByRole('button', { name: /^Завершить сеансы/ }).click();
+  for (const pc of pcs) await endAt(request, pc.pcId);
+  next = await seatNew();
+  await page.getByRole('region', { name: 'Подтверждение' }).getByRole('button', { name: 'Завершить' }).click();
+  const rows = page.getByRole('list', { name: 'Сеансы по ПК' });
+  for (const [i, pc] of pcs.entries()) {
+    await expect(rows.locator(`[data-pc-result="${pc.pcId}"]`)).toContainText('Сеанс уже завершён');
+    expect((await seatOf(request, pc.pcId)).session?.id).toBe(next[i]);
+    await endAt(request, pc.pcId);
+  }
+});

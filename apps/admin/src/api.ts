@@ -710,9 +710,11 @@ export const adminApi = {
     },
     key: string,
   ): Promise<SessionResult> => postMoney<SessionResult>('/admin/sessions/guest', input, key),
+  // Both name the session the cashier saw: the PC may hold another player's by the time the request arrives.
   extend: (
     input: {
       pcId: string;
+      sessionId: string;
       minutes: number;
       tariffId?: string;
       payment?: SessionPayment;
@@ -720,7 +722,8 @@ export const adminApi = {
     },
     key?: string,
   ): Promise<SessionResult> => postMoney<SessionResult>('/admin/sessions/extend', input, key),
-  end: (input: { pcId: string }): Promise<SessionResult> => postMoney<SessionResult>('/admin/sessions/end', input),
+  end: (input: { pcId: string; sessionId: string }): Promise<SessionResult> =>
+    postMoney<SessionResult>('/admin/sessions/end', input),
   topUp: (
     input: {
       userId: string;

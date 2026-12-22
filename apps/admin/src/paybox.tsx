@@ -230,6 +230,7 @@ export function PayBox({
   balanceBefore,
   bonusOf,
   totalShown,
+  onHeld,
   onPay,
 }: {
   /** Minor units the amount starts with (e.g. what a session lacks). */
@@ -262,6 +263,12 @@ export function PayBox({
    * starts at «Получено наличными».
    */
   totalShown?: boolean;
+  /**
+   * A payment is on its way or its answer was lost (true), until a definite answer (false). A host whose choices build
+   * the request or decide whether this box is shown keeps them, and the box, as they are meanwhile: a box mounted anew
+   * would take the money again under a new key.
+   */
+  onHeld?: (held: boolean) => void;
   /** Does what the money is for; a throw is shown inline under the buttons, a success spends the box. */
   onPay: (p: Payment) => Promise<void>;
 }): JSX.Element {
@@ -309,17 +316,20 @@ export function PayBox({
     inFlight.current = true;
     setBusy(p.method);
     setError(null);
+    onHeld?.(true);
     try {
       await onPay(p);
       if (alive.current) {
         setSpent(true);
         setUnknown(null);
+        onHeld?.(false);
       }
     } catch (e) {
       inFlight.current = false;
       if (alive.current) {
         const lost = isLostAnswer(e);
         setUnknown(lost ? p : null);
+        onHeld?.(lost);
         setError(
           lost
             ? t('Ответ сервера не пришёл: деньги могли пройти. Повторите этот же платёж — дважды он не проведётся.')
