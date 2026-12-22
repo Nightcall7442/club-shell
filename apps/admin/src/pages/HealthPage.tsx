@@ -212,11 +212,15 @@ function Temp({ now, usual, limit }: { now: number | null; usual: number | null;
 
 function TicketRow({ ticket, onChange }: { ticket: HealthTicket; onChange: () => void }): JSX.Element {
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const move = async (status: TicketStatus): Promise<void> => {
     setBusy(true);
+    setError(null);
     try {
       await clubApi.updateTicket(ticket.id, status);
       onChange();
+    } catch (e) {
+      setError(describe(e));
     } finally {
       setBusy(false);
     }
@@ -247,6 +251,11 @@ function TicketRow({ ticket, onChange }: { ticket: HealthTicket; onChange: () =>
           {t('Решено')}
         </Button>
       </div>
+      {error && (
+        <Note tone="err" className="basis-full">
+          {error}
+        </Note>
+      )}
     </li>
   );
 }
@@ -255,6 +264,7 @@ function Thresholds({ initial, onSaved }: { initial: HealthSettings; onSaved: ()
   const [s, setS] = useState(initial);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const dirty = JSON.stringify(s) !== JSON.stringify(initial);
   const set = (patch: Partial<HealthSettings>): void => {
     setS((cur) => ({ ...cur, ...patch }));
@@ -262,10 +272,13 @@ function Thresholds({ initial, onSaved }: { initial: HealthSettings; onSaved: ()
   };
   const save = async (): Promise<void> => {
     setSaving(true);
+    setError(null);
     try {
       await clubApi.saveHealthSettings(s);
       setSaved(true);
       onSaved();
+    } catch (e) {
+      setError(describe(e));
     } finally {
       setSaving(false);
     }
@@ -310,6 +323,7 @@ function Thresholds({ initial, onSaved }: { initial: HealthSettings; onSaved: ()
           label={t('Выводить ПК в сервис автоматически, когда проблема серьёзная и за ним никого нет')}
         />
       </div>
+      {error && <Note tone="err">{error}</Note>}
     </Section>
   );
 }

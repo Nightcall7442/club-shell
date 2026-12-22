@@ -4382,3 +4382,451 @@ test('the «Закрытие смены» row opens the full report of the close
   await report.getByRole('button', { name: 'Печать Z' }).click();
   await expect.poll(() => printed(page)).toContain('Z-отчёт');
 });
+
+/** Lets the server do the first POST of `path` and loses its answer; the keys and bodies of every one sent. */
+async function loseFirstAnswer(page: Page, path: string): Promise<{ key: string; body: unknown }[]> {
+  const sent: { key: string; body: unknown }[] = [];
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    sent.push({ key: route.request().headers()['idempotency-key'] ?? '', body: route.request().postDataJSON() });
+    if (sent.length > 1) return route.continue();
+    await route.fetch();
+    return route.abort('failed');
+  });
+  return sent;
+}
+
+/** The next poll of the map after now has been drawn. */
+async function mapPolled(page: Page): Promise<void> {
+  for (let i = 0; i < 2; i += 1) await page.waitForResponse((r) => r.url().endsWith('/admin/overview') && r.ok());
+}
+
+test('an extension whose answer was lost is repeated as it was, though the balance changed meanwhile (D-46)', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  const pc = await registerAgent(request, 'lost-extend');
+  await heartbeat(request, pc);
+  const client = await newClient(request, 'lost-extend');
+  const sessionId = await seatMember(request, pc, client.id);
+  const hour = (await seatOf(request, pc.pcId)).session!.cost.amount;
+  await signIn(page, CASHIER_PIN);
+  await page.locator(`#seat-${pc.pcId}`).click();
+  const dialog = page.getByRole('dialog', { name: /^Продлить/ });
+  const open = async (): Promise<void> => {
+    await page.getByRole('button', { name: 'Продлить', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: /^\+1 ч/ })).toContainText('сум');
+  };
+
+  // Paid in cash with an hour more than needed: the lost answer leaves the balance able to pay the hour by itself.
+  let sent = await loseFirstAnswer(page, '/admin/sessions/extend');
+  await open();
+  await dialog.getByLabel('Сумма', { exact: true }).fill(String((hour * 2) / 100));
+  await dialog.getByRole('button', { name: /^Продлить · Наличные/ }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Ответ сервера не пришёл');
+  await mapPolled(page);
+  await expect(dialog.getByRole('button', { name: /^Продлить на/ })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /^\+1 ч/ })).toBeDisabled();
+  await dialog.getByRole('button', { name: /^Повторить/ }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+  expect(sent[0]?.body).toMatchObject({ pcId: pc.pcId, sessionId });
+  let seat = await seatOf(request, pc.pcId);
+  expect([seat.session?.cost.amount, seat.user?.balance.amount]).toEqual([hour * 2, hour]);
+
+  // From the balance, which that hour empties: the pay box must not take its place and ask for the hour again.
+  await page.unroute('**/admin/sessions/extend');
+  sent = await loseFirstAnswer(page, '/admin/sessions/extend');
+  await mapPolled(page);
+  await open();
+  const extend = dialog.getByRole('button', { name: /^Продлить на/ });
+  await extend.click();
+  await expect(dialog.getByText(/Ответ сервера не пришёл/)).toBeVisible();
+  await mapPolled(page);
+  await expect(dialog.getByRole('button', { name: /^\+1 ч/ })).toBeDisabled();
+  await extend.click();
+  await expect(dialog).toHaveCount(0);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+  seat = await seatOf(request, pc.pcId);
+  expect([seat.session?.cost.amount, seat.user?.balance.amount]).toEqual([hour * 3, 0]);
+  await endAt(request, pc.pcId);
+});
+
+test('a guest seat whose answer was lost is only repeated: the choices are off until the server answers', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  const pc = await registerAgent(request, 'lost-seat');
+  await heartbeat(request, pc);
+  await signIn(page, CASHIER_PIN);
+  await page.locator(`#seat-${pc.pcId}`).click();
+  await page
+    .getByRole('radio', { name: 'Гость' })
+    .or(page.getByRole('button', { name: 'Гость', exact: true }))
+    .click();
+  // The request never reaches the server.
+  const keys: string[] = [];
+  await page.route('**/admin/sessions/guest', async (route) => {
+    keys.push(route.request().headers()['idempotency-key'] ?? '');
+    return keys.length > 1 ? route.continue() : route.abort('failed');
+  });
+  await page.getByRole('button', { name: /^Посадить гостя · Наличные/ }).click();
+  await expect(page.getByRole('button', { name: /^Повторить/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: '30 мин', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: /^Повторить/ }).click();
+  await expect(page.getByText(/Сеанс открыт/)).toBeVisible();
+  expect(keys[1]).toBe(keys[0]);
+  await endAt(request, pc.pcId);
+});
+
+test('ending names the session the cashier saw: the next player on that PC keeps playing', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  const pcs = [await registerAgent(request, 'end-a'), await registerAgent(request, 'end-b')];
+  const seatNew = async (): Promise<string[]> => {
+    const ids: string[] = [];
+    for (const pc of pcs) ids.push(await seatMember(request, pc, (await newClient(request, 'end')).id));
+    return ids;
+  };
+  for (const pc of pcs) await heartbeat(request, pc);
+  await seatNew();
+  await signIn(page, CASHIER_PIN);
+
+  // One PC: its session ends and another player sits down while the question is on the screen, before the next poll.
+  const [a] = pcs;
+  await page.locator(`#seat-${a!.pcId}`).click();
+  await page.getByRole('button', { name: 'Завершить сеанс', exact: true }).click();
+  const ask = page.getByRole('dialog', { name: /^Завершить сеанс/ });
+  await expect(ask).toBeVisible();
+  await page.route('**/admin/overview', (route) => route.abort('failed'));
+  for (const pc of pcs) await endAt(request, pc.pcId);
+  let next = await seatNew();
+  await ask.getByRole('button', { name: 'Завершить сеанс' }).click();
+  await expect(page.getByText('Сеанс уже завершён — карта обновлена')).toBeVisible();
+  expect((await seatOf(request, a!.pcId)).session?.id).toBe(next[0]);
+  await page.unroute('**/admin/overview');
+  await mapPolled(page);
+
+  // Several PCs: the same between the list and «Завершить».
+  await page.keyboard.press('Escape');
+  for (const pc of pcs) await page.locator(`#seat-${pc.pcId}`).click({ modifiers: ['Control'] });
+  await page.getByRole('button', { name: /^Завершить сеансы/ }).click();
+  for (const pc of pcs) await endAt(request, pc.pcId);
+  next = await seatNew();
+  await page.getByRole('region', { name: 'Подтверждение' }).getByRole('button', { name: 'Завершить' }).click();
+  const rows = page.getByRole('list', { name: 'Сеансы по ПК' });
+  for (const [i, pc] of pcs.entries()) {
+    await expect(rows.locator(`[data-pc-result="${pc.pcId}"]`)).toContainText('Сеанс уже завершён');
+    expect((await seatOf(request, pc.pcId)).session?.id).toBe(next[i]);
+    await endAt(request, pc.pcId);
+  }
+});
+
+test('a page that does not load says so and leaves the rest of the console; a stale one reloads unless money is pending', async ({
+  page,
+}) => {
+  await page.route(/\/pages\/ClientsPage\.tsx/, (route) => route.abort('failed'));
+  await signIn(page, CASHIER_PIN);
+  await nav(page).getByRole('button', { name: 'Клиенты' }).click();
+  await expect(page.getByText('Страница не открылась')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Обновить страницу' })).toBeVisible();
+  await nav(page).getByRole('button', { name: 'Карта' }).click();
+  await expect(page.getByRole('button', { name: 'По зонам' })).toBeVisible();
+
+  // What Vite's build raises for a chunk the server no longer has.
+  const stale = (): Promise<unknown> =>
+    page.evaluate(() => {
+      (window as unknown as { __same: boolean }).__same = true;
+      window.dispatchEvent(new Event('vite:preloadError'));
+    });
+  const same = (): Promise<boolean> =>
+    page.evaluate(() => Boolean((window as unknown as { __same?: boolean }).__same)).catch(() => true);
+  await loseFirstAnswer(page, '/admin/shift/cash');
+  await page.getByRole('button', { name: 'Внесение и изъятие' }).click();
+  await page.getByRole('menuitem', { name: 'Внесение' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Внесение' });
+  await sheet.getByLabel('Сумма').fill('1000');
+  await sheet.getByRole('button', { name: 'Размен' }).click();
+  await sheet.getByRole('button', { name: 'Внести' }).click();
+  await expect(sheet.getByText(/Ответ сервера не пришёл/)).toBeVisible();
+  await stale();
+  await page.waitForTimeout(500);
+  expect(await same()).toBe(true);
+  await sheet.getByRole('button', { name: /^Повторить/ }).click();
+  await expect(sheet.getByRole('status')).toContainText('Внесено');
+  await stale();
+  await expect.poll(same).toBe(false);
+});
+
+test('a server that does not answer at start does not sign the console out', async ({ page }) => {
+  await signIn(page, CASHIER_PIN);
+  await expect(page.getByRole('button', { name: 'По зонам' })).toBeVisible();
+  await page.route('**/admin/me', (route) => route.abort('failed'));
+  await page.reload();
+  await expect(page.getByText('Нет связи', { exact: true })).toBeVisible();
+  await page.unroute('**/admin/me');
+  await page.getByRole('button', { name: 'Повторить' }).click();
+  await expect(page.getByRole('button', { name: 'По зонам' })).toBeVisible();
+
+  // A token the server refuses does.
+  await page.evaluate(() => localStorage.setItem('clubshell.admin.token', 'revoked'));
+  await page.reload();
+  await expect(page.getByText('Введите PIN')).toBeVisible();
+});
+
+test('on a slow link the map asks once at a time, and an old answer never replaces a newer one', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  const pc = await registerAgent(request, 'slow');
+  await heartbeat(request, pc);
+  await signIn(page, CASHIER_PIN);
+  const seat = page.locator(`#seat-${pc.pcId}`);
+  await expect(seat).toBeVisible();
+
+  // The first polls (the map's and the header's) hang; those of an action do not.
+  const held: (() => void)[] = [];
+  let asked = 0;
+  const freed = JSON.stringify(
+    await (await request.get(`${API}/admin/overview`, { headers: auth(await tokenFor(request, CASHIER_PIN)) })).json(),
+  );
+  let hold = true;
+  await page.route('**/admin/overview', async (route) => {
+    asked += 1;
+    if (!hold) return route.continue();
+    await new Promise<void>((resolve) => held.push(resolve));
+    return route.fulfill({ contentType: 'application/json', body: freed }).catch(() => undefined);
+  });
+  await page.waitForTimeout(6500);
+  expect(asked).toBeLessThanOrEqual(2);
+
+  hold = false;
+  await seat.click();
+  await page
+    .getByRole('radio', { name: 'Гость' })
+    .or(page.getByRole('button', { name: 'Гость', exact: true }))
+    .click();
+  await page.getByRole('button', { name: /^Посадить гостя · Наличные/ }).click();
+  await expect(page.getByRole('button', { name: 'Завершить сеанс', exact: true })).toBeVisible();
+  // The hung answers, from before the seat, arrive now: the PC stays taken.
+  hold = true;
+  held.splice(0).forEach((go) => go());
+  await page.waitForTimeout(700);
+  await expect(page.getByRole('button', { name: 'Завершить сеанс', exact: true })).toBeVisible();
+  await page.unroute('**/admin/overview');
+  held.splice(0).forEach((go) => go());
+  await endAt(request, pc.pcId);
+});
+
+test('a bar sale answered after the page was left ends there: a fresh cart, no second sale under its number', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  const item = await newProduct(request, 'left', { stockQty: 5 });
+  await signIn(page, CASHIER_PIN);
+  await page.goto('/#/bar');
+  const cart = cartOf(page);
+  const tile = goods(page).getByRole('button', { name: new RegExp(`^${item.title}`) });
+  let answer = (): void => undefined;
+  let sales = 0;
+  await page.route('**/admin/shop/sales', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    sales += 1;
+    const response = await route.fetch();
+    if (sales === 1) await new Promise<void>((resolve) => (answer = resolve));
+    // The second answer is lost.
+    return sales === 2 ? route.abort('failed') : route.fulfill({ response });
+  });
+  const leave = async (): Promise<void> => {
+    await nav(page).getByRole('button', { name: 'Карта', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'По зонам' })).toBeVisible();
+  };
+  const back = (): Promise<void> => nav(page).getByRole('button', { name: 'Бар', exact: true }).click();
+
+  await tile.click();
+  await cart.getByRole('button', { name: /^Продать · Наличные/ }).click();
+  await expect.poll(() => sales).toBe(1);
+  await leave();
+  await back();
+  // Still on its way: the cart is as sent and cannot be paid again.
+  await expect(cart.getByText('Эта продажа уже отправлена')).toBeVisible();
+  await expect(cart.getByRole('button', { name: /^Продать · Наличные/ })).toBeDisabled();
+  await leave();
+  answer();
+  await page.waitForTimeout(300);
+  await back();
+  await expect(cart.getByText(/^Продано/)).toBeVisible();
+  await expect(cart.locator(`[data-line="${item.id}"]`)).toHaveCount(0);
+
+  // The next sale, whose answer is lost after leaving, waits frozen and is booked once.
+  await tile.click();
+  await tile.click();
+  await cart.getByRole('button', { name: /^Продать · Наличные/ }).click();
+  await leave();
+  await expect.poll(() => sales).toBe(2);
+  await page.waitForTimeout(300);
+  await back();
+  await expect(cart.getByText(/Корзина заморожена/)).toBeVisible();
+  await cart.getByRole('button', { name: /^Продать · Наличные/ }).click();
+  await expect(cart.getByText(/^Продано/)).toBeVisible();
+  expect((await productOf(request, item.id))?.stockQty).toBe(2);
+});
+
+test('the result of a PC command stays with its PC when the cashier has moved on to another', async ({
+  page,
+  request,
+}) => {
+  const [a, b] = [await registerAgent(request, 'note-a'), await registerAgent(request, 'note-b')];
+  await signIn(page, CASHIER_PIN);
+  let answer = (): void => undefined;
+  let asked = 0;
+  await page.route('**/admin/pcs/commands', async (route) => {
+    asked += 1;
+    await new Promise<void>((resolve) => (answer = resolve));
+    return route.abort('failed');
+  });
+  await page.locator(`#seat-${a.pcId}`).click();
+  const wake = page.getByRole('region', { name: 'ПК выключен' }).getByRole('button', { name: 'Включить', exact: true });
+  await wake.click();
+  await expect.poll(() => asked).toBe(1);
+  await page.locator(`#seat-${b.pcId}`).click();
+  // The other PC is not busy with it.
+  await expect(wake).toBeEnabled();
+  answer();
+  await page.waitForTimeout(500);
+  const failed = page.getByText('Нет связи с сервером клуба');
+  await expect(failed).toHaveCount(0);
+  await page.locator(`#seat-${a.pcId}`).click();
+  await expect(failed).toBeVisible();
+});
+
+test('a hall plan being drawn survives a reload of the PCs', async ({ page, request }) => {
+  const pc = await registerAgent(request, 'plan-draft');
+  const number = (await hallOf(request)).items.find((p) => p.id === pc.pcId)!.number;
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/hall');
+  const plan = page.getByTestId('hall-plan');
+  const section = page.locator('section').filter({ has: page.getByText('План зала', { exact: true }) });
+  await section.getByRole('button', { name: '+ Бар / касса' }).click();
+  await section.getByLabel('Подпись').fill('Черновик');
+  await expect(plan.locator('[data-object="bar"]')).toContainText('Черновик');
+
+  // A move the server refuses: the page takes the PCs from the server again.
+  await page.route('**/admin/pcs/layout', (route) => route.abort('failed'));
+  const reloaded = page.waitForResponse((r) => r.url().endsWith('/admin/pcs') && r.ok());
+  await plan.locator(`button[data-pc="${number}"]`).click();
+  await page.keyboard.press('ArrowDown');
+  await reloaded;
+  await page.waitForTimeout(300);
+  await expect(plan.locator('[data-object="bar"]')).toContainText('Черновик');
+  await page.unroute('**/admin/pcs/layout');
+
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).last().click();
+  await expect(section).toContainText('План зала сохранён');
+  await section.getByRole('button', { name: 'Убрать план' }).click();
+  await expect(plan.locator('[data-object="bar"]')).toHaveCount(0);
+  expect((await hallOf(request)).plan ?? null).toBeNull();
+});
+
+test('an X report is not printed without its cash moves when the server does not give them', async ({
+  page,
+  request,
+}) => {
+  await ensureShift(request);
+  await stubPrint(page);
+  await signIn(page, CASHIER_PIN);
+  await page.route('**/admin/shift/operations*', (route) => route.abort('failed'));
+  const printX = async (): Promise<void> => {
+    await page.getByRole('button', { name: 'Внесение и изъятие' }).click();
+    await page.getByRole('menuitem', { name: 'Печать X' }).click();
+  };
+  await printX();
+  const menu = page.getByRole('button', { name: 'Внесение и изъятие' }).locator('..');
+  await expect(menu.getByText('Нет связи с сервером клуба')).toBeVisible();
+  expect(await printed(page)).toBe('');
+  await page.unroute('**/admin/shift/operations*');
+  await printX();
+  await expect.poll(() => printed(page)).toContain('X-отчёт');
+});
+
+test('a console on plain http (no crypto.randomUUID) adds a banner', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(crypto, 'randomUUID', { value: undefined });
+  });
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/club');
+  const banners = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Баннеры' }) });
+  const before = await banners.getByRole('row').count();
+  await banners.getByRole('button', { name: 'Добавить баннер' }).click();
+  await expect(banners.getByRole('row')).toHaveCount(before > 1 ? before + 1 : 2);
+});
+
+test('a picture uploaded while the owner goes on editing keeps those edits', async ({ page }) => {
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/interface');
+  let answer = (): void => undefined;
+  await page.route('**/admin/media*', async (route) => {
+    await new Promise<void>((resolve) => (answer = resolve));
+    return route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({ url: '/media/e2e.png' }),
+    });
+  });
+  const logo = page.getByTestId('picture-logo');
+  await logo
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'logo.png', mimeType: 'image/png', buffer: Buffer.from('png') });
+  await expect(logo.getByText('Загрузка…')).toBeVisible();
+  const name = page.getByLabel('Название клуба');
+  await name.fill('Во время загрузки');
+  answer();
+  await expect(logo.getByLabel('Или ссылка')).toHaveValue('/media/e2e.png');
+  await expect(name).toHaveValue('Во время загрузки');
+});
+
+test('a repair ticket the server refuses to move says so', async ({ page }) => {
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/health');
+  const ticket = page.getByRole('list', { name: 'Заявки на ремонт' }).getByRole('listitem').first();
+  await page.route('**/admin/health/tickets/*', (route) => route.abort('failed'));
+  await ticket.getByRole('button', { name: 'Решено' }).click();
+  await expect(ticket.getByText(/сервер/i)).toBeVisible();
+});
+
+test('a new game whose zones were not saved is not added a second time', async ({ page }) => {
+  await signIn(page, OWNER_PIN);
+  // The mock server has no routes for adding a game.
+  const sent: string[] = [];
+  let refuse = true;
+  await page.route(/\/admin\/games(\/added(\/zones)?)?$/, (route) => {
+    const method = route.request().method();
+    if (method === 'GET') return route.continue();
+    const path = route.request().url().split('/admin/games')[1];
+    sent.push(`${method} ${path}`);
+    if (path === '/added/zones') return refuse ? route.abort('failed') : route.fulfill({ json: { zones: ['VIP'] } });
+    return route.fulfill({ json: { game: { id: 'added' } } });
+  });
+  await page.goto('/#/catalog');
+  await page.getByRole('button', { name: 'Добавить игру' }).click();
+  const editor = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Новая игра' }) });
+  await editor.getByLabel('Название').fill('Повтор');
+  await editor.getByLabel('Как запускается').selectOption('steam');
+  await editor.getByLabel('Номер игры в Steam').fill('730');
+  await editor.getByRole('button', { name: 'VIP', exact: true }).click();
+  const add = editor.getByRole('button', { name: 'Добавить', exact: true });
+  await add.click();
+  await expect(editor.getByText('Нет связи с сервером клуба')).toBeVisible();
+  refuse = false;
+  await add.click();
+  await expect(editor).toHaveCount(0);
+  expect(sent).toEqual(['POST ', 'PUT /added/zones', 'PUT /added', 'PUT /added/zones']);
+});

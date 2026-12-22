@@ -350,6 +350,9 @@ export class AdminError extends Error {
  */
 const MONEY_TIMEOUT_MS = 20_000;
 
+/** A read the console repeats by itself: a hung one must not hold up the next. */
+const POLL_TIMEOUT_MS = 10_000;
+
 async function call<T>(path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
   let res: Response;
   const abort = new AbortController();
@@ -402,6 +405,12 @@ const pendingKeys = new Map<string, { key: string; at: number }>();
  * same PC) is a new cashier action: reusing the key would replay the old result and silently skip it.
  */
 const RETRY_WINDOW_MS = 2 * 60_000;
+
+/** Whether a money action is on its way or was left without an answer: a reload would lose its key. */
+export function moneyPending(): boolean {
+  const now = Date.now();
+  return [...pendingKeys.values()].some((p) => now - p.at < RETRY_WINDOW_MS);
+}
 
 /**
  * POST of a money action with an `Idempotency-Key`. A sheet that holds its own key for the action (`held`) keeps it
@@ -675,7 +684,7 @@ export interface BulkResponse {
 const BULK_TIMEOUT_MS = 45_000;
 
 export const adminApi = {
-  overview: (): Promise<Overview> => call<Overview>('/admin/overview'),
+  overview: (): Promise<Overview> => call<Overview>('/admin/overview', undefined, POLL_TIMEOUT_MS),
   /**
    * A member's seat. `minutes` stays required by the contract: 60 for a package or postpaid, which the server ignores
    * there. `prepaid: false` — postpaid (no payment with it).
@@ -710,9 +719,11 @@ export const adminApi = {
     },
     key: string,
   ): Promise<SessionResult> => postMoney<SessionResult>('/admin/sessions/guest', input, key),
+  // Both name the session the cashier saw: the PC may hold another player's by the time the request arrives.
   extend: (
     input: {
       pcId: string;
+      sessionId: string;
       minutes: number;
       tariffId?: string;
       payment?: SessionPayment;
@@ -720,7 +731,8 @@ export const adminApi = {
     },
     key?: string,
   ): Promise<SessionResult> => postMoney<SessionResult>('/admin/sessions/extend', input, key),
-  end: (input: { pcId: string }): Promise<SessionResult> => postMoney<SessionResult>('/admin/sessions/end', input),
+  end: (input: { pcId: string; sessionId: string }): Promise<SessionResult> =>
+    postMoney<SessionResult>('/admin/sessions/end', input),
   topUp: (
     input: {
       userId: string;
@@ -1794,7 +1806,7 @@ export interface ClubPolicy {
 export const clubApi = {
   login: (pin: string, clubCode?: string): Promise<{ token: string; staff: StaffMember; shift: Shift | null }> =>
     post('/admin/login', clubCode ? { pin, clubCode, deviceId: deviceId() } : { pin, deviceId: deviceId() }),
-  me: (): Promise<{ staff: StaffMember; shift: Shift | null }> => call('/admin/me'),
+  me: (): Promise<{ staff: StaffMember; shift: Shift | null }> => call('/admin/me', undefined, POLL_TIMEOUT_MS),
   /** Revokes the staff token on the server; the caller drops it locally. */
   logout: (): Promise<unknown> => post('/admin/logout', {}),
 
@@ -1828,7 +1840,7 @@ export const clubApi = {
 
   /** `expectedCash` — what the open shift's drawer should hold now (absent from an older server). */
   shift: (): Promise<{ shift: Shift | null; x: ShiftTotals | null; history: Shift[]; expectedCash?: number | null }> =>
-    call('/admin/shift'),
+    call('/admin/shift', undefined, POLL_TIMEOUT_MS),
   openShift: (openingCash: number): Promise<{ shift: Shift }> => post('/admin/shift/open', { openingCash }),
   closeShift: (closingCash: number): Promise<{ shift: Shift; expectedCash: number }> =>
     postMoney('/admin/shift/close', { closingCash }),

@@ -7,7 +7,7 @@
 import { useState } from 'react';
 import clsx from 'clsx';
 import type { ShellFeatures } from '@clubshell/contracts';
-import type { Banner, ClubSettings, ScreensaverSettings } from '@/api';
+import { newKey, type Banner, type ClubSettings, type ScreensaverSettings } from '@/api';
 import { t, type Lang } from '@/i18n';
 import { useClubSettings } from '@/settings';
 import {
@@ -277,7 +277,7 @@ export default function ClubPage(): JSX.Element {
                 onClick={() =>
                   st.set('banners', [
                     ...s.banners,
-                    { id: crypto.randomUUID(), title: '', imageUrl: '', from: null, to: null, enabled: true },
+                    { id: newKey(), title: '', imageUrl: '', from: null, to: null, enabled: true },
                   ])
                 }
               >

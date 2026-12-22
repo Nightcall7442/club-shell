@@ -213,7 +213,8 @@ export default function InterfacePage(): JSX.Element {
     );
   }
 
-  const branding = (patch: Partial<Branding>): void => st.set('branding', { ...s.branding, ...patch });
+  // On the draft as it is then: a picture's upload ends after other edits of the page.
+  const branding = (patch: Partial<Branding>): void => st.set('branding', (b) => ({ ...b, ...patch }));
   const accentValid = HEX.test(s.branding.accent);
   const theme: ThemeId = s.branding.theme ?? 'default';
   const swatch = THEMES.find((x) => x.id === theme) ?? THEMES[0]!;
@@ -221,7 +222,8 @@ export default function InterfacePage(): JSX.Element {
   const setPcLabel = (patch: Partial<PcLabelSettings>): void => branding({ pcLabel: { ...pcLabel, ...patch } });
 
   const look: ScreenLookSettings = s.branding[screen] ?? {};
-  const setLook = (patch: Partial<ScreenLookSettings>): void => branding({ [screen]: { ...look, ...patch } });
+  const setLook = (patch: Partial<ScreenLookSettings>): void =>
+    st.set('branding', (b) => ({ ...b, [screen]: { ...b[screen], ...patch } }));
   const r = resolve(s.branding, screen);
   const setLogo = (patch: NonNullable<ScreenLookSettings['logo']>): void =>
     setLook({ logo: { ...look.logo, ...patch } });

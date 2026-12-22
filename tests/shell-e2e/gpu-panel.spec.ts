@@ -44,6 +44,16 @@ test('the administrator opens the NVIDIA panel and saves its settings as the PC 
   await expect(menu).toBeHidden();
 });
 
+test('the administrator menu asks for the PIN again after it was closed', async ({ page }) => {
+  await page.goto('/?gpu=nvidia#/lock');
+  await unlockAdmin(page);
+  const menu = page.getByRole('dialog', { name: 'Панель администратора' });
+  await menu.getByRole('button', { name: 'Закрыть' }).last().click();
+  await expect(menu).toBeHidden();
+  // The next person at the PC presses the hotkey: the PIN prompt, not the menu.
+  await unlockAdmin(page);
+});
+
 test('an AMD PC offers AMD settings, without the standard button', async ({ page }) => {
   await page.goto('/?gpu=amd#/lock');
   await unlockAdmin(page);

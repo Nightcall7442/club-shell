@@ -1953,6 +1953,14 @@ export const UZ: Record<string, string> = {
   'через API': 'API orqali',
   '− возвращено за неиспользованное': '− foydalanilmagan uchun qaytarilgan',
   '− изъятия, инкассация': '− olish, inkassatsiya',
+  'Страница не открылась': 'Sahifa ochilmadi',
+  'Возможно, консоль обновилась или пропала связь с сервером. Обновите страницу — входить заново не нужно.':
+    'Ehtimol, konsol yangilangan yoki server bilan aloqa uzilgan. Sahifani yangilang — qayta kirish shart emas.',
+  'Последняя операция с деньгами осталась без ответа сервера: после обновления найдите её в ленте смены, прежде чем повторять.':
+    'Oxirgi pul amali server javobisiz qoldi: yangilangandan soʻng, takrorlashdan oldin uni smena tasmasidan toping.',
+  'Обновить страницу': 'Sahifani yangilash',
+  'Нет связи': 'Aloqa yoʻq',
+  'Эта продажа уже отправлена — ждём ответ сервера': 'Bu sotuv allaqachon yuborilgan — server javobi kutilmoqda',
 };
 export const EN: Record<string, string> = {
   Принято: 'Taken',
@@ -3896,4 +3904,12 @@ export const EN: Record<string, string> = {
   'через API': 'via API',
   '− возвращено за неиспользованное': '− refunded for unused time',
   '− изъятия, инкассация': '− cash out, collection',
+  'Страница не открылась': 'The page did not open',
+  'Возможно, консоль обновилась или пропала связь с сервером. Обновите страницу — входить заново не нужно.':
+    'The console may have been updated or the server connection was lost. Reload the page — no need to sign in again.',
+  'Последняя операция с деньгами осталась без ответа сервера: после обновления найдите её в ленте смены, прежде чем повторять.':
+    'The last money operation got no answer from the server: after reloading, look for it in the shift feed before repeating it.',
+  'Обновить страницу': 'Reload the page',
+  'Нет связи': 'No connection',
+  'Эта продажа уже отправлена — ждём ответ сервера': "This sale has been sent — waiting for the server's answer",
 };
