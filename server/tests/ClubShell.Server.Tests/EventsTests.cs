@@ -40,6 +40,30 @@ public sealed class EventsTests(LongClockServerFixture server) : LedgerCheckedTe
         Assert.Equal(-600_000, await Players.BalanceAsync(Server, player.Id));
     }
 
+    /// <summary>D-131: an extension that cost nothing leaves a record, so its unused minutes are not refunded as the paid hour's.</summary>
+    [Fact]
+    public async Task Extended_offline_for_free_is_not_refunded()
+    {
+        var (agent, player) = await Players.SignedInAsync(Server, balance: 1_200_000);
+        var (_, created) = await Players.StartAsync(agent, player);
+        var id = created.GetProperty("id").GetGuid();
+        var price = await Players.ScalarAsync<long>(Server, "SELECT price_per_hour FROM tariffs WHERE id = @id", new { id = Players.Standard });
+        Server.Clock.Advance(TimeSpan.FromMinutes(60));
+        await Players.ExecuteAsync(Server, "UPDATE tariffs SET price_per_hour = 0 WHERE id = @id", new { id = Players.Standard });
+        try
+        {
+            await PostAsync(agent, id, Guid.NewGuid(), ("extended", Server.Clock.GetUtcNow().AddMinutes(-1), new { minutes = 60, cost = new { amount = 0, currency = "UZS" } }));
+        }
+        finally
+        {
+            await Players.ExecuteAsync(Server, "UPDATE tariffs SET price_per_hour = @price WHERE id = @id", new { price, id = Players.Standard });
+        }
+
+        Assert.Equal(3600, (await CurrentAsync(agent)).GetProperty("secondsLeft").GetInt32());
+        await PostAsync(agent, id, Guid.NewGuid(), ("ended", Server.Clock.GetUtcNow(), new { reason = "error" }));
+        Assert.Equal(0, await Players.BalanceAsync(Server, player.Id));
+    }
+
     [Fact]
     public async Task Ended_in_the_past_settles_at_that_time_and_later_events_are_only_recorded()
     {
