@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net.Security;
 using System.Net.WebSockets;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -10,7 +11,9 @@ using ClubShell.Contracts.Games;
 using ClubShell.Contracts.Ipc;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.Http;
 using ClubShell.Windows.Native;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -46,6 +49,7 @@ public sealed class RemoteInputService : IDisposable
     private readonly IClock _clock;
     private readonly IOptionsMonitor<AgentSettings> _settings;
     private readonly ILogger<RemoteInputService> _logger;
+    private readonly RemoteCertificateValidationCallback _certificateCheck;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _sync = new();
 
@@ -58,7 +62,8 @@ public sealed class RemoteInputService : IDisposable
         IAdminEventSink adminSink,
         IClock clock,
         IOptionsMonitor<AgentSettings> settings,
-        ILogger<RemoteInputService> logger)
+        ILogger<RemoteInputService> logger,
+        IConfiguration? configuration = null)
     {
         ArgumentNullException.ThrowIfNull(screen);
         ArgumentNullException.ThrowIfNull(games);
@@ -72,6 +77,7 @@ public sealed class RemoteInputService : IDisposable
         _clock = clock;
         _settings = settings;
         _logger = logger;
+        _certificateCheck = RetryPolicy.ServerCertificateCheck(settings, RetryPolicy.IsDev(configuration));
     }
 
     /// <summary>
@@ -82,6 +88,18 @@ public sealed class RemoteInputService : IDisposable
     {
         ArgumentNullException.ThrowIfNull(running);
         return running.Any(game => GameLaunchService.EffectiveAntiCheat(game) != AntiCheatKind.None);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="relay"/> is on the club server, whose certificate is pinned (<c>server.tlsPinSha256</c>). A
+    /// relay elsewhere has a certificate of its own: it is checked against the system trust.
+    /// </summary>
+    public static bool IsServerHost(Uri relay, ServerSettings server)
+    {
+        ArgumentNullException.ThrowIfNull(relay);
+        ArgumentNullException.ThrowIfNull(server);
+        return new[] { server.BaseUrl, server.WsUrl }.Any(url =>
+            Uri.TryCreate(url, UriKind.Absolute, out var own) && string.Equals(own.IdnHost, relay.IdnHost, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary><see langword="true"/> while a remote-control session is running.</summary>
@@ -145,7 +163,13 @@ public sealed class RemoteInputService : IDisposable
             socket.Options.SetRequestHeader("Authorization", "Bearer " + command.SessionToken);
             try
             {
-                await socket.ConnectAsync(new Uri(command.RelayUrl), cancellationToken).ConfigureAwait(false);
+                var relay = new Uri(command.RelayUrl);
+                if (IsServerHost(relay, _settings.CurrentValue.Server))
+                {
+                    socket.Options.RemoteCertificateValidationCallback = _certificateCheck;
+                }
+
+                await socket.ConnectAsync(relay, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is WebSocketException or UriFormatException or InvalidOperationException)
             {

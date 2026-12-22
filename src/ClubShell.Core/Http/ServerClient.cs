@@ -167,15 +167,7 @@ public sealed class ServerClient : IServerClient, IDisposable
     public async Task<AgentRefreshResponse> RefreshAsync(CancellationToken cancellationToken)
     {
         await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var current = _tokens.Agent ?? throw NotRegistered();
-            return await RefreshCoreAsync(current, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _refreshLock.Release();
-        }
+        return await RefreshAndReleaseAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -704,18 +696,19 @@ public sealed class ServerClient : IServerClient, IDisposable
         return false;
     }
 
-    private static async Task<ServerApiException> ReadErrorAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private async Task<ServerApiException> ReadErrorAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         var status = (int)response.StatusCode;
         ServerError? error = null;
         if (response.Content.Headers.ContentLength != 0)
         {
+            using var timeout = BodyTimeout(cancellationToken);
             try
             {
-                var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
                 await using (stream.ConfigureAwait(false))
                 {
-                    using var document = await JsonDocument.ParseAsync(stream, default, cancellationToken).ConfigureAwait(false);
+                    using var document = await JsonDocument.ParseAsync(stream, default, timeout.Token).ConfigureAwait(false);
                     if (document.RootElement.ValueKind == JsonValueKind.Object
                         && document.RootElement.TryGetProperty("error", out var element)
                         && element.ValueKind == JsonValueKind.Object)
@@ -724,9 +717,9 @@ public sealed class ServerClient : IServerClient, IDisposable
                     }
                 }
             }
-            catch (Exception ex) when (ex is JsonException or IOException or HttpRequestException)
+            catch (Exception ex) when (ex is JsonException or IOException or HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
             {
-                // Non-JSON error body (proxy page, empty 5xx): fall back to the status mapping below.
+                // Non-JSON error body (proxy page, empty 5xx) or one that never arrived: fall back to the status mapping below.
             }
         }
 
@@ -755,7 +748,7 @@ public sealed class ServerClient : IServerClient, IDisposable
     private static string? ReadString(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         if (!response.IsSuccessStatusCode)
         {
@@ -763,21 +756,42 @@ public sealed class ServerClient : IServerClient, IDisposable
         }
     }
 
-    private static async Task<TResponse> ReadBodyAsync<TResponse>(HttpResponseMessage response, CancellationToken cancellationToken)
+    /// <summary>
+    /// Bounds the read of one body. The pipeline's timeouts end with the headers, so a connection that dies after them
+    /// would otherwise hold its caller (and the locks the caller holds) for good. Twice the attempt timeout: JSON only,
+    /// packages and saves go through <see cref="RetryPolicy.DownloadHttpClientName"/>.
+    /// </summary>
+    private CancellationTokenSource BodyTimeout(CancellationToken cancellationToken)
+    {
+        var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2 * Math.Max(1, _settings.CurrentValue.Server.TimeoutSec)));
+        return timeout;
+    }
+
+    private async Task<TResponse> ReadBodyAsync<TResponse>(HttpResponseMessage response, CancellationToken cancellationToken)
         where TResponse : class
     {
+        using var timeout = BodyTimeout(cancellationToken);
         try
         {
-            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
             await using (stream.ConfigureAwait(false))
             {
-                var value = await JsonDefaults.DeserializeAsync<TResponse>(stream, cancellationToken).ConfigureAwait(false);
+                var value = await JsonDefaults.DeserializeAsync<TResponse>(stream, timeout.Token).ConfigureAwait(false);
                 return value ?? throw new ServerApiException(ErrorCode.ProtocolError, response.StatusCode, null, ReadTraceId(response), "Empty response body");
             }
         }
         catch (JsonException ex)
         {
             throw new ServerApiException(ErrorCode.ProtocolError, response.StatusCode, null, ReadTraceId(response), "Malformed response body", ex);
+        }
+        catch (Exception ex) when (ex is IOException or HttpRequestException && !cancellationToken.IsCancellationRequested)
+        {
+            throw new ServerApiException(ErrorCode.ServerUnavailable, HttpStatusCode.ServiceUnavailable, null, ReadTraceId(response), "The connection dropped inside the response body", ex);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new ServerApiException(ErrorCode.Timeout, HttpStatusCode.GatewayTimeout, null, ReadTraceId(response), "The response body did not arrive in time", ex);
         }
     }
 
@@ -1029,15 +1043,25 @@ public sealed class ServerClient : IServerClient, IDisposable
     private async Task RefreshIfStaleAsync(string? staleAccessToken, CancellationToken cancellationToken)
     {
         await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (staleAccessToken is not null && _tokens.Agent is { } current && !string.Equals(current.AccessToken, staleAccessToken, StringComparison.Ordinal))
+        {
+            _refreshLock.Release();
+            return; // Another caller already refreshed.
+        }
+
+        _ = await RefreshAndReleaseAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Refreshes under <see cref="_refreshLock"/>, which the caller took, and releases it. It has no caller's token: the
+    /// server rotates the refresh token as it answers, so a caller that gives up (an IPC deadline) must not throw the new
+    /// pair away — the old one is spent, and the PC would have to register again. The transport's timeouts bound it.
+    /// </summary>
+    private async Task<AgentRefreshResponse> RefreshAndReleaseAsync()
+    {
         try
         {
-            var current = _tokens.Agent ?? throw NotRegistered();
-            if (staleAccessToken is not null && !string.Equals(current.AccessToken, staleAccessToken, StringComparison.Ordinal))
-            {
-                return; // Another caller already refreshed.
-            }
-
-            await RefreshCoreAsync(current, cancellationToken).ConfigureAwait(false);
+            return await RefreshCoreAsync(_tokens.Agent ?? throw NotRegistered(), CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -1056,7 +1080,16 @@ public sealed class ServerClient : IServerClient, IDisposable
             ExpiresAt = response.ExpiresAt,
             SigningSecret = response.SigningSecret ?? current.SigningSecret,
         };
-        await _tokens.SetAgentAsync(rotated, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _tokens.SetAgentAsync(rotated, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The new pair is held in memory and the next write of the token file saves it.
+            _logger.LogError(ex, "The refreshed agent tokens could not be saved; a restart before the next save registers the PC again");
+        }
+
         _logger.LogInformation("Agent tokens refreshed; access token valid until {ExpiresAt}", response.ExpiresAt);
         return response;
     }

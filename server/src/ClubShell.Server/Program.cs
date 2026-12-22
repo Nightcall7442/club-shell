@@ -24,6 +24,8 @@ if (builder.Configuration["PORT"] is { Length: > 0 } port)
     builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 }
 
+builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = BodyLimit.Default);
+
 // Error reporting (D-72): only with a DSN (Sentry 6 refuses to start without one); what is sent and what is scrubbed —
 // ErrorReporting.
 if (ErrorReporting.IsConfigured(builder.Configuration))
@@ -223,7 +225,14 @@ app.MapFallback("/api/v1/{**route}", context =>
         throw new ApiException(StatusCodes.Status404NotFound, ErrorCode.NotFound, "Route not found", new { route = context.Request.Path.Value }))
     .WithMetadata(new AuthRequirement(AuthMode.None));
 
+var hosted = app.Services.GetServices<IHostedService>().ToList();
 app.Run();
+
+// A worker that died stopped the host, and the host stops "successfully": the exit code tells the platform to restart it (D-135).
+if (WorkerFaults.Any(hosted))
+{
+    Environment.ExitCode = 1;
+}
 
 /// <summary>Entry point for <c>WebApplicationFactory</c> in tests.</summary>
 public partial class Program;

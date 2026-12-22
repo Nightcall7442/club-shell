@@ -1583,8 +1583,8 @@ export const UZ: Record<string, string> = {
   'На {pc} игра не запустилась ({time}): ей нужны права администратора. Включите «Запускать без прав администратора» или «Запускать с правами администратора».':
     '{pc} da oʻyin ishga tushmadi ({time}): unga administrator huquqi kerak. «Administrator huquqisiz ishga tushirish» yoki «Administrator huquqi bilan ishga tushirish»ni yoqing.',
   'Запускать с правами администратора': 'Administrator huquqi bilan ishga tushirish',
-  'Если без прав администратора игра открывается, но не работает (ICCup не ставит античит, не пишет в папку игры). Только эта игра и то, что она запускает, получают права; .exe не должен лежать в папке пользователя.':
-    'Administrator huquqisiz oʻyin ochilsa-yu, ishlamasa (ICCup antichitni oʻrnatmaydi, oʻyin papkasiga yozmaydi). Huquqni faqat shu oʻyin va u ishga tushiradigan dasturlar oladi; .exe foydalanuvchi papkasida boʻlmasligi kerak.',
+  'Если без прав администратора игра открывается, но не работает (ICCup не ставит античит, не пишет в папку игры). Только эта игра и то, что она запускает, получают права; .exe и его папка должны быть закрыты от игроков на запись, иначе ПК откажется запускать.':
+    'Administrator huquqisiz oʻyin ochilsa-yu, ishlamasa (ICCup antichitni oʻrnatmaydi, oʻyin papkasiga yozmaydi). Huquqni faqat shu oʻyin va u ishga tushiradigan dasturlar oladi; .exe va uning papkasi oʻyinchilar yozishi uchun yopiq boʻlishi kerak, aks holda kompyuter ishga tushirmaydi.',
   'Процессы игры': 'Oʻyin jarayonlari',
   'Необязательно. Если .exe — лаунчер, который запускает игру и закрывается: имена файлов игры через запятую, например war3.exe':
     'Ixtiyoriy. Agar .exe oʻyinni ishga tushirib yopiladigan launcher boʻlsa: oʻyin fayllari nomlari vergul bilan, masalan war3.exe',
@@ -1592,6 +1592,10 @@ export const UZ: Record<string, string> = {
   'Процессы игры — только имена файлов, например war3.exe': 'Oʻyin jarayonlari — faqat fayl nomlari, masalan war3.exe',
   'Нужны права администратора — откройте и включите запуск без них':
     'Administrator huquqi kerak — oching va ularsiz ishga tushirishni yoqing',
+  'На {pc} игра не запустилась ({time}): игроки могут подменить её .exe, а он получил бы права администратора. Закройте папку от записи на ПК и запустите игру снова: {reason}':
+    '{pc} da oʻyin ishga tushmadi ({time}): oʻyinchilar uning .exe faylini almashtirib qoʻyishi mumkin, u esa administrator huquqini olgan boʻlardi. Kompyuterda papkani yozishdan yoping va oʻyinni qayta ishga tushiring: {reason}',
+  'Игроки могут подменить .exe: запуск с правами администратора запрещён — откройте, что сделать':
+    'Oʻyinchilar .exe faylini almashtirishi mumkin: administrator huquqi bilan ishga tushirish taqiqlangan — nima qilishni oching',
   // Warcraft III / iCCup setups known to fail online (D-126)
   'Путь ведёт к самому Warcraft III, а не к iCCup Launcher.exe: игра пойдёт на старые серверы Battle.net и покажет «Не удалось установить соединение с Battle.net». Укажите путь к iCCup Launcher.exe в папке игры.':
     'Yoʻl iCCup Launcher.exe ga emas, Warcraft III ning oʻziga olib boradi: oʻyin eski Battle.net serverlariga ulanadi va «Battle.net bilan ulanib boʻlmadi» xatosini chiqaradi. Oʻyin papkasidagi iCCup Launcher.exe yoʻlini kiriting.',
@@ -1949,6 +1953,14 @@ export const UZ: Record<string, string> = {
   'через API': 'API orqali',
   '− возвращено за неиспользованное': '− foydalanilmagan uchun qaytarilgan',
   '− изъятия, инкассация': '− olish, inkassatsiya',
+  'Страница не открылась': 'Sahifa ochilmadi',
+  'Возможно, консоль обновилась или пропала связь с сервером. Обновите страницу — входить заново не нужно.':
+    'Ehtimol, konsol yangilangan yoki server bilan aloqa uzilgan. Sahifani yangilang — qayta kirish shart emas.',
+  'Последняя операция с деньгами осталась без ответа сервера: после обновления найдите её в ленте смены, прежде чем повторять.':
+    'Oxirgi pul amali server javobisiz qoldi: yangilangandan soʻng, takrorlashdan oldin uni smena tasmasidan toping.',
+  'Обновить страницу': 'Sahifani yangilash',
+  'Нет связи': 'Aloqa yoʻq',
+  'Эта продажа уже отправлена — ждём ответ сервера': 'Bu sotuv allaqachon yuborilgan — server javobi kutilmoqda',
 };
 export const EN: Record<string, string> = {
   Принято: 'Taken',
@@ -3526,8 +3538,8 @@ export const EN: Record<string, string> = {
   'На {pc} игра не запустилась ({time}): ей нужны права администратора. Включите «Запускать без прав администратора» или «Запускать с правами администратора».':
     'The game did not start on {pc} ({time}): it needs administrator rights. Turn on «Run without administrator rights» or «Run as administrator».',
   'Запускать с правами администратора': 'Run as administrator',
-  'Если без прав администратора игра открывается, но не работает (ICCup не ставит античит, не пишет в папку игры). Только эта игра и то, что она запускает, получают права; .exe не должен лежать в папке пользователя.':
-    'When the game opens without administrator rights but does not work (ICCup cannot install its anti-hack or write to the game folder). Only this game and what it starts get the rights; the .exe must not be in a user folder.',
+  'Если без прав администратора игра открывается, но не работает (ICCup не ставит античит, не пишет в папку игры). Только эта игра и то, что она запускает, получают права; .exe и его папка должны быть закрыты от игроков на запись, иначе ПК откажется запускать.':
+    'When the game opens without administrator rights but does not work (ICCup cannot install its anti-hack or write to the game folder). Only this game and what it starts get the rights; players must not be able to write to the .exe or its folder, or the PC refuses to start it.',
   'Процессы игры': 'Game processes',
   'Необязательно. Если .exe — лаунчер, который запускает игру и закрывается: имена файлов игры через запятую, например war3.exe':
     "Optional. When the .exe is a launcher that starts the game and closes: the game's file names, comma-separated, for example war3.exe",
@@ -3535,6 +3547,10 @@ export const EN: Record<string, string> = {
   'Процессы игры — только имена файлов, например war3.exe': 'Game processes are file names only, for example war3.exe',
   'Нужны права администратора — откройте и включите запуск без них':
     'Needs administrator rights: open it and turn on running without them',
+  'На {pc} игра не запустилась ({time}): игроки могут подменить её .exe, а он получил бы права администратора. Закройте папку от записи на ПК и запустите игру снова: {reason}':
+    'The game did not start on {pc} ({time}): players can replace its .exe, which would get administrator rights. Close the folder to writing on the PC and start the game again: {reason}',
+  'Игроки могут подменить .exe: запуск с правами администратора запрещён — откройте, что сделать':
+    'Players can replace the .exe: starting it as administrator is refused. Open it to see what to do',
   // Warcraft III / iCCup setups known to fail online (D-126)
   'Путь ведёт к самому Warcraft III, а не к iCCup Launcher.exe: игра пойдёт на старые серверы Battle.net и покажет «Не удалось установить соединение с Battle.net». Укажите путь к iCCup Launcher.exe в папке игры.':
     'The path leads to Warcraft III itself, not to iCCup Launcher.exe: the game will reach for the old Battle.net servers and show «Unable to connect to Battle.net». Enter the path to iCCup Launcher.exe in the game folder.',
@@ -3888,4 +3904,12 @@ export const EN: Record<string, string> = {
   'через API': 'via API',
   '− возвращено за неиспользованное': '− refunded for unused time',
   '− изъятия, инкассация': '− cash out, collection',
+  'Страница не открылась': 'The page did not open',
+  'Возможно, консоль обновилась или пропала связь с сервером. Обновите страницу — входить заново не нужно.':
+    'The console may have been updated or the server connection was lost. Reload the page — no need to sign in again.',
+  'Последняя операция с деньгами осталась без ответа сервера: после обновления найдите её в ленте смены, прежде чем повторять.':
+    'The last money operation got no answer from the server: after reloading, look for it in the shift feed before repeating it.',
+  'Обновить страницу': 'Reload the page',
+  'Нет связи': 'No connection',
+  'Эта продажа уже отправлена — ждём ответ сервера': "This sale has been sent — waiting for the server's answer",
 };

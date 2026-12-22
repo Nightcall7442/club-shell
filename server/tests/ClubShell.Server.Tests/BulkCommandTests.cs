@@ -1,7 +1,9 @@
 using System.Text.Json;
 using ClubShell.Server.Agents;
 using ClubShell.Server.Realtime;
+using Dapper;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using static ClubShell.Server.Tests.Staff;
 
 namespace ClubShell.Server.Tests;
@@ -106,6 +108,40 @@ public sealed class BulkCommandTests(ShortAckServerFixture server) : LedgerCheck
         busy.UserToken = null;
         await Contract.ReadErrorAsync(await busy.PostAsync($"/api/v1/sessions/{id}/end", new { reason = "admin", secondsUsed = 300 }), 409, "sessionNotActive");
         Assert.Equal(1, await Players.ScalarAsync<int>(Server, "SELECT count(*)::int FROM ledger_entries WHERE session_id = @id AND type = 'refund'", new { id }));
+    }
+
+    /// <summary>
+    /// D-132: with several sessions to end, their wallets are locked before the first refund takes the shift — it used to lock
+    /// the second wallet after it, a deadlock with a payout or a top-up cancel (its wallet, then the shift).
+    /// </summary>
+    [Fact]
+    public async Task Ending_several_sessions_holds_no_shift_while_it_waits_for_a_wallet()
+    {
+        var owner = await LoginAsync(Server, OwnerPin);
+        await OpenShiftAsync(Server, owner);
+        var seats = new List<(Guid PcId, Guid UserId)>();
+        for (var i = 0; i < 2; i++)
+        {
+            var agent = await Seats.OnlineAsync(Server);
+            var member = await Players.CreateAsync(Server);
+            await ExpectAsync(Server, 201, HttpMethod.Post, "/sessions", owner, new { pcId = agent.PcId, userId = member.Id, tariffId = Players.Standard, minutes = 60 });
+            seats.Add((agent.PcId, member.Id));
+        }
+
+        await using var c = await Server.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+        await using var tx = await c.BeginTransactionAsync();
+        await c.ExecuteAsync("SELECT 1 FROM wallets WHERE user_id = @UserId FOR UPDATE", new { seats[1].UserId }, tx);
+        var bulk = RawExpectAsync(Server, 200, HttpMethod.Post, "/pcs/commands", owner,
+            new { pcIds = seats.Select(s => s.PcId), kind = "reboot", includeBusy = true }, Guid.NewGuid());
+        while (await c.ExecuteScalarAsync<int>("SELECT count(*)::int FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))", transaction: tx) == 0)
+        {
+            Assert.False(bulk.IsCompleted);
+            await Task.Delay(50);
+        }
+
+        await c.ExecuteAsync("SET LOCAL lock_timeout = '2s'; SELECT 1 FROM shifts WHERE closed_at IS NULL FOR NO KEY UPDATE", transaction: tx);
+        await tx.CommitAsync();
+        Assert.All((await bulk).GetProperty("results").EnumerateArray(), r => Assert.Equal(JsonValueKind.Object, r.GetProperty("ended").ValueKind));
     }
 
     [Fact]

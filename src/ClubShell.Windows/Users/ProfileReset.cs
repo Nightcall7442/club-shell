@@ -4,6 +4,7 @@ using ClubShell.Core.IO;
 using ClubShell.Windows.Native;
 using ClubShell.Windows.Registry;
 using ClubShell.Windows.Sessions;
+using ClubShell.Windows.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Win32;
@@ -120,7 +121,15 @@ public sealed class ProfileReset
                 continue;
             }
 
-            string path = Path.Combine([directory, .. signIn[prefix.Length..].Split('\\')]);
+            string rest = signIn[prefix.Length..];
+            string path = Path.Combine([directory, .. rest.Split('\\')]);
+            if (CrossesLink(directory, rest))
+            {
+                // Deleting there would delete what a player's link points to; without the deletion nothing is carried.
+                carried = false;
+                continue;
+            }
+
             if (File.Exists(path))
             {
                 File.Delete(path);
@@ -358,17 +367,10 @@ public sealed class ProfileReset
 
         long freed = 0;
         bool all = true;
+        using NoFollowDirectory profiles = NoFollowDirectory.OpenTrusted(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(profilePath))!);
         foreach (string relative in CacheDirectories)
         {
-            string path = Path.Combine(profilePath, relative);
-            if (!Directory.Exists(path))
-            {
-                continue;
-            }
-
-            long before = DirectorySize(path);
-            all &= DeleteContents(path, errors);
-            freed += before - DirectorySize(path);
+            all &= CleanDirectory(profiles, Path.Combine(Path.GetFileName(Path.TrimEndingDirectorySeparator(profilePath)), relative), ref freed, errors);
         }
 
         _logger.LogInformation("Cleaned caches of {User}: {Bytes} bytes freed, {Errors} errors", userName, freed, errors.Count);
@@ -423,6 +425,11 @@ public sealed class ProfileReset
                     continue;
                 }
 
+                if (CrossesLink(profilePath, relative))
+                {
+                    throw new IOException($"{relative} is behind a link (junction or symbolic link)");
+                }
+
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 Directory.Move(source, target);
                 restored++;
@@ -467,6 +474,31 @@ public sealed class ProfileReset
         return total;
     }
 
+    /// <summary><see langword="true"/> when an existing component of <paramref name="relative"/> below <paramref name="root"/> is a link.</summary>
+    public static bool CrossesLink(string root, string relative)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(root);
+        ArgumentNullException.ThrowIfNull(relative);
+        string path = root;
+        foreach (string name in relative.Split('\\', StringSplitOptions.RemoveEmptyEntries))
+        {
+            path = Path.Combine(path, name);
+            try
+            {
+                if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
     // A stashed directory keeps its profile-relative path as its own name; '\' is not legal in one, so it is escaped.
     private static string Escape(string relative) => relative.Replace("\\", "%5C", StringComparison.Ordinal);
 
@@ -491,6 +523,13 @@ public sealed class ProfileReset
             }
 
             string target = Path.Combine(stash, Escape(relative));
+            if (CrossesLink(profilePath, relative))
+            {
+                errors.Add($"preserve {relative}: a link (junction or symbolic link) is on its path; not carried");
+                _logger.LogWarning("{Relative} is behind a link in {Profile} and is not carried across the reset", relative, profilePath);
+                continue;
+            }
+
             try
             {
                 if (Directory.Exists(target))
@@ -665,14 +704,23 @@ public sealed class ProfileReset
     /// <summary>Deletes <paramref name="path"/> and everything in it; what stays is reported in <paramref name="errors"/>.</summary>
     private static bool DeleteTree(string path, List<string> errors)
     {
-        if (!DeleteContents(path, errors))
+        long freed = 0;
+        using (NoFollowDirectory parent = NoFollowDirectory.OpenTrusted(Path.GetDirectoryName(path)!))
         {
-            return false;
+            if (!CleanDirectory(parent, Path.GetFileName(path), ref freed, errors))
+            {
+                return false;
+            }
         }
 
         try
         {
-            Directory.Delete(path, recursive: true);
+            // Empty now, or a link that is gone.
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path);
+            }
+
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -682,38 +730,31 @@ public sealed class ProfileReset
         }
     }
 
-    /// <summary>Deletes everything inside <paramref name="path"/> (not the directory itself); returns <see langword="false"/> when something remained.</summary>
-    private static bool DeleteContents(string path, List<string> errors)
+    /// <summary>
+    /// Empties <paramref name="relative"/> below <paramref name="root"/>; <see langword="false"/> when something remained.
+    /// The user controls these folders: a link in place of the folder is removed, one above it is
+    /// refused, and none is followed.
+    /// </summary>
+    public static bool CleanDirectory(NoFollowDirectory root, string relative, ref long freed, List<string> errors)
     {
-        bool ok = true;
-        var options = new System.IO.EnumerationOptions { RecurseSubdirectories = false, IgnoreInaccessible = true };
-        foreach (FileSystemInfo entry in new DirectoryInfo(path).EnumerateFileSystemInfos("*", options))
+        ArgumentNullException.ThrowIfNull(root);
+        ArgumentNullException.ThrowIfNull(errors);
+        try
         {
-            try
+            using NoFollowDirectory? directory = root.OpenDescendant(relative, LinkAction.Remove);
+            if (directory is null)
             {
-                if (entry is DirectoryInfo dir)
-                {
-                    if ((dir.Attributes & FileAttributes.ReparsePoint) == 0)
-                    {
-                        ok &= DeleteContents(dir.FullName, errors);
-                    }
+                return true;
+            }
 
-                    dir.Attributes = FileAttributes.Normal;
-                    dir.Delete(recursive: false);
-                }
-                else
-                {
-                    entry.Attributes = FileAttributes.Normal;
-                    entry.Delete();
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                errors.Add($"{entry.FullName}: {ex.Message}");
-                ok = false;
-            }
+            DeleteContentsResult result = directory.DeleteContents((path, ex) => errors.Add($"{path}: {ex.Message}"));
+            freed += result.FreedBytes;
+            return result.Failed == 0;
         }
-
-        return ok;
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            errors.Add($"{relative}: {ex.Message}");
+            return false;
+        }
     }
 }

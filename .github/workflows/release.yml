@@ -38,7 +38,7 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -94,24 +94,22 @@ jobs:
       CHANNEL: ${{ needs.meta.outputs.channel }}
       CLUBSHELL_UPDATE_CHANNEL: ${{ needs.meta.outputs.channel }}
       RELEASE_DIR: artifacts/release/${{ needs.meta.outputs.version }}
-      # Read by tools/scripts/sign.ps1 together with CODESIGN_PFX_PATH (exported once the .pfx is decoded below).
-      CODESIGN_PFX_PASSWORD: ${{ secrets.CODESIGN_PFX_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Set up pnpm (version from packageManager)
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: pnpm
 
       - name: Set up .NET SDK (global.json)
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           global-json-file: global.json
 
@@ -121,19 +119,19 @@ jobs:
         run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Rust ${{ steps.toolchain.outputs.channel }}
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
           targets: x86_64-pc-windows-msvc
 
       - name: Cache cargo registry and target
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       # CODESIGN_PFX_BASE64 -> temp .pfx; tools/scripts/sign.ps1 and package.ps1 read CODESIGN_PFX_PATH /
-      # CODESIGN_PFX_PASSWORD (the .env.example contract).
+      # CODESIGN_PFX_PASSWORD (the .env.example contract). The password is given only to the two steps that sign.
       - name: Import code-signing certificate
         id: codesign
         env:
@@ -162,7 +160,7 @@ jobs:
       # tools/scripts/sign.ps1 on clubshell-shell.exe before bundling and on each bundle afterwards.
       # The merged file is written without a BOM (serde_json rejects one).
       - name: Cache Tauri bundler tools (WiX, NSIS)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/AppData/Local/tauri/WixTools314
@@ -174,6 +172,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          CODESIGN_PFX_PASSWORD: ${{ secrets.CODESIGN_PFX_PASSWORD }}
         run: |
           $numericVersion = ($env:VERSION -split '[-+]')[0]
           $config = Get-Content -Path src-tauri/tauri.windows.conf.json -Raw | ConvertFrom-Json
@@ -191,7 +190,7 @@ jobs:
       # accepts it only with Microsoft's Authenticode signature; the cache keeps one copy, so Microsoft re-publishing
       # the file under the same link changes nothing here (bump the key to take a newer bootstrapper).
       - name: Cache the WebView2 bootstrapper
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: installer/assets/MicrosoftEdgeWebView2Setup.exe
           key: webview2-bootstrapper-v1
@@ -202,6 +201,7 @@ jobs:
       - name: Package release (artifacts/release/${{ needs.meta.outputs.version }})
         env:
           UPDATE_BASE_URL: ${{ secrets.UPDATE_BASE_URL }}
+          CODESIGN_PFX_PASSWORD: ${{ secrets.CODESIGN_PFX_PASSWORD }}
         run: |
           # Without an update server the packages are the GitHub release's own assets, which GitHub keeps flat
           # (download/v<version>/<file>): the club server imports them from there («Проверить обновления»).
@@ -237,7 +237,7 @@ jobs:
           exit 0
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-${{ needs.meta.outputs.version }}
           path: artifacts/release/${{ needs.meta.outputs.version }}
@@ -249,15 +249,17 @@ jobs:
     needs: [meta, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-${{ needs.meta.outputs.version }}
           path: release
 
       - name: Check out the verifier and the public key
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           sparse-checkout: |
             tools/scripts/verify-release.sh
@@ -288,7 +290,7 @@ jobs:
           bash src/tools/scripts/verify-release.sh release src/config/update-public.pem
 
       - name: Create GitHub release ${{ needs.meta.outputs.tag }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
           # A manual run from a branch tags the commit it built, not the default branch's head.
@@ -314,21 +316,22 @@ jobs:
     env:
       VERSION: ${{ needs.meta.outputs.version }}
       CHANNEL: ${{ needs.meta.outputs.channel }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      CLUBSHELL_PUBLISH_TOKEN: ${{ secrets.CLUBSHELL_PUBLISH_TOKEN }}
+      # Which target is configured, for the conditions below; the secrets themselves go only to the steps that use them.
+      HAS_AWS: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
+      HAS_PUBLISH_TOKEN: ${{ secrets.CLUBSHELL_PUBLISH_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # publish.ps1 looks for artifacts/release/<version>/manifest.json.
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-${{ needs.meta.outputs.version }}
           path: artifacts/release/${{ needs.meta.outputs.version }}
 
       - name: Configure AWS credentials
-        if: env.AWS_ACCESS_KEY_ID != ''
-        uses: aws-actions/configure-aws-credentials@v4
+        if: env.HAS_AWS == 'true'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -337,7 +340,7 @@ jobs:
       # Layout: s3://<bucket>/<channel>/<version>/<file> + s3://<bucket>/<channel>/manifest.json, the same base
       # package.ps1 -BaseUrl (UPDATE_BASE_URL) points at.
       - name: Publish to S3
-        if: env.AWS_ACCESS_KEY_ID != ''
+        if: env.HAS_AWS == 'true'
         env:
           UPDATE_S3_BUCKET: ${{ vars.UPDATE_S3_BUCKET }}
           AWS_REGION_NAME: ${{ vars.AWS_REGION || 'eu-central-1' }}
@@ -349,9 +352,10 @@ jobs:
       # PUT <UPDATE_BASE_URL>/<channel>/<version>/<file> + POST <UPDATE_BASE_URL>/api/v1/updates/<channel>/manifest
       # with the CLUBSHELL_PUBLISH_TOKEN bearer token (read by publish.ps1 from the environment).
       - name: Publish over HTTP
-        if: env.AWS_ACCESS_KEY_ID == '' && env.CLUBSHELL_PUBLISH_TOKEN != ''
+        if: env.HAS_AWS != 'true' && env.HAS_PUBLISH_TOKEN == 'true'
         env:
           UPDATE_BASE_URL: ${{ secrets.UPDATE_BASE_URL }}
+          CLUBSHELL_PUBLISH_TOKEN: ${{ secrets.CLUBSHELL_PUBLISH_TOKEN }}
         run: |
           if (-not $env:UPDATE_BASE_URL) { Write-Output '::error::Set the UPDATE_BASE_URL secret (https://updates.example.uz) for HTTP publishing'; exit 1 }
           ./tools/scripts/publish.ps1 -Target Http -Destination $env:UPDATE_BASE_URL -Version $env:VERSION -Channel $env:CHANNEL
@@ -360,6 +364,6 @@ jobs:
       # Pushing to an update server is optional: a club server imports the GitHub release itself (the owner's
       # «Проверить обновления» in the admin console, Updates:GitHubRepository).
       - name: No publish credentials
-        if: env.AWS_ACCESS_KEY_ID == '' && env.CLUBSHELL_PUBLISH_TOKEN == ''
+        if: env.HAS_AWS != 'true' && env.HAS_PUBLISH_TOKEN != 'true'
         run: |
           Write-Output '::notice::No S3 or HTTP publish credentials: the release stays on GitHub, where club servers import it from'

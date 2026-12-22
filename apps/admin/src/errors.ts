@@ -132,10 +132,16 @@ function rateLimited(d: Record<string, unknown>): string {
   return t(copy, { wait: waitLabel(sec) });
 }
 
+/** The session the request named is over: the server answers 404 `session` for an ended one. */
+export function sessionOver(e: unknown): boolean {
+  return e instanceof AdminError && e.code === 'notFound' && e.details?.['what'] === 'session';
+}
+
 /** Server error → one line for the cashier, in the console language. */
 export function describe(e: unknown): string {
   if (e instanceof AdminError) {
     const d = e.details ?? {};
+    if (sessionOver(e)) return t(ERROR_COPY['sessionNotActive'] as string);
     // The server says how much was needed and how much the client has: the cashier sees the gap, not just "no money".
     if (e.code === 'insufficientFunds' && isMoney(d['required']) && isMoney(d['available'])) {
       return t('Не хватает {gap}: нужно {required}, на балансе {available}', {

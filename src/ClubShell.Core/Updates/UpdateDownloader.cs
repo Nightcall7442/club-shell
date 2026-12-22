@@ -76,6 +76,7 @@ public sealed class UpdateDownloader
     public async Task<string> DownloadAsync(UpdateManifest manifest, RSA? publicKey, IProgress<UpdateProgress>? progress, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(manifest);
+        VerifyManifest(manifest, publicKey);
         Directory.CreateDirectory(DownloadDirectory);
         var finalPath = PackagePath(manifest);
         var tempPath = TempPath(manifest);
@@ -129,6 +130,37 @@ public sealed class UpdateDownloader
         Report(progress, manifest, UpdatePhase.Verifying, manifest.Size, manifest.Size);
         _logger.LogInformation("{Component} {Version} downloaded and verified at {Path}", manifest.Component, manifest.Version, finalPath);
         return finalPath;
+    }
+
+    /// <summary>
+    /// Verifies the publisher's signature over what the manifest says (<see cref="Signing.VerifyManifest"/>): the package
+    /// signature alone does not tell which component and version a package is, so a server could offer an old one as new.
+    /// Without a signature the package is only warned about unless <see cref="UpdatesSettings.RequireManifestSignature"/>.
+    /// </summary>
+    public void VerifyManifest(UpdateManifest manifest, RSA? publicKey)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        if (publicKey is null)
+        {
+            // Decided with the package itself (VerifyAsync).
+            return;
+        }
+
+        if (string.IsNullOrEmpty(manifest.ManifestSignature))
+        {
+            if (_settings.CurrentValue.Updates.RequireManifestSignature)
+            {
+                throw new UpdateException(UpdatePhase.Verifying, "The manifest is not signed (updates.requireManifestSignature)");
+            }
+
+            _logger.LogWarning("{Component} {Version}: the server sent no manifest signature; its version is taken on trust", manifest.Component, manifest.Version);
+            return;
+        }
+
+        if (!Signing.VerifyManifest(manifest, publicKey))
+        {
+            throw new UpdateException(UpdatePhase.Verifying, "Manifest signature is invalid");
+        }
     }
 
     /// <summary>Verifies size, SHA-256 and RSA-PSS signature of <paramref name="path"/> against <paramref name="manifest"/>; throws <see cref="UpdateException"/> (<see cref="UpdatePhase.Verifying"/>) on mismatch.</summary>

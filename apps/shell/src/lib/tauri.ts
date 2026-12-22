@@ -530,7 +530,9 @@ export const api = {
     /** The server's price for this PC and player (day rate, discount); nothing is created or charged. */
     quote: (req: SessionQuoteIpcRequest): Promise<SessionQuote> => invoke('session_quote', { req }),
     end: (reason?: SessionEndReason): Promise<SessionEndResult> => invoke('session_end', { reason }),
-    extend: (minutes: number, tariffId?: string): Promise<Session> => invoke('session_extend', { minutes, tariffId }),
+    /** `idempotencyKey`: a repeat with the same key is the same purchase (`lib/buyTime.ts` holds it). */
+    extend: (minutes: number, tariffId: string | undefined, idempotencyKey: string): Promise<Session> =>
+      invoke('session_extend', { minutes, tariffId, idempotencyKey }),
     lock: (reason?: string): Promise<Session> => invoke('session_lock', { reason }),
     unlock: (secret: { password?: string; pin?: string }): Promise<Session> =>
       invoke('session_unlock', { password: secret.password, pin: secret.pin }),
@@ -652,6 +654,8 @@ export const api = {
     setFullscreen: (on: boolean): Promise<void> => invoke<null>('kiosk_set_fullscreen', { on }).then(() => undefined),
     showOverlay: (kind: OverlayKind, payload?: Record<string, unknown>): Promise<void> =>
       invoke<null>('kiosk_show_overlay', { kind, payload }).then(() => undefined),
+    /** The admin PIN dialog opened or closed: under the desk's lock the native layer gives it the input meanwhile. */
+    adminPrompt: (open: boolean): Promise<void> => invoke<null>('kiosk_admin_prompt', { open }).then(() => undefined),
     monitors: (): Promise<KioskMonitor[]> => invoke('kiosk_monitors'),
     moveToMonitor: (index: number): Promise<void> =>
       invoke<null>('kiosk_move_to_monitor', { index }).then(() => undefined),

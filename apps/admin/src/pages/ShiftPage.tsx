@@ -11,7 +11,7 @@
  * cash, how it adds up, the counted cash and the difference; or open) and the cash moves; then the history and the
  * print settings.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import clsx from 'clsx';
 import { adminApi, clubApi, expectedOf, type GuestDebt, type OperationKind, type Shift, type ShiftTotals } from '@/api';
 import { useClub } from '@/club';
@@ -21,6 +21,7 @@ import { money, moneyExact } from '@/format';
 import { PrintIcon } from '@/icons';
 import { FEED_FILTERS, OperationsFeed } from '@/operations';
 import { PAY_METHODS } from '@/paybox';
+import { usePolled } from '@/poll';
 import {
   PAPERS,
   ShiftReport,
@@ -398,22 +399,21 @@ export default function ShiftPage({ isOwner = false }: { isOwner?: boolean }): J
   const desk = useShift();
   const club = useClub();
 
-  const load = useCallback(async (): Promise<void> => {
-    try {
-      const r = await clubApi.shift();
+  const load = usePolled(
+    clubApi.shift,
+    (r) => {
       setShift(r.shift);
       setX(r.x);
       setHistory(r.history);
       setExpectedCash(r.expectedCash ?? null);
       setLoaded(true);
-    } catch (e) {
-      setNote({ text: describe(e), tone: 'err' });
-    }
-  }, []);
+    },
+    (e) => setNote({ text: describe(e), tone: 'err' }),
+  );
 
   useEffect(() => {
     void load();
-    const id = window.setInterval(() => void load(), POLL_MS);
+    const id = window.setInterval(() => void load(true), POLL_MS);
     return () => window.clearInterval(id);
   }, [load]);
 

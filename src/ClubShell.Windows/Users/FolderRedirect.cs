@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using ClubShell.Windows.Registry;
+using ClubShell.Windows.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Win32;
@@ -40,7 +41,7 @@ public sealed record FolderRedirectResult(string UserSid, string HiveKey, IReadO
 /// <summary>
 /// Redirects a user's shell folders to another drive (e.g. <c>D:\Users\club</c>) by rewriting
 /// <c>User Shell Folders</c> (and the cached <c>Shell Folders</c>) in the user's hive, creating the target
-/// directories with an ACL of SYSTEM/Administrators/the user only. Works on a live hive (<c>HKU\&lt;sid&gt;</c>)
+/// directories with an ACL of SYSTEM/Administrators/the user only (<see cref="PrepareFolders"/>). Works on a live hive (<c>HKU\&lt;sid&gt;</c>)
 /// or, when the user is logged off, on NTUSER.DAT loaded through <see cref="RegistryHelper.LoadUserHive"/>.
 /// </summary>
 [SupportedOSPlatform("windows")]
@@ -61,6 +62,8 @@ public sealed class FolderRedirect
         [ShellFolder.Videos] = ("My Video", "Videos"),
         [ShellFolder.SavedGames] = ("{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}", "Saved Games"),
     };
+
+    private const InheritanceFlags Inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
 
     private readonly ILogger<FolderRedirect> _logger;
 
@@ -85,14 +88,7 @@ public sealed class FolderRedirect
         IReadOnlyCollection<ShellFolder> selected = folders ?? AllFolders;
         var sid = new SecurityIdentifier(userSid);
 
-        EnsureDirectory(targetBase, sid, protect: true);
-        var targets = new Dictionary<ShellFolder, string>();
-        foreach (ShellFolder folder in selected)
-        {
-            string path = Path.Combine(targetBase, Map[folder].DirName);
-            EnsureDirectory(path, sid, protect: false);
-            targets[folder] = path;
-        }
+        IReadOnlyDictionary<ShellFolder, string> targets = PrepareFolders(targetBase, sid, selected);
 
         return WithHive(userSid, ntUserDatPath, hiveKey =>
         {
@@ -107,6 +103,30 @@ public sealed class FolderRedirect
             _logger.LogInformation("Redirected {Count} shell folders of {Sid} to {Base}", targets.Count, userSid, targetBase);
             return new FolderRedirectResult(userSid, hiveKey, targets, before);
         });
+    }
+
+    /// <summary>
+    /// Creates <paramref name="targetBase"/> and its folders and sets their security (<see cref="BaseSecurity"/>,
+    /// <see cref="FolderSecurity"/>), on folders an earlier version made too. The Agent does this as LocalSystem where the
+    /// user writes: a link in place of the base or of a folder is removed, never followed, and the security goes on the
+    /// directory that was opened, not on a path.
+    /// </summary>
+    public static IReadOnlyDictionary<ShellFolder, string> PrepareFolders(string targetBase, SecurityIdentifier user, IReadOnlyCollection<ShellFolder> folders)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetBase);
+        ArgumentNullException.ThrowIfNull(folders);
+        using NoFollowDirectory root = NoFollowDirectory.Open(targetBase, LinkAction.Remove, create: true, forSecurity: true)!;
+        root.SetSecurity(BaseSecurity(user));
+        var targets = new Dictionary<ShellFolder, string>();
+        foreach (ShellFolder folder in folders)
+        {
+            // After the base is closed to the user: what is opened here cannot be swapped any more.
+            using NoFollowDirectory directory = root.OpenDescendant(Map[folder].DirName, LinkAction.Remove, create: true, forSecurity: true)!;
+            directory.SetSecurity(FolderSecurity(user));
+            targets[folder] = Path.Combine(targetBase, Map[folder].DirName);
+        }
+
+        return targets;
     }
 
     /// <summary>Restores the registry values captured by <see cref="Apply"/>; redirected directories are left in place.</summary>
@@ -132,33 +152,31 @@ public sealed class FolderRedirect
 
     /// <summary>
     /// Empties the redirected folders under <paramref name="targetBase"/> (<c>Desktop</c>, <c>Documents</c>, ...): their
-    /// contents go, the folders stay so the registry keeps pointing at existing directories. A link inside is removed,
-    /// never followed. Anything else in <paramref name="targetBase"/> is left alone. Returns the number of entries that
+    /// contents go, the folders stay so the registry keeps pointing at existing directories. A link inside, or in place
+    /// of a folder, is removed, never followed. Anything else in <paramref name="targetBase"/> is left alone. Returns the number of entries that
     /// could not be deleted (in use, access denied); they are logged.
     /// </summary>
     public int Clear(string targetBase)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(targetBase);
         int failed = 0;
+        using NoFollowDirectory? root = NoFollowDirectory.Open(targetBase, LinkAction.Refuse);
+        if (root is null)
+        {
+            return 0;
+        }
+
         foreach ((_, string dirName) in Map.Values)
         {
-            var folder = new DirectoryInfo(Path.Combine(targetBase, dirName));
-            if (!folder.Exists)
+            try
             {
-                continue;
+                using NoFollowDirectory? folder = root.OpenDescendant(dirName, LinkAction.Remove);
+                failed += folder?.DeleteContents((path, ex) => _logger.LogWarning(ex, "Could not delete {Path} from a redirected folder", path)).Failed ?? 0;
             }
-
-            foreach (FileSystemInfo entry in folder.EnumerateFileSystemInfos())
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                try
-                {
-                    DeleteEntry(entry);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    failed++;
-                    _logger.LogWarning(ex, "Could not delete {Path} from a redirected folder", entry.FullName);
-                }
+                failed++;
+                _logger.LogWarning(ex, "Redirected folder {Folder} under {Base} could not be emptied", dirName, targetBase);
             }
         }
 
@@ -166,27 +184,41 @@ public sealed class FolderRedirect
         return failed;
     }
 
-    /// <summary>Creates <paramref name="path"/> and grants the user full control; with <paramref name="protect"/> inheritance is cut so only SYSTEM, Administrators and the user have access.</summary>
-    public static void EnsureDirectory(string path, SecurityIdentifier user, bool protect)
+    /// <summary>
+    /// Security of the directory that holds the redirected folders: the user may look in, not add, rename or remove
+    /// anything, so a folder cannot be replaced by a link. SYSTEM and Administrators own and control it; nothing else is
+    /// inherited.
+    /// </summary>
+    public static DirectorySecurity BaseSecurity(SecurityIdentifier user)
     {
         ArgumentNullException.ThrowIfNull(user);
-        var directory = new DirectoryInfo(path);
-        if (!directory.Exists)
-        {
-            directory.Create();
-        }
+        DirectorySecurity acl = PrivateSecurity();
+        acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+        return acl;
+    }
 
-        DirectorySecurity acl = directory.GetAccessControl();
-        const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-        if (protect)
-        {
-            acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-            acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-        }
+    /// <summary>
+    /// Security of one redirected folder: everything inside is the user's, the folder itself cannot be deleted, renamed
+    /// or given other rights by them.
+    /// </summary>
+    public static DirectorySecurity FolderSecurity(SecurityIdentifier user)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        DirectorySecurity acl = PrivateSecurity();
+        acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.ReadAndExecute | FileSystemRights.Write | FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Allow));
+        acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, Inherit, PropagationFlags.InheritOnly, AccessControlType.Allow));
+        return acl;
+    }
 
-        acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-        directory.SetAccessControl(acl);
+    private static DirectorySecurity PrivateSecurity()
+    {
+        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var acl = new DirectorySecurity();
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        acl.SetOwner(administrators);
+        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, Inherit, PropagationFlags.None, AccessControlType.Allow));
+        acl.AddAccessRule(new FileSystemAccessRule(administrators, FileSystemRights.FullControl, Inherit, PropagationFlags.None, AccessControlType.Allow));
+        return acl;
     }
 
     private static IEnumerable<(RegistryHive Hive, string Key, string Name)> SnapshotTargets(string hiveKey, IEnumerable<ShellFolder> folders)
@@ -197,25 +229,6 @@ public sealed class FolderRedirect
             yield return (RegistryHive.Users, RegistryHelper.UserHiveKey(hiveKey, UserShellFoldersKey), name);
             yield return (RegistryHive.Users, RegistryHelper.UserHiveKey(hiveKey, ShellFoldersKey), name);
         }
-    }
-
-    /// <summary>Deletes a file or a directory tree; read-only attributes are cleared first and a link is removed without following it.</summary>
-    private static void DeleteEntry(FileSystemInfo entry)
-    {
-        if (entry is DirectoryInfo directory && !entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
-        {
-            foreach (FileSystemInfo child in directory.EnumerateFileSystemInfos())
-            {
-                DeleteEntry(child);
-            }
-        }
-
-        if (entry.Attributes.HasFlag(FileAttributes.ReadOnly))
-        {
-            entry.Attributes &= ~FileAttributes.ReadOnly;
-        }
-
-        entry.Delete();
     }
 
     /// <summary>Runs <paramref name="action"/> against the live hive, or against a temporarily mounted NTUSER.DAT.</summary>

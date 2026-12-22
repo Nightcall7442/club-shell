@@ -110,7 +110,7 @@ sealed, signed binary (`SignatureVerified` mode on production builds).
 
 | Control | Implementation |
 |---------|----------------|
-| TLS | `RetryPolicy` builds the `SocketsHttpHandler`; certificate chain must validate; optional SPKI pinning: `server.tlsPinSha256[]` = base64 SHA-256 of the SubjectPublicKeyInfo (`RetryPolicy.ComputeSpkiPin`); the `ClubShell:Dev` relaxation only exists in dev configuration |
+| TLS | `RetryPolicy` builds the `SocketsHttpHandler`; certificate chain must validate; optional SPKI pinning: `server.tlsPinSha256[]` = base64 SHA-256 of the SubjectPublicKeyInfo (`RetryPolicy.ComputeSpkiPin`), checked on HTTP, the realtime WebSocket and a remote-control relay on the server's host (a relay elsewhere: system trust only); the `ClubShell:Dev` relaxation only exists in dev configuration |
 | Identity | `POST /agents/register` with `X-Club-Key` (`server.clubApiKey`) + HWID (`Hwid`, SHA-256 over SMBIOS UUID / disk serial / MAC from `HardwareInventory`, persistent fallback when fewer than `Hwid.MinComponents`) → `accessToken` (RS256 JWT ≈ 1 h), `refreshToken` (30 d, single-use rotation), `signingSecret` (32-byte base64). The key and the HWID only name the PC: the Agent keeps the key in `secure\club.key` (section 5), but treat it as known to players — older installs had it in `agent.json`, the club's setup bundle carries it — and the HWID is a hardware fact a player at the PC can compute. An Agent that holds tokens signs its re-registration with the stored `signingSecret` like any agent request, and the server keeps the secret when the proof holds (D-78). With `Agents:RegisterProof=enforce` the server gives an approved PC new credentials without that proof only inside the owner's re-enroll window (`maintenance:true`, PC offline); the default `audit` re-issues and logs a warning |
 | Every request | `Authorization: Bearer <accessToken>` + `X-Timestamp` + `X-Signature` (`ServerClient` auth section, `server.signingEnabled` default true) |
 | Signature | `Signing.Sign(secret, unixSeconds, method, pathAndQuery, bodySha256Hex)` = lowercase hex `HMAC-SHA256(secret, ts + METHOD + PATH + BODY_HASH)`; `BODY_HASH` = SHA-256 of the raw body, `Signing.EmptyBodySha256` for none; `PATH` includes the query and the `/api/v1` prefix exactly as sent |
@@ -179,7 +179,17 @@ boundary protected is "kiosk user vs. machine", not "administrator vs. machine".
 | `clubshell-shell.exe` | kiosk user | no privileged API; every OS effect is an IPC request the Agent validates |
 | Kiosk user | local, `BUILTIN\Users` only (`LocalUserManager.AddToGroup` refuses `Administrators`; an existing account of that name in a privileged group is refused, `shell.kioskUser.removeFromPrivilegedGroups`), `UserCannotChangePassword`, random 24-char password rotated on start | cannot read `secure\`, `agent.json` is read-only for it, `logs\` append only |
 | Games | kiosk user, inside a `JobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) | tree-killed on exit / session end; `processAllowlist` kills anything else in the kiosk session |
-| Fallback overlay | SYSTEM in the interactive session (`ProcessAsUser.RunAsSystemInSession`) | documented as the only SYSTEM process the player can see; never player-facing programs |
+| Games marked «Запускать с правами администратора» | administrator or SYSTEM | only an exe the kiosk user can neither write nor replace (`AdminExecutable`, GAME_LAUNCHERS.md §3.7); a default `D:\Games` is refused |
+| Fallback overlay | SYSTEM in the interactive session (`ProcessAsUser.RunAsSystemInSession`) | apart from the games above the only SYSTEM process the player can see |
+
+The Agent is SYSTEM and works in folders the player controls. A junction there needs no right to create and can appear
+between any check and the use, so a path under such a folder is never trusted:
+
+| Work | How |
+|------|-----|
+| Player settings (`SettingsBundle`), cloud saves (`CloudSaveBundle`), launcher files of a pooled account (`ProfileFiles`) | on the player's side with the kiosk user's rights (`IKioskFileAccess`, a logon of the kiosk account the Agent makes itself, so it works with nobody logged on); the zip stays in the Agent's folder and is opened by the Agent. No kiosk logon → nothing is touched |
+| Redirected folders (`FolderRedirect`), cache cleaning and profile deletion (`ProfileReset`) | `NoFollowDirectory`: each directory is opened relative to its parent's handle without following links; listing, deleting and setting rights go through those handles. A link in place of a folder is removed, never its target |
+| Rights of the redirected folders | `<root>\ClubShell\Users\<user>`: the user may read only; `Documents`, `Desktop`, … inside: everything within is theirs, the folder itself cannot be renamed, deleted or given other rights. Set at every Agent start, so folders of agents up to 1.0.34 (which gave the user full control of the parent) are corrected |
 
 Input validation at the boundaries:
 
@@ -246,14 +256,17 @@ Input validation at the boundaries:
    `RSA PUBLIC KEY` or an X.509 `CERTIFICATE` PEM).
 6. Manifest-level signatures use the canonical form `Signing.ManifestCanonicalBytes`:
    `{"component":"agent","version":"…","url":"…","sha256":"…","size":N,"publishedAt":"yyyy-MM-ddTHH:mm:ss.fffZ"}` —
-   fields in that order, no whitespace, UTF-8 — verified by `Signing.VerifyManifest`.
+   fields in that order, no whitespace, UTF-8 — verified by `UpdateDownloader.VerifyManifest` before the download. It ties
+   the package to its component and version. Wrong → refused; absent → a warning, refused with
+   `updates.requireManifestSignature: true` (`agent.json`, the server cannot change it; UPDATES.md §4.1).
 7. Apply: MSI via `msiexec /i /qn /norestart`; Agent self-update detached (helper `ClubShell.Updater.exe` when present,
    otherwise `msiexec`) with SCM recovery; `pending-update\rollback-<component>.json` markers are reconciled at the next
    start and a failed version is suppressed for 6 h (`UPDATES.md` §5.4–§5.5).
 
 The private key never leaves the release pipeline (`tools/scripts/sign.ps1`, `release.yml`); the server only
 distributes what was signed offline. A compromised server can therefore withhold or replay old-but-valid packages,
-not ship new code; downgrade protection limits the replay to "current or newer".
+not ship new code. It can replay them as a rollback (`mandatory` is not signed) and, while `requireManifestSignature` is
+off, under a false version by leaving the manifest signature out.
 
 ---
 
@@ -295,8 +308,8 @@ Image / OS
 
 Agent
 
-- [ ] `agent.json → server.tlsPinSha256` filled with the server's SPKI pin(s) (`RetryPolicy.ComputeSpkiPin`); `server.signingEnabled = true`.
-- [ ] `updates.publicKeyPath` present, `AllowUnsignedPackages` not enabled, `updates.channel = stable` in production.
+- [ ] `agent.json → server.tlsPinSha256` filled with the server's SPKI pin(s), including the host of `server.wsUrl` if it has a certificate of its own (`RetryPolicy.ComputeSpkiPin`); `server.signingEnabled = true`.
+- [ ] `updates.publicKeyPath` present, `AllowUnsignedPackages` not enabled, `updates.requireManifestSignature = true` once the club server sends manifest signatures, `updates.channel = stable` in production.
 - [ ] `PipeServer.ClientValidation = SignatureVerified` on signed release builds; Agent and Shell binaries Authenticode-signed with the same certificate.
 - [ ] `shell.kioskUser.rotatePasswordOnStart = true`, `resetProfileOnLogout = true`, `createIfMissing = true`.
 - [ ] `anticheat.reportViolations = true`; `requireSecureBoot` / `requireTpm` where the game catalogue needs it.

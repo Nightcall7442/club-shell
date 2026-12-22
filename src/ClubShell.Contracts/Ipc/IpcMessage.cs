@@ -602,6 +602,13 @@ public sealed record AuthLogoutResponse(
 /// (<c>session.unlock</c> answers <c>403 staffLock</c>). <see langword="null"/> from an older Agent.
 /// </param>
 /// <param name="PinSet">The signed-in player has an unlock PIN; without one the unlock form opens on the password.</param>
+/// <param name="KioskLocked">
+/// The PC is sealed by the last <c>shell.command{lock}</c> (the cash desk's lock of a session or of a free PC) and not
+/// unlocked since; a new session unlocks it. The Shell re-applies it after every <c>auth.hello</c>, because
+/// a command sent while no Shell was connected is lost. <see langword="null"/> from an older Agent, when this Agent saw no
+/// lock or unlock since it started, or when the lock is left from a session that is over (the time-up lock): the Shell
+/// keeps what it has, and one started since comes up open for the next player.
+/// </param>
 public sealed record AuthStatusResponse(
     bool Authenticated,
     ConnectivityState Mode,
@@ -610,7 +617,8 @@ public sealed record AuthStatusResponse(
     DateTimeOffset? ExpiresAt = null,
     PcReadiness? Readiness = null,
     bool? LockedByStaff = null,
-    bool? PinSet = null);
+    bool? PinSet = null,
+    bool? KioskLocked = null);
 
 #endregion
 
@@ -636,9 +644,14 @@ public sealed record SessionEndRequest(SessionEndReason? Reason = null);
 /// <summary>Request of <c>session.extend</c> and body of <c>POST /sessions/{id}/extend</c>.</summary>
 /// <param name="Minutes">Minutes to add.</param>
 /// <param name="TariffId">Tariff to bill; defaults to the current one.</param>
+/// <param name="IdempotencyKey">
+/// IPC only: client-generated key of one purchase, forwarded as <c>Idempotency-Key</c>; a repeat with the same key is the
+/// same purchase, not a second one. <see langword="null"/> from an older Shell: every request is a purchase of its own.
+/// </param>
 public sealed record SessionExtendRequest(
     int Minutes,
-    Guid? TariffId = null);
+    Guid? TariffId = null,
+    Guid? IdempotencyKey = null);
 
 /// <summary>Request of <c>session.quote</c>: what starting <paramref name="TariffId"/> would cost the signed-in player here.</summary>
 /// <param name="TariffId">Tariff.</param>

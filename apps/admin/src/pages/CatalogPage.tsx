@@ -701,12 +701,15 @@ function GameEditor({
 
   // Zones are saved on their own (they do not make a starter game the club's), after the card. A card left as it was is
   // not saved at all: its PUT would make a starter game the club's and stop the seed from updating it (SHELL_CHANGES 61).
+  // `added`: the new game is on the server while its zones failed; the next «Сохранить» must not add it again.
+  const added = useRef<string | null>(null);
   const save = (): Promise<void> =>
     run(async () => {
-      const id =
-        cardChanged || !game
-          ? (game ? await clubApi.saveGame(game.id, inputOf(form)) : await clubApi.addGame(inputOf(form))).game.id
-          : game.id;
+      let id = game?.id ?? added.current;
+      if (id === null) {
+        id = added.current = (await clubApi.addGame(inputOf(form))).game.id;
+        onChanged();
+      } else if (cardChanged) await clubApi.saveGame(id, inputOf(form));
       if (JSON.stringify(zones) !== JSON.stringify(savedZones)) await clubApi.saveGameZones(id, zones);
     });
 
@@ -804,6 +807,21 @@ function GameEditor({
                   }}
                 />
               )}
+              {game?.adminRefusal && form.runAsAdmin && (
+                <Note
+                  note={{
+                    text: t(
+                      'На {pc} игра не запустилась ({time}): игроки могут подменить её .exe, а он получил бы права администратора. Закройте папку от записи на ПК и запустите игру снова: {reason}',
+                      {
+                        pc: game.adminRefusal.pc,
+                        time: new Date(game.adminRefusal.at).toLocaleString(dateLocale()),
+                        reason: game.adminRefusal.reason ?? '',
+                      },
+                    ),
+                    tone: 'warn',
+                  }}
+                />
+              )}
               <div className="flex flex-col gap-1">
                 <Toggle
                   label={t('Запускать без прав администратора')}
@@ -824,7 +842,7 @@ function GameEditor({
                 />
                 <p className="text-[12px] text-muted">
                   {t(
-                    'Если без прав администратора игра открывается, но не работает (ICCup не ставит античит, не пишет в папку игры). Только эта игра и то, что она запускает, получают права; .exe не должен лежать в папке пользователя.',
+                    'Если без прав администратора игра открывается, но не работает (ICCup не ставит античит, не пишет в папку игры). Только эта игра и то, что она запускает, получают права; .exe и его папка должны быть закрыты от игроков на запись, иначе ПК откажется запускать.',
                   )}
                 </p>
                 {form.runAsAdmin && (
@@ -1303,6 +1321,13 @@ export default function CatalogPage(): JSX.Element {
                   {g.elevationFailure && (
                     <span className="mt-0.5 block text-[11.5px] font-normal text-warning">
                       {t('Нужны права администратора — откройте и включите запуск без них')}
+                    </span>
+                  )}
+                  {g.adminRefusal && (
+                    <span className="mt-0.5 block text-[11.5px] font-normal text-warning">
+                      {t(
+                        'Игроки могут подменить .exe: запуск с правами администратора запрещён — откройте, что сделать',
+                      )}
                     </span>
                   )}
                   {(g.advice?.length ?? 0) > 0 && !g.elevationFailure && (

@@ -272,6 +272,14 @@ pub struct AuthStatusResponse {
     /// The signed-in player has an unlock PIN; without one the unlock form opens on the password.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pin_set: Option<bool>,
+    /// The PC is sealed by the last `shell.command{lock}` (the cash desk's lock of a session or of
+    /// a free PC) and not unlocked since; a new session unlocks it. The Shell re-applies it after
+    /// every `auth.hello`, because a command sent while no Shell was connected is lost. `null` from
+    /// an older Agent, when this Agent saw no lock or unlock since it started, or when the lock is
+    /// left from a session that is over (the time-up lock): the Shell keeps what it has, and one
+    /// started since comes up open for the next player.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kiosk_locked: Option<bool>,
 }
 
 /// Request of `booking.cancel`.
@@ -994,6 +1002,11 @@ pub struct SessionExtendRequest {
     /// Tariff to bill; defaults to the current one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tariff_id: Option<Uuid>,
+    /// IPC only: client-generated key of one purchase, forwarded as `Idempotency-Key`; a repeat
+    /// with the same key is the same purchase, not a second one. `null` from an older Shell: every
+    /// request is a purchase of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<Uuid>,
 }
 
 /// Request of `session.lock`.
@@ -2719,6 +2732,13 @@ pub struct UpdateManifest {
     /// Minimum Agent version required (shell packages).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_agent_version: Option<String>,
+    /// Base64 RSA-PSS-SHA256 signature of the publisher over component, version, URL, hash, size
+    /// and publication time (UPDATES.md §4.1); absent from an older server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_signature: Option<String>,
+    /// The URL `manifestSignature` covers when the server serves its own copy under another `url`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed_url: Option<String>,
 }
 
 /// Response of `update.check`.
@@ -3615,6 +3635,7 @@ mod tests {
             readiness: None,
             locked_by_staff: None,
             pin_set: None,
+            kiosk_locked: None,
         };
         assert_eq!(
             serde_json::to_string(&status).unwrap(),
@@ -3678,7 +3699,8 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&SessionExtendRequest {
                 minutes: 30,
-                tariff_id: None
+                tariff_id: None,
+                idempotency_key: None
             })
             .unwrap(),
             r#"{"minutes":30}"#
@@ -4068,6 +4090,8 @@ mod tests {
             mandatory: false,
             published_at: t(3, 0, 0),
             min_agent_version: Some("1.4.0".into()),
+            manifest_signature: None,
+            signed_url: None,
         }
     }
 

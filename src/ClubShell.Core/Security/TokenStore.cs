@@ -212,7 +212,7 @@ public sealed class TokenStore : ITokenStore, IDisposable
     public Task SetAgentAsync(AgentTokens tokens, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tokens);
-        return UpdateAsync(current => current with { Agent = tokens }, cancellationToken);
+        return UpdateAsync(current => current with { Agent = tokens }, cancellationToken, holdFirst: true);
     }
 
     /// <inheritdoc />
@@ -254,7 +254,10 @@ public sealed class TokenStore : ITokenStore, IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private async Task UpdateAsync(Func<TokenFile, TokenFile> mutate, CancellationToken cancellationToken)
+    /// <param name="mutate">The change.</param>
+    /// <param name="cancellationToken">Cancels the wait and the write.</param>
+    /// <param name="holdFirst">Takes the change into memory before the write: agent tokens the server has issued are the only valid ones, saved or not.</param>
+    private async Task UpdateAsync(Func<TokenFile, TokenFile> mutate, CancellationToken cancellationToken, bool holdFirst = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -267,6 +270,11 @@ public sealed class TokenStore : ITokenStore, IDisposable
             }
 
             var updated = mutate(_snapshot) with { Version = TokenFile.CurrentVersion };
+            if (holdFirst)
+            {
+                Volatile.Write(ref _snapshot, updated);
+            }
+
             await WriteFileAsync(updated, cancellationToken).ConfigureAwait(false);
             Volatile.Write(ref _snapshot, updated);
         }

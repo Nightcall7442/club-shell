@@ -24,6 +24,9 @@ namespace ClubShell.Server.Admin;
 /// </summary>
 public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher commands, Pushes pushes, TimeProvider clock, ILogger<AutomationService> logger)
 {
+    /// <summary>The largest <c>value</c> of <c>minutesLeft</c> and <c>pcIdleMinutes</c> the settings take: a day, as in the console.</summary>
+    public const int MaxMinutes = 1440;
+
     /// <summary>
     /// After a session opened (§5.3): <c>sessionStarted</c>, and <c>visitCount</c> when this is the n-th visit of the client
     /// here; the birthday gift (D-107) when it is due.
@@ -57,9 +60,9 @@ public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher com
 
     /// <summary>
     /// After a counter top-up of <paramref name="amount"/> (the <c>topUp</c> ledger row <paramref name="entryId"/>).
-    /// <paramref name="reachedBefore"/>: the top-up this one corrects (D-91) already fired the rules up to its amount.
+    /// A top-up that corrects another (D-91) came with its firings (<see cref="TopUpTarget"/>), so none of them fires twice.
     /// </summary>
-    public async Task TopUpAsync(Guid clubId, Guid userId, long amount, Guid entryId, long reachedBefore = 0)
+    public async Task TopUpAsync(Guid clubId, Guid userId, long amount, Guid entryId)
     {
         List<Rule> rules;
         await using (var c = await db.OpenConnectionAsync())
@@ -67,11 +70,20 @@ public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher com
             rules = [.. await RulesAsync(c, clubId, "topupAtLeast")];
         }
 
-        foreach (var rule in rules.Where(r => amount >= r.Value && reachedBefore < r.Value))
+        foreach (var rule in rules.Where(r => amount >= r.Value))
         {
-            await FireAsync(clubId, rule, null, userId, $"topup:{entryId}");
+            await FireAsync(clubId, rule, null, userId, TopUpTarget(entryId), topUpId: entryId);
         }
     }
+
+    /// <summary><c>rule_firings.target_key</c> of a top-up's rules.</summary>
+    public static string TopUpTarget(Guid entryId) => $"topup:{entryId}";
+
+    /// <summary>
+    /// <c>ledger_entries.meta.kind</c> of a bonus a rule gave for a top-up: <c>ref</c> is that top-up, <c>meta.reached</c> the
+    /// rule's amount then — the cancel of the top-up takes it back by them (D-129).
+    /// </summary>
+    public const string TopUpRuleKind = "topUpRule";
 
     /// <summary><c>minutesLeft</c>: an active prepaid session with at most <c>value</c> minutes left, once per session.</summary>
     public async Task<int> MinutesLeftAsync(Guid clubId)
@@ -95,7 +107,7 @@ public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher com
                     WHERE club_id = @clubId AND state = 'active' AND is_prepaid AND ends_at >= @now AND ends_at <= @limit
                     ORDER BY ends_at, id
                     """,
-                    new { clubId, now, limit = now + TimeSpan.FromMinutes(rule.Value) })).ToList();
+                    new { clubId, now, limit = now + rule.Minutes })).ToList();
             }
 
             foreach (var s in sessions)
@@ -117,24 +129,26 @@ public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher com
 
         var now = clock.GetUtcNow();
         var fired = 0;
-        foreach (var club in free.GroupBy(f => f.ClubId))
+        var byClub = free.ToLookup(f => f.ClubId);
+        await PerClub.ForEachAsync(byClub.Select(g => g.Key), IdleClubAsync, logger, "pcIdleMinutes automation");
+        return fired;
+
+        async Task IdleClubAsync(Guid club)
         {
             List<Rule> rules;
             await using (var c = await db.OpenConnectionAsync())
             {
-                rules = [.. await RulesAsync(c, club.Key, "pcIdleMinutes")];
+                rules = [.. await RulesAsync(c, club, "pcIdleMinutes")];
             }
 
             foreach (var rule in rules)
             {
-                foreach (var (clubId, pcId, since) in club.Where(f => now - f.FreeSince >= TimeSpan.FromMinutes(rule.Value)))
+                foreach (var (clubId, pcId, since) in byClub[club].Where(f => now - f.FreeSince >= rule.Minutes))
                 {
                     fired += await FireAsync(clubId, rule, pcId, null, $"idle:{pcId}:{since.ToUnixTimeMilliseconds()}") ? 1 : 0;
                 }
             }
         }
-
-        return fired;
     }
 
     /// <summary>
@@ -260,8 +274,12 @@ public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher com
             new { clubId, kinds }))
         .Select(r => Rule.Parse(r.Id, r.Name, r.Trigger, r.Action));
 
-    /// <summary>One firing in its own transaction; false when (rule, target) fired before or the firing failed.</summary>
-    private async Task<bool> FireAsync(Guid clubId, Rule rule, Guid? pcId, Guid? userId, string target)
+    /// <summary>
+    /// One firing in its own transaction; false when (rule, target) fired before or the firing failed. For the top-up
+    /// <paramref name="topUpId"/> the wallet is locked first, as its cancel does (D-129): a top-up already taken back fires
+    /// nothing, and a cancel that waits here finds the bonus to take back.
+    /// </summary>
+    private async Task<bool> FireAsync(Guid clubId, Rule rule, Guid? pcId, Guid? userId, string target, Guid? topUpId = null)
     {
         var now = clock.GetUtcNow();
         NewCommand? command = null;
@@ -272,6 +290,23 @@ public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher com
             await using var c = await db.OpenConnectionAsync();
             await using var tx = await c.BeginTransactionAsync();
             await c.ExecuteAsync("SET LOCAL lock_timeout = '10s'", transaction: tx);
+            var ownerOp = false;
+            if (topUpId is not null)
+            {
+                await c.ExecuteAsync("SELECT 1 FROM wallets WHERE user_id = @userId FOR UPDATE", new { userId }, tx);
+                (ownerOp, var cancelled) = await c.QuerySingleAsync<(bool, bool)>(
+                    """
+                    SELECT t.owner_op, EXISTS (SELECT 1 FROM ledger_entries x WHERE x.user_id = t.user_id AND x.type = 'topUp' AND x.ref = t.id::text
+                                                                                AND x.meta ->> 'kind' = @kind)
+                    FROM ledger_entries t WHERE t.id = @topUpId
+                    """,
+                    new { topUpId, kind = CounterEndpoints.TopUpCancelKind }, tx);
+                if (cancelled)
+                {
+                    return false;
+                }
+            }
+
             if (await c.ExecuteAsync(
                     "INSERT INTO rule_firings (club_id, rule_id, target_key, fired_at) VALUES (@clubId, @Id, @target, @now) ON CONFLICT DO NOTHING",
                     new { clubId, rule.Id, target, now }, tx) == 0)
@@ -299,7 +334,9 @@ public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher com
                     break;
                 // Guests never get bonus money (D-36): a throwaway account would carry it off as cash or play time.
                 case "bonus" when userName is not null && transient != true && rule.Amount > 0:
-                    await Ledger.PostAsync(c, tx, userId!.Value, allowOverdraft: false, now, new LedgerLine("bonus", rule.Amount, $"Бонус: {rule.Name}", clubId));
+                    await Ledger.PostAsync(c, tx, userId!.Value, allowOverdraft: false, now, new LedgerLine(
+                        "bonus", rule.Amount, $"Бонус: {rule.Name}", clubId, Ref: topUpId?.ToString(), OwnerOp: ownerOp,
+                        Meta: topUpId is null ? null : new { kind = TopUpRuleKind, ruleId = rule.Id, reached = rule.Value }));
                     credited = true;
                     break;
             }
@@ -345,6 +382,12 @@ public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher com
 
     private sealed record Rule(string Id, string Name, string Trigger, long Value, string ActionKind, string Text, long Amount)
     {
+        /// <summary>
+        /// The value of a minutes trigger. Capped at ten years: a larger one stored before the save checked it
+        /// (<see cref="MaxMinutes"/>) means the same and would overflow the dates.
+        /// </summary>
+        public TimeSpan Minutes => TimeSpan.FromMinutes(Math.Clamp(Value, 0, 5_256_000));
+
         public static Rule Parse(string id, string name, string trigger, string action)
         {
             using var t = JsonDocument.Parse(trigger);

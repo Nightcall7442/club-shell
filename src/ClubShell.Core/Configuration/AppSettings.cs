@@ -919,6 +919,13 @@ public sealed class UpdatesSettings
     [Required]
     public string PublicKeyPath { get; set; } = "C:\\Program Files\\ClubShell\\Agent\\update-public.pem";
 
+    /// <summary>
+    /// Refuse a package whose manifest carries no publisher signature (<c>manifestSignature</c>). Off while club servers that
+    /// do not pass it on are still in use; one that is there and wrong is refused either way. Local only: the server cannot
+    /// change it.
+    /// </summary>
+    public bool RequireManifestSignature { get; set; }
+
     /// <summary>Download directory (relative to ProgramData).</summary>
     [Required]
     public string DownloadDir { get; set; } = "cache\\updates";

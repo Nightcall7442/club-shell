@@ -78,8 +78,8 @@ public sealed record SessionEvent(
     public static SessionEvent Of(Guid sessionId, SessionEventType type, DateTimeOffset at) => new(sessionId, type, at);
 
     /// <summary>Creates an <see cref="SessionEventType.Extended"/> event.</summary>
-    public static SessionEvent Extended(Guid sessionId, DateTimeOffset at, int minutes, Money cost) =>
-        new(sessionId, SessionEventType.Extended, at, JsonDefaults.ToElement(new SessionExtendedData(minutes, cost)));
+    public static SessionEvent Extended(Guid sessionId, DateTimeOffset at, int minutes, Money cost, Guid? tariffId = null, Guid? idempotencyKey = null) =>
+        new(sessionId, SessionEventType.Extended, at, JsonDefaults.ToElement(new SessionExtendedData(minutes, cost, tariffId, idempotencyKey)));
 
     /// <summary>Creates a <see cref="SessionEventType.Warning"/> event.</summary>
     public static SessionEvent Warning(Guid sessionId, DateTimeOffset at, int minutesLeft) =>
@@ -101,7 +101,12 @@ public sealed record SessionEvent(
 /// <summary><c>data</c> of <see cref="SessionEventType.Extended"/>.</summary>
 /// <param name="Minutes">Minutes added.</param>
 /// <param name="Cost">Amount charged for the extension.</param>
-public sealed record SessionExtendedData(int Minutes, Money Cost);
+/// <param name="TariffId">Tariff the minutes were bought on; <see langword="null"/> from an older Agent: the session's own.</param>
+/// <param name="IdempotencyKey">
+/// <c>Idempotency-Key</c> of the <c>POST /sessions/{id}/extend</c> whose answer the Agent did not get, so the server can tell
+/// a purchase it has already charged; <see langword="null"/> from an older Agent.
+/// </param>
+public sealed record SessionExtendedData(int Minutes, Money Cost, Guid? TariffId = null, Guid? IdempotencyKey = null);
 
 /// <summary><c>data</c> of <see cref="SessionEventType.Warning"/>.</summary>
 /// <param name="MinutesLeft">Minutes remaining at the time of the warning.</param>

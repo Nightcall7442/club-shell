@@ -4,6 +4,15 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using ClubShell.Contracts.Commands;
+using ClubShell.Core.Security;
+using ClubShell.Server.Infrastructure;
+using ClubShell.Server.Realtime;
+using ClubShell.Server.Updates;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using static ClubShell.Server.Tests.Staff;
 
 namespace ClubShell.Server.Tests;
@@ -102,6 +111,7 @@ public sealed class GitHubImportTests(GitHubImportServerFixture server) : IClass
 {
     private static readonly byte[] AgentPackage = Encoding.UTF8.GetBytes(new string('a', 3000));
     private static readonly byte[] ShellPackage = Encoding.UTF8.GetBytes(new string('s', 2000));
+    private readonly RSA _publisher = RSA.Create(2048);
 
     [Fact]
     public async Task The_owner_takes_the_newest_signed_github_release_to_the_server_and_the_pcs_get_it_from_there()
@@ -125,6 +135,8 @@ public sealed class GitHubImportTests(GitHubImportServerFixture server) : IClass
         var offered = await Players.ReadAsync(await agent.SendAsync(HttpMethod.Get, "/api/v1/updates/stable/manifest?component=agent&current=1.1.0"), 200);
         Assert.Equal("/stable/1.2.3/ClubShell-1.2.3.msi", offered.GetProperty("url").GetString());
         Assert.Equal("c2lnbmVk", offered.GetProperty("signature").GetString());
+        // The publisher's manifest signature survives the server's own URL, so the Agent can tell what the package is.
+        Assert.True(Signing.VerifyManifest(Contracts.Serialization.JsonDefaults.Deserialize<UpdateManifest>(offered.GetRawText())!, _publisher));
         using var download = new HttpRequestMessage(HttpMethod.Get, offered.GetProperty("url").GetString());
         download.Headers.Authorization = new AuthenticationHeaderValue("Bearer", agent.AccessToken);
         using var raw = server.CreateDefaultClient();
@@ -147,6 +159,45 @@ public sealed class GitHubImportTests(GitHubImportServerFixture server) : IClass
         await RawExpectAsync(server, 200, HttpMethod.Patch, "/updates", owner, new { auto = false });
     }
 
+    [Fact]
+    public async Task A_database_away_for_a_moment_fails_the_check_and_not_the_server()
+    {
+        await using var dead = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Password=x;Database=x;Timeout=2");
+        var clock = TimeProvider.System;
+        using var import = new GitHubImport(
+            new GitHubReleaseOptions { ApiUrl = server.GitHub.Url, Repository = "acme/club-shell" },
+            new Releases(dead, new UpdateOptions { StoragePath = Path.GetTempPath() }),
+            dead, clock, new HubLock(dead, NullLogger<HubLock>.Instance), NullLogger<GitHubImport>.Instance);
+        Publish("1.2.3", signature: "c2lnbmVk");
+
+        await import.RunScheduledAsync(CancellationToken.None);
+        var state = await import.RunAsync("stable", CancellationToken.None);
+
+        Assert.Equal("failed", state.State);
+        Assert.DoesNotContain("127.0.0.1", state.Error);
+    }
+
+    [Fact]
+    public async Task A_dead_worker_stops_the_host_and_is_seen_for_the_exit_code()
+    {
+        using var host = new HostBuilder().ConfigureServices(s => s.AddHostedService<DyingWorker>()).Build();
+        var hosted = host.Services.GetServices<IHostedService>().ToList();
+        Assert.False(WorkerFaults.Any(hosted));
+
+        await host.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(WorkerFaults.Any(hosted));
+    }
+
+    private sealed class DyingWorker : BackgroundService
+    {
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            await Task.Yield();
+            throw new InvalidOperationException("dead");
+        }
+    }
+
     /// <summary>Starts a check and waits for its end in <c>GET /admin/updates</c>.</summary>
     private async Task<JsonElement> CheckAsync(string owner)
     {
@@ -165,18 +216,20 @@ public sealed class GitHubImportTests(GitHubImportServerFixture server) : IClass
     {
         var tag = $"v{version}";
         var download = $"{server.GitHub.Url}/acme/club-shell/releases/download/{tag}";
-        object Component(string component, string file, byte[] body) => new
-        {
-            channel = "stable", component, version, url = $"https://github.com/acme/club-shell/releases/download/{tag}/stable/{version}/{file}",
-            sha256 = Convert.ToHexStringLower(SHA256.HashData(body)), size = body.Length, signature, releaseNotes = "Тест", mandatory = false,
-            publishedAt = DateTimeOffset.UtcNow, minAgentVersion = (string?)null,
-        };
+        UpdateManifest Component(UpdateComponent component, string file, byte[] body) => new(
+            UpdateChannel.Stable, component, version, $"https://github.com/acme/club-shell/releases/download/{tag}/stable/{version}/{file}",
+            Convert.ToHexStringLower(SHA256.HashData(body)), body.Length, signature, "Тест", false, DateTimeOffset.UtcNow);
+        string Sign(UpdateManifest component) =>
+            Convert.ToBase64String(_publisher.SignData(Signing.ManifestCanonicalBytes(component), HashAlgorithmName.SHA256, RSASignaturePadding.Pss));
         var agentFile = $"ClubShell-{version}.msi";
         var shellFile = $"ClubShell-Shell-{version}.zip";
+        var agentEntry = Component(UpdateComponent.Agent, agentFile, AgentPackage);
+        var shellEntry = Component(UpdateComponent.Shell, shellFile, ShellPackage);
         var manifest = new
         {
             schema = 1, product = "ClubShell", version, channel = "stable", publishedAt = DateTimeOffset.UtcNow,
-            components = new { agent = Component("agent", agentFile, AgentPackage), shell = Component("shell", shellFile, ShellPackage) },
+            components = new { agent = JsonElement.Parse(Contracts.Serialization.JsonDefaults.Serialize(agentEntry)), shell = JsonElement.Parse(Contracts.Serialization.JsonDefaults.Serialize(shellEntry)) },
+            manifestSignatures = new { agent = Sign(agentEntry), shell = Sign(shellEntry) },
         };
         server.GitHub.Serve($"/acme/club-shell/releases/download/{tag}/manifest.json", JsonSerializer.SerializeToUtf8Bytes(manifest), "application/json");
         server.GitHub.Serve($"/acme/club-shell/releases/download/{tag}/{agentFile}", corrupt ? [.. AgentPackage, 1] : AgentPackage);

@@ -1,4 +1,6 @@
 using System.Text.Json;
+using ClubShell.Server.Admin;
+using Microsoft.Extensions.DependencyInjection;
 using static ClubShell.Server.Tests.Staff;
 
 namespace ClubShell.Server.Tests;
@@ -71,6 +73,95 @@ public sealed class TopUpCancelTests(ServerFixture server) : LedgerCheckedTest(s
         var azizSummary = control.GetProperty("staff").EnumerateArray().First(s => s.GetProperty("staffName").GetString() == "Кассир Азиз");
         Assert.True(azizSummary.GetProperty("topUpCancels").GetInt32() >= 1);
     }
+
+    private static object TopUpRule(string id, long value, long amount) =>
+        new { id, name = id, enabled = true, trigger = new { kind = "topupAtLeast", value }, action = new { kind = "bonus", amount } };
+
+    private async Task WithRulesAsync(Func<Task> act)
+    {
+        var owner = await LoginAsync(Server, OwnerPin);
+        await ExpectAsync(Server, 200, HttpMethod.Patch, "/club", owner,
+            new { automation = new[] { TopUpRule("low", 1_000_000, 50_000), TopUpRule("high", 3_000_000, 200_000), TopUpRule("top", 4_000_000, 400_000) } });
+        try
+        {
+            await act();
+        }
+        finally
+        {
+            await ExpectAsync(Server, 200, HttpMethod.Patch, "/club", owner, new { automation = Array.Empty<object>() });
+        }
+    }
+
+    [Fact]
+    public Task The_bonus_the_automation_gave_goes_back_with_the_top_up() => WithRulesAsync(async () =>
+    {
+        // D-129: a cashier could top up and cancel in a loop, and the rule's bonus stayed every time.
+        var cashier = await LoginAsync(Server, CashierPin);
+        Server.Clock.Advance(TimeSpan.FromSeconds(1));
+        await FreshShiftAsync(Server, cashier, openingCash: 100_000);
+        var player = await Players.CreateAsync(Server, balance: 0);
+        var (topUp, _) = await TopUpAsync(Server, cashier, player.Id, 3_000_000);
+        Assert.Equal(250_000, await Players.BonusAsync(Server, player.Id));
+
+        var r = await CancelAsync(Server, cashier, topUp);
+        Assert.Equal(250_000, r.GetProperty("cancelled").GetProperty("bonus").GetInt64());
+        Assert.Equal((0L, 0L), (await Players.BalanceAsync(Server, player.Id), await Players.BonusAsync(Server, player.Id)));
+        Assert.Equal(0, (await Bar.XAsync(Server, cashier)).GetProperty("bonuses").GetInt64());
+
+        // The automation still running for it when it was taken back gives nothing any more, not even by a rule new to it.
+        await Players.ExecuteAsync(Server, "DELETE FROM rule_firings WHERE target_key = @key", new { key = $"topup:{topUp}" });
+        var club = await Players.ScalarAsync<Guid>(Server, "SELECT id FROM clubs LIMIT 1");
+        await Server.Services.GetRequiredService<AutomationService>().TopUpAsync(club, player.Id, 3_000_000, topUp);
+        Assert.Equal(0, await Players.BonusAsync(Server, player.Id));
+
+        // Spent on play time — not taken back, as the tier's.
+        var (spent, _) = await TopUpAsync(Server, cashier, player.Id, 3_000_000);
+        await Players.ExecuteAsync(Server, "UPDATE wallets SET bonus_balance = 100000 WHERE user_id = @Id", new { player.Id });
+        var refused = await CancelAsync(Server, cashier, spent, 409);
+        await Players.ExecuteAsync(Server, "UPDATE wallets SET bonus_balance = 250000 WHERE user_id = @Id", new { player.Id });
+        Contract.AssertError(refused, "conflict", "topUpSpent");
+        var details = refused.GetProperty("error").GetProperty("details");
+        Assert.Equal(("bonus", 100_000L, 250_000L), (details.GetProperty("account").GetString(), Amount(details.GetProperty("spendable")), Amount(details.GetProperty("required"))));
+    });
+
+    [Fact]
+    public Task A_corrected_top_up_has_the_automation_of_the_right_amount_once() => WithRulesAsync(async () =>
+    {
+        var cashier = await LoginAsync(Server, CashierPin);
+        await FreshShiftAsync(Server, cashier, openingCash: 100_000);
+        var player = await Players.CreateAsync(Server, balance: 0);
+
+        // Down: «high» is no longer reached, «low» stays and is not given twice.
+        var (first, _) = await TopUpAsync(Server, cashier, player.Id, 3_000_000);
+        var down = await CancelAsync(Server, cashier, first, amount: 1_500_000);
+        Assert.Equal(200_000, down.GetProperty("cancelled").GetProperty("bonus").GetInt64());
+        Assert.Equal((1_500_000L, 50_000L), (await Players.BalanceAsync(Server, player.Id), await Players.BonusAsync(Server, player.Id)));
+
+        // Up: «high» and «top» come, «low» was there.
+        var second = down.GetProperty("topUp").GetProperty("transaction").GetProperty("id").GetGuid();
+        var up = await CancelAsync(Server, cashier, second, amount: 4_000_000);
+        Assert.Equal((4_000_000L, 650_000L), (await Players.BalanceAsync(Server, player.Id), await Players.BonusAsync(Server, player.Id)));
+
+        // The corrected top-up owns all of it: cancelled, nothing is left.
+        await CancelAsync(Server, cashier, up.GetProperty("topUp").GetProperty("transaction").GetProperty("id").GetGuid());
+        Assert.Equal((0L, 0L), (await Players.BalanceAsync(Server, player.Id), await Players.BonusAsync(Server, player.Id)));
+        Assert.Equal(0, (await Bar.XAsync(Server, cashier)).GetProperty("bonuses").GetInt64());
+    });
+
+    [Fact]
+    public Task The_owners_own_top_up_keeps_its_automation_out_of_the_shift() => WithRulesAsync(async () =>
+    {
+        var owner = await LoginAsync(Server, OwnerPin);
+        var cashier = await LoginAsync(Server, CashierPin);
+        await FreshShiftAsync(Server, cashier, openingCash: 100_000);
+        var player = await Players.CreateAsync(Server, balance: 0);
+        var (topUp, _) = await TopUpAsync(Server, owner, player.Id, 1_000_000);
+        Assert.Equal(50_000, await Players.BonusAsync(Server, player.Id));
+        Assert.Equal(0, (await Bar.XAsync(Server, cashier)).GetProperty("bonuses").GetInt64());
+        await CancelAsync(Server, owner, topUp);
+        Assert.Equal(0, await Players.BonusAsync(Server, player.Id));
+        Assert.Equal(0, (await Bar.XAsync(Server, cashier)).GetProperty("bonuses").GetInt64());
+    });
 
     [Fact]
     public async Task A_wrong_amount_is_corrected_in_one_step_with_the_bonus_of_the_right_one()

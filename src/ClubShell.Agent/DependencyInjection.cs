@@ -267,6 +267,7 @@ public static class AgentServiceCollectionExtensions
     {
         services.TryAddSingleton<TempUserProvisioner>();
         services.TryAddSingleton<IKioskCredentials>(sp => sp.GetRequiredService<TempUserProvisioner>());
+        services.TryAddSingleton<IKioskFileAccess, KioskFileAccess>();
         services.TryAddSingleton<ClubShell.Agent.Server.ServerPcFlags>();
         services.TryAddSingleton<KioskLogonGuard>();
         // D-119: kiosk mode checked and put right at every Agent start.

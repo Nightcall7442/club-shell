@@ -61,15 +61,25 @@ all live in a single filter (`Shared::decide`) running on a dedicated hook threa
 (`LowLevelKeyboardHook`). The filter budget is < 1 ms: atomics, one uncontended `RwLock` read, a channel send;
 no logging or I/O.
 
+Modifiers are tracked from the hook's own events, left and right apart (Windows never learns of a swallowed press),
+and compared with `GetAsyncKeyState` before every other key, so a release the hook missed (`Ctrl+Alt+Del` moves the
+keyboard to the secure desktop) does not leave `Ctrl` or `Alt` "held" (`Modifiers` in `crates/winutil/src/hooks.rs`).
+
+Windows silently drops a low-level hook that answers too late too often (`LowLevelHooksTimeout`), which a game taking
+every core can cause. The hook threads therefore run at `THREAD_PRIORITY_TIME_CRITICAL`, and once a second the Shell
+looks for a key that is down in `GetAsyncKeyState` but that the hook never saw go down (`HookHealth`): three such checks
+without a single hook event in between, and the hook is installed again (then left alone for 30 s). The mouse hook is
+installed afresh for every lock and removed with it.
+
 Decision order per key event:
 
 | # | Check | Result |
 |---|-------|--------|
 | 1 | `ev.injected()` (`LLKHF_INJECTED`) | pass — remote-control input and `SendInput` are never filtered |
 | 2 | key down | `ActivityFeed.touch()` (idle detector input) |
-| 3 | hotkey match (`Hotkey.combo.matches`, filtered by `allowed_in_game` in game mode) | emit `kiosk://hotkey{name, combo}` (250 ms debounce), block if `consume` |
+| 3 | hotkey match (`Hotkey.combo.matches`, filtered by `allowed_in_game` in game mode; `lock` and `callAdmin` only while a Shell window is in front) | emit `kiosk://hotkey{name, combo}` (250 ms debounce), block if `consume` |
 | 4 | dev mode | pass |
-| 5 | `lock_all` | block everything (mouse buttons/wheel too via `mouse_filter`) |
+| 5 | `lock_all` | block everything (mouse buttons/wheel too via `mouse_filter`) except the release of a modifier; while the admin PIN dialog is open and the main window has the foreground, plain typing and clicks pass (`Shared::prompt_takes`) |
 | 6 | `paused` | pass |
 | 7 | chord in `combos` (or `game_combos` in game mode) | block, emit `kiosk://hotkey{blocked}` at most once per second |
 | 8 | otherwise | pass |
@@ -97,8 +107,8 @@ Hotkeys (`default_hotkeys`):
 |-------|--------------|----------|-----------------|
 | `shell.json → kiosk.exitHotkey` (default `Ctrl+Alt+Shift+F12`) | `exit` | yes | yes |
 | `Ctrl+Alt+Shift+A` (`ADMIN_UNLOCK_CHORD`) | `exit` | yes | yes |
-| `F1` (`CALL_ADMIN_CHORD`) | `callAdmin` | yes | no |
-| `Ctrl+L` (`LOCK_CHORD`) | `lock` | yes | no |
+| `F1` (`CALL_ADMIN_CHORD`) | `callAdmin` | yes, while a Shell window is in front; otherwise it is the program's key | no |
+| `Ctrl+L` (`LOCK_CHORD`) | `lock` | as `F1` | no |
 | `Ctrl+Shift+H` (`HUD_CHORD`) | `hud` | yes | yes — toggles the in-game quick panel natively (`Overlay::toggle_hud`), then forwarded |
 | media volume keys | `volumeUp` / `volumeDown` / `mute` | no | yes |
 | `F11` (dev only) | `devFullscreen` | yes | handled natively |
@@ -135,12 +145,13 @@ A second, lazily created transparent webview (label `overlay`, `index.html#/over
 screen. Kinds: `lock` (opaque, captures input; shown by `set_locked` when `kiosk.overlayOnLock`), `ads`,
 `message` (click-through so the game keeps the mouse). Used while a game owns the primary monitor and the main
 webview is hidden: `shell.command{showAds|showMessage}`, `admin.message`, `session.warning`, remote-control
-indicator (`TOAST_TTL` 15 s). Every `show` broadcasts `kiosk://overlay{kind, payload}`.
+indicator (`TOAST_TTL` 15 s). Every `show` broadcasts `kiosk://overlay{kind, payload}`. The lock outranks every other
+kind: `Overlay` refuses to show anything over it or to hide it, until `set_locked(false)`.
 
 ### 2.6 Multi-monitor (`multi_monitor.rs`)
 
-`EnumDisplayMonitors` enumeration, primary chosen by `shell.json → monitors.primaryIndex` (falls back to the OS
-primary), a `WM_DISPLAYCHANGE` watcher window (`ClubShellDisplayWatch`) → `kiosk://monitorChanged`, and one
+`EnumDisplayMonitors` enumeration, primary chosen by `shell.json → monitors.primaryIndex` (0, the default, or
+an index that does not exist = the OS primary), a `WM_DISPLAYCHANGE` watcher window (`ClubShellDisplayWatch`) → `kiosk://monitorChanged`, and one
 always-on-top window per secondary monitor (`ads`, `ads-2`, … = `index.html#/ads?monitor=N&mode=…`) rendering
 `monitors.secondaryMode` (`black | mirror | wallpaper`). Not created in dev mode.
 
@@ -151,15 +162,17 @@ always-on-top window per secondary monitor (`ads`, `ads-2`, … = `index.html#/a
 idle`: `dimAfterSec` → `timeoutSec` → `screensaverAfterSec`; each crossing and the return to activity emit
 `kiosk://idle`. Paused in game mode. `kiosk_idle_reset` touches the feed (gamepad navigation).
 
-The Agent has its own session-0 `IdleDetector` (`src/ClubShell.Windows/Input/IdleDetector.cs`, adapter
-`IdleMonitorAdapter`) for `session.autoLockOnIdleSec` and `power.idleShutdownMin`; it cannot see interactive
-input directly and is superseded by the Shell's signal where available.
+The Agent's session-0 `IdleDetector` (`src/ClubShell.Windows/Input/IdleDetector.cs`, adapter `IdleMonitorAdapter`)
+cannot see interactive input. `power.idleShutdownMin` therefore counts from the last use the Agent knows of
+(`PowerScheduler.MeasureIdle`): an open session, a signed-in player, a sign-in attempt, a staff maintenance window.
 
 ### 2.8 Lock, cursor, virtual keyboard
 
 `KioskControl::set_locked(true)` (`shell.command{lock}`, session lock): window locked, `keyboard.set_lock_all(true)`
 (keyboard + mouse buttons swallowed), cursor clipped to the primary monitor (`winutil::input::clip_cursor`), lock
-overlay shown. `kiosk_virtual_keyboard` starts `%CommonProgramFiles%\microsoft shared\ink\TabTip.exe`
+overlay shown. After every `auth.hello`, and when it lagged behind the events, the Shell asks the Agent for the state
+(`auth.status.kioskLocked`), so a Shell restarted under a lock comes back sealed and a missed unlock is caught up. The
+Agent unlocks the PC itself on a new session; a sign-in opens only a lock left from a session that is over (time up), not the desk's lock of a free PC. Such a left lock is not reported: a Shell started after the profile reset comes up open. `kiosk_virtual_keyboard` starts `%CommonProgramFiles%\microsoft shared\ink\TabTip.exe`
 (`TABTIP_RELATIVE`), allow-listed for the foreground guard, only when `policy.kiosk.allowVirtualKeyboard`.
 
 ---
@@ -179,7 +192,7 @@ writes go through `RegistryPolicyOps.WithUserHive`, which uses `HKU\<sid>` while
 | `ExplorerPolicyModule` (`explorer`) | `PolicyRegistry.RulesFor(policy, sid)` HKU rules (table below), taskbar hide (best effort), resolved `BlockedKeyCombos` for the Shell | kiosk user hive |
 | `ProcessAllowlistModule` (`processAllowlist`) | sweep of running processes in the kiosk WTS session + `ProcessWatcher.ProcessStarted` kills | kiosk session only, never session 0 |
 | `UsbPolicyModule` (`usb`) | HKLM rules (table below) + eject of already-mounted removable volumes (`IOCTL_STORAGE_EJECT_MEDIA`) when storage is blocked | machine |
-| `WebFilterPolicyModule` (`webFilter`) | `DnsFilter`: hosts-file block between `# ClubShell-BEGIN/END`, `dnsServers` on every physical adapter; `FirewallRules` outbound blocks `ClubShell-WebFilter-Block-N` for the public IPv4s the blocked domains resolve to (cached 6 h) | machine |
+| `WebFilterPolicyModule` (`webFilter`) | `DnsFilter`: hosts-file block between `# ClubShell-BEGIN/END`, `dnsServers` on every physical adapter (the previous ones kept in `cache\dns-filter.state`, given back on revert and by `uninstall.ps1`); `FirewallRules` outbound blocks `ClubShell-WebFilter-Block-N` for the public IPv4s the blocked domains resolve to (cached 6 h) | machine |
 
 Registry rules produced by `PolicyRegistry.RulesFor` (all `REG_DWORD` 1/0 unless noted):
 
@@ -190,7 +203,7 @@ Registry rules produced by `PolicyRegistry.RulesFor` (all `REG_DWORD` 1/0 unless
 | same | `NoControlPanel`, `NoClose`, `NoLogoff` | `explorer.disableSettings` |
 | same | `NoWinKeys` | `explorer.disableWinKey` |
 | `HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR` | `Start` = 3 (allow) / 4 (disabled) | `usb.allowStorage` |
-| `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions` | `DenyDeviceClasses` = 0/1, `DenyDeviceClassesRetroactive` = 0, `DenyDeviceClasses\1` = HID class GUID `{745a17a0-…}` (`REG_SZ`) or deleted | `usb.allowHid` |
+| `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions` | `DenyDeviceClasses` = 0/1, `DenyDeviceClassesRetroactive` = 0, `DenyDeviceClasses\1` = HID class GUID `{745a17a0-74d3-11d0-b6fe-00a0c90f57da}` (`REG_SZ`; agents up to 1.0.34 wrote a mistyped one that blocked nothing, replaced at the next apply) or deleted. Devices already installed keep working; one plugged into another port, or a replacement keyboard or mouse, counts as new and is blocked | `usb.allowHid` |
 
 Not registry-backed (by design, see the class remarks in `PolicyRegistry`): `hideTaskbar` (StuckRects blob is
 undocumented → runtime hide), `disableAltTab` and `blockedKeyCombos` (hook only).
@@ -326,6 +339,10 @@ Shell AppState.set_admin_unlock(token, expiresAt)  →  Kiosk::set_admin_mode(tr
 
 Notes:
 
+- Under a lock the dialog works too: `kiosk_admin_prompt{open}` brings the main window over the lock overlay and lets
+  plain typing and clicks through while it has the foreground. Nothing else opens: the blocked chords and every
+  `Ctrl` / `Alt` / `Win` chord stay swallowed, the cursor stays clipped, the page behind the dialog is inert, and closing
+  the dialog seals the PC again.
 - The PIN is validated by the **Agent** (never by the webview) against `C:\ProgramData\ClubShell\secure\admin-pin`
   (PBKDF2, SYSTEM and Administrators only), written by `C:\Program Files\ClubShell\Agent\Install\set-admin-pin.ps1`
   (SHELL_CHANGES 65). `shell.json → kiosk.adminPinHash` is not read: the kiosk account can read `shell.json`, and a
@@ -419,6 +436,7 @@ Owned by `ShellWatchdog` + `CrashRecovery` + `ShellLauncher` (`src/ClubShell.Age
 |-------|-----------|--------|
 | Shell process exits | `ShellLauncher.WaitForExitAsync` | `CrashRecovery.Decide`: uptime < 10 s → restart after `shell.restartDelayMs`; else immediate restart |
 | ≥ `shell.maxRestartsPerMinute` crashes in 60 s | sliding window in `CrashRecovery` | **safe mode**: the kiosk stays sealed (no desktop), telemetry `shellCrashLoop`, the Shell is tried again after `shell.safeModeRetrySec` (60 s). Only with `shell.safeModeExplorer = true` (technician PCs) `ShellLauncher.LaunchExplorerAsync` drops `explorer.exe` into the kiosk session and relaunches pause until the session logs on again: on a club PC a game or mod that kills the Shell five times would otherwise get a Windows desktop |
+| WebView2 process died under a live Shell | `webview_watch.rs` (`ProcessFailed`) | renderer: the page reloads in place; browser process, or a 4th renderer crash in 60 s: the Shell exits and is relaunched |
 | Shell alive but never connects the pipe | `ShellWatchdog.HealthTimeout` (60 s without `IShellConnectionState.IsConnected`) | Shell stopped (WM_CLOSE, then terminate) and relaunched |
 | Shell connected but silent | `PipeServer`: no `sys.ping` for `ipc.heartbeatIntervalSec × missedHeartbeatsBeforeKill` (15 s) | connection dropped, Shell terminated when `KillShellOnHeartbeatLoss` (default) → watchdog restarts |
 | Kiosk session logs off / disconnects | `SessionChangeWatcher` | watchdog waits (`WaitingForSession`); auto-logon brings the session back |
@@ -444,6 +462,7 @@ Run on a real PC (not a VM) with the release build, `policies.example.json` appl
 | 4 | `Alt+F4`, `PrintScreen`, `F1` (call admin), `Ctrl+L` (lock) | Shell stays; `F1` opens the call-admin dialog; `Ctrl+L` locks |
 | 5 | Plug a USB stick | not mounted (`USBSTOR Start=4`); already-mounted stick ejected on policy apply |
 | 6 | Plug a USB keyboard/mouse (`allowHid: true`) | works |
+| 6a | With `allowHid: false`, plug a keyboard/mouse this PC has never seen, then restart with the old ones attached | the new one is not installed; the old ones work |
 | 7 | Start a game; press `Alt+Tab`, `Alt+F4`, `PrintScreen` in the game | pass through to the game; `Win` and `Ctrl+Shift+Esc` still blocked |
 | 8 | Game exits | Shell back in front within one sweep (≤ 3 s), guards re-armed, idle detector resumed |
 | 9 | Kill `clubshell-shell.exe` from the admin panel | relaunched within `watchdogIntervalMs` + `restartDelayMs` |
@@ -479,7 +498,7 @@ Run on a real PC (not a VM) with the release build, `policies.example.json` appl
 | `exitHotkey` | `Ctrl+Alt+Shift+F12` | `default_hotkeys` (empty = only `Ctrl+Alt+Shift+A`) |
 | `adminPinHash` | null | ignored (SHELL_CHANGES 40): the PIN is `secure\admin-pin`, set with `set-admin-pin.ps1` |
 | `idle.dimAfterSec` / `timeoutSec` / `screensaverAfterSec` | 120 / 300 / 600 | `IdleDetector` stages |
-| `monitors.primaryIndex` / `secondaryMode` | 0 / `black` | `MultiMonitor` |
+| `monitors.primaryIndex` / `secondaryMode` | 0 (OS primary) / `black` | `MultiMonitor` |
 | `devtools` | false | `kiosk_open_devtools` |
 
 ### `policies.json` (server side, applied by the Agent, mirrored to the Shell by `policy.changed`)

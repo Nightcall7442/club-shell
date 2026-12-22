@@ -60,6 +60,9 @@ public sealed class ShellWatchdog : BackgroundService
     /// <summary>How long the kiosk session may be missing before <see cref="KioskLogonGuard"/> is asked (SHELL_CHANGES 77).</summary>
     private static readonly TimeSpan LogonLostAfter = TimeSpan.FromMinutes(3);
 
+    /// <summary>Pause after a launch that failed with an error.</summary>
+    private static readonly TimeSpan LaunchRetryDelay = TimeSpan.FromSeconds(5);
+
     private DateTimeOffset? _waitingSince;
     private DateTimeOffset _nextGuardAt;
     private readonly IOptionsMonitor<AgentSettings> _settings;
@@ -190,7 +193,20 @@ public sealed class ShellWatchdog : BackgroundService
                 }
 
                 SetStatus(ShellState.Launching);
-                var process = await _launcher.LaunchAsync(stoppingToken).ConfigureAwait(false);
+                ShellProcess? process;
+                try
+                {
+                    process = await _launcher.LaunchAsync(stoppingToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // The kiosk session on its way in or out, an antivirus holding the file: tried again here, not through
+                    // the supervisor's backoff, which would leave the kiosk without a Shell for minutes.
+                    _logger.LogError(ex, "The Shell could not be launched; next try in {Delay}", LaunchRetryDelay);
+                    _pendingDelay = LaunchRetryDelay;
+                    continue;
+                }
+
                 if (process is null)
                 {
                     SetStatus(ShellState.WaitingForSession);

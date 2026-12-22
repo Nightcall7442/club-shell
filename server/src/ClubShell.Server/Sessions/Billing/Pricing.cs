@@ -388,7 +388,7 @@ public static class Pricing
         foreach (var hh in club.HappyHours)
         {
             var (from, to) = (ClubTime.Minutes(hh.From) ?? 0, ClubTime.Minutes(hh.To) ?? 0);
-            if (hh.Days.Contains((int)local.DayOfWeek)
+            if (hh.Days.Contains(ClubTime.WindowDay(local, from, to))
                 && (hh.Zones.Length == 0 || hh.Zones.Contains(zone, StringComparer.OrdinalIgnoreCase))
                 && (from <= to ? minute >= from && minute < to : minute >= from || minute < to))
             {

@@ -40,6 +40,30 @@ public sealed class EventsTests(LongClockServerFixture server) : LedgerCheckedTe
         Assert.Equal(-600_000, await Players.BalanceAsync(Server, player.Id));
     }
 
+    /// <summary>D-131: an extension that cost nothing leaves a record, so its unused minutes are not refunded as the paid hour's.</summary>
+    [Fact]
+    public async Task Extended_offline_for_free_is_not_refunded()
+    {
+        var (agent, player) = await Players.SignedInAsync(Server, balance: 1_200_000);
+        var (_, created) = await Players.StartAsync(agent, player);
+        var id = created.GetProperty("id").GetGuid();
+        var price = await Players.ScalarAsync<long>(Server, "SELECT price_per_hour FROM tariffs WHERE id = @id", new { id = Players.Standard });
+        Server.Clock.Advance(TimeSpan.FromMinutes(60));
+        await Players.ExecuteAsync(Server, "UPDATE tariffs SET price_per_hour = 0 WHERE id = @id", new { id = Players.Standard });
+        try
+        {
+            await PostAsync(agent, id, Guid.NewGuid(), ("extended", Server.Clock.GetUtcNow().AddMinutes(-1), new { minutes = 60, cost = new { amount = 0, currency = "UZS" } }));
+        }
+        finally
+        {
+            await Players.ExecuteAsync(Server, "UPDATE tariffs SET price_per_hour = @price WHERE id = @id", new { price, id = Players.Standard });
+        }
+
+        Assert.Equal(3600, (await CurrentAsync(agent)).GetProperty("secondsLeft").GetInt32());
+        await PostAsync(agent, id, Guid.NewGuid(), ("ended", Server.Clock.GetUtcNow(), new { reason = "error" }));
+        Assert.Equal(0, await Players.BalanceAsync(Server, player.Id));
+    }
+
     [Fact]
     public async Task Ended_in_the_past_settles_at_that_time_and_later_events_are_only_recorded()
     {
@@ -149,6 +173,76 @@ public sealed class EventsTests(LongClockServerFixture server) : LedgerCheckedTe
         await PostAsync(agent, id, Guid.NewGuid(), ("extended", Server.Clock.GetUtcNow(), new { minutes = 60, cost = new { amount = 1_200_000, currency = "UZS" } }));
         Assert.Equal(7_600_000, await Players.BalanceAsync(Server, player.Id));
         Assert.Equal(7200 - 30, (await CurrentAsync(agent)).GetProperty("secondsLeft").GetInt32());
+    }
+
+    /// <summary>D-141: with the agent's key in the event the purchase is told exactly, however late the event comes and whatever else was bought around it.</summary>
+    [Fact]
+    public async Task An_extended_event_with_a_key_is_matched_by_the_key_alone()
+    {
+        var (agent, player) = await Players.SignedInAsync(Server);
+        var (_, created) = await Players.StartAsync(agent, player);
+        var id = created.GetProperty("id").GetGuid();
+        var (bought, offline) = (Guid.NewGuid(), Guid.NewGuid());
+        await Players.ReadAsync(await agent.PostAsync($"/api/v1/sessions/{id}/extend", new { minutes = 60 }, bought), 200);
+        Assert.Equal(7_600_000, await Players.BalanceAsync(Server, player.Id));
+        var cost = new { amount = 1_200_000, currency = "UZS" };
+
+        // Another purchase of the same minutes seconds later, the server away: a purchase of its own.
+        Server.Clock.Advance(TimeSpan.FromSeconds(30));
+        await PostAsync(agent, id, Guid.NewGuid(), ("extended", Server.Clock.GetUtcNow(), new { minutes = 60, cost, idempotencyKey = offline }));
+        Assert.Equal(6_400_000, await Players.BalanceAsync(Server, player.Id));
+
+        // The first one again, applied by the agent long after the server took it.
+        Server.Clock.Advance(TimeSpan.FromMinutes(10));
+        await PostAsync(agent, id, Guid.NewGuid(), ("extended", Server.Clock.GetUtcNow(), new { minutes = 60, cost, idempotencyKey = bought }));
+        Assert.Equal(6_400_000, await Players.BalanceAsync(Server, player.Id));
+        Assert.Equal((3 * 3600) - 630, (await CurrentAsync(agent)).GetProperty("secondsLeft").GetInt32());
+    }
+
+    /// <summary>D-141, the other way round: the event came first, then the agent (restarted since) sends the player's retry online.</summary>
+    [Fact]
+    public async Task An_online_retry_of_an_extension_already_booked_offline_is_not_charged_again()
+    {
+        var (agent, player) = await Players.SignedInAsync(Server);
+        var (_, created) = await Players.StartAsync(agent, player);
+        var id = created.GetProperty("id").GetGuid();
+        var key = Guid.NewGuid();
+        var cost = new { amount = 1_200_000, currency = "UZS" };
+        await PostAsync(agent, id, Guid.NewGuid(), ("extended", Server.Clock.GetUtcNow(), new { minutes = 60, cost, idempotencyKey = key }));
+        Assert.Equal(7_600_000, await Players.BalanceAsync(Server, player.Id));
+
+        var retried = await Players.ReadAsync(await agent.PostAsync($"/api/v1/sessions/{id}/extend", new { minutes = 60 }, key), 200);
+        Assert.Equal(7200, retried.GetProperty("secondsLeft").GetInt32());
+        Assert.Equal(7_600_000, await Players.BalanceAsync(Server, player.Id));
+
+        await Players.ReadAsync(await agent.PostAsync($"/api/v1/sessions/{id}/extend", new { minutes = 60 }, Guid.NewGuid()), 200);
+        Assert.Equal(6_400_000, await Players.BalanceAsync(Server, player.Id));
+    }
+
+    /// <summary>D-141: a free purchase has no ledger row; its key is kept with its record.</summary>
+    [Fact]
+    public async Task A_free_extension_is_not_added_twice_and_a_switched_tariff_is_priced_as_such()
+    {
+        var (agent, player) = await Players.SignedInAsync(Server);
+        var (_, created) = await Players.StartAsync(agent, player);
+        var id = created.GetProperty("id").GetGuid();
+        var key = Guid.NewGuid();
+        var free = await Players.ScalarAsync<Guid>(Server,
+            """
+            INSERT INTO tariffs SELECT (jsonb_populate_record(t, jsonb_build_object('id', gen_random_uuid(), 'price_per_hour', 0))).* FROM tariffs t WHERE id = @id
+            RETURNING id
+            """, new { id = Players.Standard });
+        await Players.ReadAsync(await agent.PostAsync($"/api/v1/sessions/{id}/extend", new { minutes = 60, tariffId = free }, key), 200);
+        Server.Clock.Advance(TimeSpan.FromMinutes(5));
+        var cost = new { amount = 0, currency = "UZS" };
+
+        await PostAsync(agent, id, Guid.NewGuid(), ("extended", Server.Clock.GetUtcNow(), new { minutes = 60, cost, tariffId = free, idempotencyKey = key }));
+        Assert.Equal(7200 - 300, (await CurrentAsync(agent)).GetProperty("secondsLeft").GetInt32());
+
+        // Back to the paid tariff, bought while the server was away.
+        await PostAsync(agent, id, Guid.NewGuid(), ("extended", Server.Clock.GetUtcNow().AddMilliseconds(5), new { minutes = 60, cost, tariffId = Players.Standard, idempotencyKey = Guid.NewGuid() }));
+        Assert.Equal(7_600_000, await Players.BalanceAsync(Server, player.Id));
+        Assert.Equal(Players.Standard, await Players.ScalarAsync<Guid>(Server, "SELECT tariff_id FROM sessions WHERE id = @id", new { id }));
     }
 
     [Fact]

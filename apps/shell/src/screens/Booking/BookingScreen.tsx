@@ -167,19 +167,24 @@ export default function BookingScreen(): JSX.Element {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const todayChipRef = useRef<HTMLButtonElement | null>(null);
+  // The day on screen: an answer for a day the player has left must not be shown under the new one.
+  const shownDate = useRef(dateKey);
+  shownDate.current = dateKey;
 
   const reload = useCallback(
     async (key: string): Promise<void> => {
+      if (shownDate.current !== key) return;
       setLoading(true);
       setFailed(false);
       try {
         const res = await api.booking.seats(key);
-        setData(res);
+        if (shownDate.current === key) setData(res);
       } catch (e) {
+        if (shownDate.current !== key) return;
         setFailed(true);
         pushError(e, t('booking.title'));
       } finally {
-        setLoading(false);
+        if (shownDate.current === key) setLoading(false);
       }
     },
     [pushError, t],

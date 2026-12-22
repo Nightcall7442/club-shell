@@ -57,13 +57,13 @@ async function showHud(page: Page): Promise<Translate> {
   return translator(loadStrings(lang));
 }
 
-function simulate(page: Page, name: string): Promise<void> {
+function simulate(page: Page, name: string, ...args: unknown[]): Promise<void> {
   return page.evaluate(
-    (fn) =>
-      (window as unknown as { __clubshellMock: { simulate: Record<string, () => void> } }).__clubshellMock.simulate[
-        fn
-      ]?.(),
-    name,
+    ([fn, rest]) =>
+      (
+        window as unknown as { __clubshellMock: { simulate: Record<string, (...a: unknown[]) => void> } }
+      ).__clubshellMock.simulate[fn]?.(...rest),
+    [name, args] as [string, unknown[]],
   );
 }
 
@@ -101,6 +101,38 @@ test.describe('in-game HUD', () => {
     await confirm.getByRole('button', { name: t('kiosk.hudExtendAction') }).click();
     await expect(page.getByText(t('session.extended', { minutes: 30 }))).toBeVisible();
     await expect.poll(async () => hud.locator('.tnum').first().textContent()).not.toBe(before);
+  });
+
+  test('+30 min pressed again after a lost answer is charged once', async ({ page }) => {
+    const t = await showHud(page);
+    const hud = page.getByRole('dialog', { name: t('kiosk.hudTitle') });
+    const cost = (): Promise<number> =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __clubshellMock: { state: { session: { cost: { amount: number } } } } })
+            .__clubshellMock.state.session.cost.amount,
+      );
+    const buy = async (): Promise<void> => {
+      await hud.getByRole('button', { name: t('kiosk.hudExtend') }).click();
+      await hud
+        .getByRole('group', { name: t('kiosk.hudExtend') })
+        .getByRole('button', { name: t('kiosk.hudExtendAction') })
+        .click();
+    };
+    const before = await cost();
+
+    await simulate(page, 'failNext', 'session_extend', 'timeout', { applied: true });
+    await buy();
+    await expect(page.getByText(t('errors.timeout'))).toBeVisible();
+    expect(await cost()).toBe(before + 600_000);
+
+    await buy();
+    await expect(page.getByText(t('session.extended', { minutes: 30 }))).toBeVisible();
+    expect(await cost()).toBe(before + 600_000);
+
+    // Answered: the next press is a new purchase.
+    await buy();
+    await expect.poll(cost).toBe(before + 1_200_000);
   });
 
   test('+30 min is not offered on a package session', async ({ page }) => {

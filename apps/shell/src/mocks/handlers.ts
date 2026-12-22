@@ -1271,7 +1271,7 @@ export const simulate = {
   sessionElsewhere(pcName = 'PC-07'): void {
     mockState.elsewhere = { pcId: newId(), pcName };
   },
-  /** The next call of `command` fails with `code` (and `details`), once. */
+  /** The next call of `command` fails with `code` (and `details`; `applied: true` — after doing its work), once. */
   failNext(command: string, code: ErrorCode, details?: Record<string, unknown>, message = `${command} failed`): void {
     (mockState.failNext[command] ??= []).push({ code, message, details });
   },
@@ -1336,6 +1336,9 @@ function cmd(name: string, fn: MockHandler, opts: { fast?: boolean } = {}): void
     }
     const failure = mockState.failNext[name]?.shift();
     if (failure) {
+      if (failure.details?.['applied'] === true) {
+        await fn(args ?? {}); // the answer is lost, not the work
+      }
       mockError(failure.code, failure.message, failure.details);
     }
     return fn(args ?? {});
@@ -1783,6 +1786,10 @@ cmd('session_extend', (args): Session => {
   if (minutes === undefined || minutes <= 0 || !Number.isInteger(minutes)) {
     mockError('validation', 'minutes must be a positive integer', { field: 'minutes', reason: 'min' });
   }
+  const key = str(args, 'idempotencyKey');
+  if (key && mockState.idempotency.has(key)) {
+    return clone(s);
+  }
   const tariff = tariffById(str(args, 'tariffId') ?? s.tariffId);
   if (mockState.user)
     checkCurfew(
@@ -1799,6 +1806,9 @@ cmd('session_extend', (args): Session => {
     s.secondsLeft += minutes * 60;
     s.endsAt = isoIn(s.secondsLeft);
     s.warningsSent = rearmWarnings(s.warningsSent, s.secondsLeft);
+  }
+  if (key) {
+    mockState.idempotency.set(key, true);
   }
   emitSession();
   return clone(s);
@@ -3035,6 +3045,8 @@ cmd(
   },
   { fast: true },
 );
+
+cmd('kiosk_admin_prompt', (): null => null, { fast: true });
 
 cmd('kiosk_monitors', () => clone(MONITORS), { fast: true });
 

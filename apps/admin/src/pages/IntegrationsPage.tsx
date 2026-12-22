@@ -5,7 +5,7 @@
  */
 import { useEffect, useState } from 'react';
 import clsx from 'clsx';
-import { clubApi, type ClubEvent, type Webhook } from '@/api';
+import { clubApi, newKey, type ClubEvent, type Webhook } from '@/api';
 import { describe } from '@/errors';
 import { dateLocale, t } from '@/i18n';
 import { useClubSettings } from '@/settings';
@@ -124,7 +124,7 @@ export default function IntegrationsPage(): JSX.Element {
     }
     st.set('webhooks', [
       ...hooks,
-      { id: crypto.randomUUID(), url, events: hookEvents, enabled: true, lastStatus: null, lastAt: null },
+      { id: newKey(), url, events: hookEvents, enabled: true, lastStatus: null, lastAt: null },
     ]);
     setHookUrl('');
     setHookEvents([]);

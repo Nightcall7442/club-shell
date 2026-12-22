@@ -360,18 +360,22 @@ public sealed class DnsFilter
         }
 
         Dictionary<string, string> state = await LoadStateAsync(cancellationToken).ConfigureAwait(false);
-        foreach (NetworkAdapterDetails adapter in NetworkProbe.GetPhysicalAdapters())
+        var adapters = NetworkProbe.GetPhysicalAdapters().ToList();
+        foreach (NetworkAdapterDetails adapter in adapters)
         {
             _ = state.TryAdd(adapter.Name, ReadStaticDnsServers(adapter.Id) ?? DhcpMarker);
+        }
 
+        // Before the first change: an Agent stopped half-way would otherwise take the club's filter for the original.
+        await SaveStateAsync(state, cancellationToken).ConfigureAwait(false);
+        foreach (NetworkAdapterDetails adapter in adapters)
+        {
             await RunNetshAsync(new[] { "interface", "ipv4", "set", "dnsservers", "name=" + adapter.Name, "source=static", "address=" + valid[0], "register=primary", "validate=no" }, cancellationToken).ConfigureAwait(false);
             for (int i = 1; i < valid.Count; i++)
             {
                 await RunNetshAsync(new[] { "interface", "ipv4", "add", "dnsservers", "name=" + adapter.Name, "address=" + valid[i], "index=" + (i + 1).ToString(CultureInfo.InvariantCulture), "validate=no" }, cancellationToken).ConfigureAwait(false);
             }
         }
-
-        await SaveStateAsync(state, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task RestoreDnsServersAsync(CancellationToken cancellationToken)

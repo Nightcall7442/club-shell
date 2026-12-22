@@ -67,10 +67,7 @@ public static class TrailerEndpoints
             }
         }
 
-        if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
-        {
-            limit.MaxRequestBodySize = max + 1;
-        }
+        BodyLimit.Allow(context, max);
 
         (Guid FileId, string ContentType, long Size, string Sha256) stored;
         try

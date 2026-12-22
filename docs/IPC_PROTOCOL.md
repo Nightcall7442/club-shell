@@ -529,6 +529,8 @@ virtual-key name without `VK_` (`Esc`, `Tab`, `F4`, `R`, `Delete`, `PrintScreen`
 | `mandatory` | bool | yes | |
 | `publishedAt` | datetime | yes | |
 | `minAgentVersion` | string | no | for `shell` packages |
+| `manifestSignature` | string | no | base64 RSA-PSS-SHA256 of the publisher over the canonical manifest (UPDATES.md §4.1) |
+| `signedUrl` | string | no | the URL that signature covers when `url` is the club server's own copy |
 
 ### 6.20 AuthRequest / AuthResponse
 
@@ -680,10 +682,17 @@ arrive when the Shell is closed under it; the Shell clears its own state regardl
 #### `auth.status` — current auth state (auth: hello)
 
 Request: —
-Response: `{ authenticated: bool, user?: User, session?: Session, mode: ConnectivityState, expiresAt?: datetime, readiness?: PcReadiness, lockedByStaff?: bool, pinSet?: bool }`
+Response: `{ authenticated: bool, user?: User, session?: Session, mode: ConnectivityState, expiresAt?: datetime, readiness?: PcReadiness, lockedByStaff?: bool, pinSet?: bool, kioskLocked?: bool }`
 
 - `mode` is the server link as it is now (not as it was at sign-in): a Shell (re)started while the server is down shows offline.
 - `lockedByStaff`: the session is locked from the cash desk; only the desk unlocks it (`session.unlock` → `forbidden {reason: staffLock}`), the Shell shows no PIN/password form. Absent from older agents.
+- `kioskLocked`: the PC is sealed by the last `shell.command{lock}` (the desk's lock of a session or of a free PC)
+  and not unlocked since. The Agent unlocks it itself on a new session (`shell.command{unlock}`),
+  unless the session is still locked. The Shell asks after every `auth.hello` and after it lagged behind the events, and
+  re-applies the native lock. Absent from older agents, and until this Agent process has sent a lock or an unlock
+  (a staff lock of a session is known after a restart too): the Shell leaves the lock as it is. Absent too once the lock's
+  session is over (the time-up lock, the desk's lock of that session): the Shell that took it keeps it until the next
+  sign-in or session, but the one started by the profile reset comes up open, so that the next player can sign in.
 - `pinSet` (when signed in): the player has an unlock PIN (`user.flags` contains `pinSet`, or one is cached on this PC); without one the unlock form opens on the password.
 
 The signed-in player survives an Agent restart while their session runs (saved protected with DPAPI, restored when the
@@ -753,11 +762,17 @@ The Agent never starts a session on its own (not after a prepaid session's time 
 
 #### `session.extend` (auth: session)
 
-Request: `{ minutes: int, tariffId?: uuid }` — `tariffId` defaults to current.
+Request: `{ minutes: int, tariffId?: uuid, idempotencyKey?: uuid }` — `tariffId` defaults to current.
 Response: `Session`.
+`idempotencyKey` names one purchase: a repeat with the same key waits for the first request and returns the session as it
+is, without buying again (also when the first was applied offline), and the Agent sends it to the server as
+`Idempotency-Key`. The Shell keeps the key while the answer is missing (`timeout`, `serverUnavailable`, …) and drops it on
+success or refusal. Without a key (an older Shell) every request is a purchase.
 Errors: `sessionNotActive`, `insufficientFunds`, `validation` (exceeds `maxMinutes`), `policyDenied`, `agentOffline`,
 `notFound` (tariff unknown offline), `forbidden {reason: otherUser}` (offline: another player's session). Offline the
-price is checked against, and taken from, the cached balance as for `session.start`.
+price is checked against, and taken from, the cached balance as for `session.start`, and the limits of an offline start
+hold too: the tariff's zone, hours and `maxMinutes`, `offline.maxOfflineMinutes` (`conflict {reason: offlineUnavailable}`)
+and the minors' curfew (`policyDenied minorCurfew`); a package adds its own minutes, whatever `minutes` says.
 
 #### `session.lock` (auth: session) — Request: `{ reason?: string }` Response: `Session` (state `locked`; timer keeps running unless tariff pauses on lock). Errors: `sessionNotActive`, `forbidden {reason: guestLock}` (a guest has no PIN or password to unlock with; the idle auto-lock skips guests too), `forbidden {reason: otherUser}`.
 
@@ -1067,6 +1082,7 @@ t = endsAt − 1m  : event session.warning{1}
 t = endsAt       : event session.warning{0}; state → ending; Shell shows "extend?" for graceSec
 t = endsAt+grace : POST /sessions/{id}/end (or outbox) → state ended → event session.ended{timeUp}
                    → kill job object (games) → release leases → event shell.command{lock}
+next sign-in (not under the desk's lock of a free PC) or session → event shell.command{unlock}
 ```
 
 ### 9.3 Message size / batching

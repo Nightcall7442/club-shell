@@ -25,6 +25,7 @@ pub mod open_windows;
 pub mod overlay;
 pub mod switcher;
 pub mod taskbar;
+pub mod webview_watch;
 pub mod window_guard;
 
 use std::process::{Child, Command};
@@ -64,6 +65,8 @@ use crate::gamepad::GamepadService;
 use crate::state::{AppState, CmdResult, KioskControl, ShellError};
 use crate::tray::Tray;
 
+/// How often the keyboard hook is checked ([`KeyboardHook::check`]).
+const HOOK_CHECK: Duration = Duration::from_secs(1);
 /// How often the bridge re-checks the admin unlock to show/hide the tray.
 pub const ADMIN_MODE_POLL: Duration = Duration::from_secs(5);
 /// Overlay TTL for admin messages shown over a game.
@@ -113,6 +116,8 @@ pub struct Kiosk {
     tray: Mutex<Option<Tray>>,
     tabtip: Mutex<Option<Child>>,
     locked: AtomicBool,
+    /// The admin PIN dialog is up over the lock ([`Kiosk::set_admin_prompt`]).
+    admin_prompt: AtomicBool,
     game_mode: AtomicBool,
     /// A display change happened during a game; applied when it ends (SHELL_CHANGES 80).
     displays_pending: Mutex<bool>,
@@ -197,6 +202,7 @@ impl Kiosk {
             tray: Mutex::new(None),
             tabtip: Mutex::new(None),
             locked: AtomicBool::new(false),
+            admin_prompt: AtomicBool::new(false),
             game_mode: AtomicBool::new(false),
             displays_pending: Mutex::new(false),
             front: front::GameFront::new(),
@@ -285,6 +291,15 @@ impl Kiosk {
         if !dev {
             let watch = front::spawn_watch(Arc::downgrade(&kiosk));
             kiosk.tasks.lock().push(watch);
+            let weak = Arc::downgrade(&kiosk);
+            let check = tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(HOOK_CHECK).await;
+                    let Some(kiosk) = weak.upgrade() else { break };
+                    kiosk.keyboard.check();
+                }
+            });
+            kiosk.tasks.lock().push(check);
         }
         // The player is back in the Shell after the dock put a program in front of it.
         {
@@ -612,6 +627,37 @@ impl Kiosk {
         self.app.exit(0);
     }
 
+    /// `kiosk_admin_prompt`: the admin PIN dialog opened (or closed) in the main window. Under the
+    /// lock its page is behind the overlay and every key is swallowed, so the exit hotkey led
+    /// nowhere: the main window comes up over the overlay and takes plain typing and clicks while it
+    /// has the foreground. The lock itself stays: the overlay keeps the other monitors, the cursor
+    /// stays clipped, and the dialog makes the rest of the page inert. No-op when not locked.
+    pub fn set_admin_prompt(&self, open: bool) {
+        let open = open && self.is_locked() && !self.dev;
+        if self.admin_prompt.swap(open, Ordering::AcqRel) == open && !open {
+            return;
+        }
+        tracing::info!(open, "admin prompt over the lock");
+        if open {
+            self.window.raise();
+        } else if self.is_game_mode() {
+            // As game mode keeps it: not topmost, behind the lock overlay.
+            self.window.lower();
+        }
+        self.keyboard.set_admin_prompt(open);
+        if !open && self.is_locked() {
+            // The lock screen back in front: the page behind it takes no input.
+            let mut result = self.overlay.show(OverlayKind::Lock, None, None);
+            if !self.is_locked() {
+                // Unlocked meanwhile, and its hide may have come before this show.
+                result = self.overlay.unlock();
+            }
+            if let Err(e) = result {
+                tracing::warn!(error = %e, "lock overlay failed");
+            }
+        }
+    }
+
     // ───────────────────────────── event bridge ─────────────────────────────
 
     /// Native side effects of Agent events (the webview forwarding is done by `EventForwarder`).
@@ -784,6 +830,7 @@ impl KioskControl for Kiosk {
             return;
         }
         tracing::info!(locked, "kiosk lock");
+        self.set_admin_prompt(false);
         if locked {
             // A program the dock put in front must not stay usable over the lock screen.
             self.end_hand_off();
@@ -800,7 +847,7 @@ impl KioskControl for Kiosk {
         let result = if locked {
             self.overlay.show(OverlayKind::Lock, None, None)
         } else {
-            self.overlay.hide()
+            self.overlay.unlock()
         };
         if let Err(e) = result {
             tracing::warn!(locked, error = %e, "lock overlay failed");

@@ -315,6 +315,14 @@ export interface AuthStatusResponse {
   lockedByStaff?: boolean | null;
   /** The signed-in player has an unlock PIN; without one the unlock form opens on the password. */
   pinSet?: boolean | null;
+  /**
+   * The PC is sealed by the last `shell.command{lock}` (the cash desk's lock of a session or of a free PC) and not
+   * unlocked since; a new session unlocks it. The Shell re-applies it after every `auth.hello`, because a command sent
+   * while no Shell was connected is lost. `null` from an older Agent, when this Agent saw no lock or unlock since it
+   * started, or when the lock is left from a session that is over (the time-up lock): the Shell keeps what it has, and
+   * one started since comes up open for the next player.
+   */
+  kioskLocked?: boolean | null;
 }
 
 /** Request of `booking.cancel`. */
@@ -947,6 +955,11 @@ export interface SessionExtendRequest {
   minutes: number;
   /** Tariff to bill; defaults to the current one. */
   tariffId?: string | null;
+  /**
+   * IPC only: client-generated key of one purchase, forwarded as `Idempotency-Key`; a repeat with the same key is the
+   * same purchase, not a second one. `null` from an older Shell: every request is a purchase of its own.
+   */
+  idempotencyKey?: string | null;
 }
 
 /** Request of `session.lock`. */
@@ -2435,6 +2448,13 @@ export interface UpdateManifest {
   publishedAt: string;
   /** Minimum Agent version required (shell packages). */
   minAgentVersion?: string | null;
+  /**
+   * Base64 RSA-PSS-SHA256 signature of the publisher over component, version, URL, hash, size and publication time
+   * (UPDATES.md §4.1); absent from an older server.
+   */
+  manifestSignature?: string | null;
+  /** The URL `manifestSignature` covers when the server serves its own copy under another `url`. */
+  signedUrl?: string | null;
 }
 
 /** Response of `update.check`. */

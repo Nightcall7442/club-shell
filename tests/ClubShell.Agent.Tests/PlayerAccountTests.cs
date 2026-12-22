@@ -493,6 +493,122 @@ public sealed class PlayerAccountTests : IDisposable
     }
 
     [Fact]
+    public async Task Auth_status_tells_a_shell_that_connects_later_whether_the_pc_is_sealed()
+    {
+        IpcEventBridge bridge = Bridge();
+        (await KioskLockedAsync()).Should().BeNull("nothing was locked or unlocked since the Agent started: the Shell keeps what it has");
+
+        // A free PC locked from the desk while no Shell is connected: the event is dropped, the state is not.
+        await bridge.PublishAsync(IpcMessages.Events.ShellCommand, ShellCommand.Of(ShellCommandKind.Lock, new LockCommand("desk", null), Guid.NewGuid()), CancellationToken.None);
+        (await KioskLockedAsync()).Should().BeTrue();
+
+        await bridge.PublishAsync(IpcMessages.Events.ShellCommand, new ShellCommand(ShellCommandKind.Unlock, null, Guid.NewGuid()), CancellationToken.None);
+        (await KioskLockedAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task The_time_up_lock_is_released_by_the_next_sign_in_or_session()
+    {
+        IpcEventBridge bridge = Bridge();
+        ISessionEventSink sink = bridge;
+        PlaySession ended = await SignInWithSessionAsync(_member) with { State = SessionState.Ended };
+        _server.EndSessionAsync(ended.Id, Arg.Any<SessionEndReport>(), Arg.Any<CancellationToken>()).Returns(new SessionEndResult(ended, Money.Uzs(0), Money.Uzs(0)));
+        await _sessions.EndAsync(SessionEndReason.TimeUp, CancellationToken.None);
+        var timeUp = new SessionEndedEvent(ended, SessionEndReason.TimeUp, Money.Uzs(0));
+
+        await sink.PublishSessionEndedAsync(timeUp, CancellationToken.None);
+        LastCommand(bridge).Should().Be(ShellCommandKind.Lock);
+        (await KioskLockedAsync()).Should().BeNull("the Shell the profile reset starts must come up open: nobody could sign in there");
+        _users.Clear();
+        LastCommand(bridge).Should().BeNull("the sign-out after the session does not open the PC");
+        _users.Set(_guest, T0.AddHours(8), ConnectivityState.Online);
+        (await KioskLockedAsync()).Should().BeFalse("somebody signed in");
+        LastCommand(bridge).Should().Be(ShellCommandKind.Unlock, "a connected Shell is told");
+
+        await sink.PublishSessionEndedAsync(timeUp, CancellationToken.None);
+        await sink.PublishAsync(SessionEvent.Of(Guid.NewGuid(), SessionEventType.Started, T0), CancellationToken.None);
+        (await KioskLockedAsync()).Should().BeFalse("the desk opened a session");
+        LastCommand(bridge).Should().Be(ShellCommandKind.Unlock);
+    }
+
+    [Fact]
+    public async Task The_desks_lock_of_a_session_does_not_outlive_it_but_its_lock_of_a_free_pc_does()
+    {
+        IpcEventBridge bridge = Bridge();
+        ISessionEventSink sink = bridge;
+        PlaySession session = await SignInWithSessionAsync(_member);
+        ShellCommand Desk() => ShellCommand.Of(ShellCommandKind.Lock, new LockCommand("desk", null), Guid.NewGuid());
+        await _lock.LockByStaffAsync("desk", CancellationToken.None);
+        await bridge.PublishAsync(IpcMessages.Events.ShellCommand, Desk(), CancellationToken.None);
+        (await KioskLockedAsync()).Should().BeTrue();
+
+        PlaySession ended = session with { State = SessionState.Ended };
+        _server.EndSessionAsync(session.Id, Arg.Any<SessionEndReport>(), Arg.Any<CancellationToken>()).Returns(new SessionEndResult(ended, Money.Uzs(0), Money.Uzs(0)));
+        await _sessions.EndAsync(SessionEndReason.Admin, CancellationToken.None);
+        await sink.PublishSessionEndedAsync(new SessionEndedEvent(ended, SessionEndReason.Admin, Money.Uzs(0)), CancellationToken.None);
+        (await KioskLockedAsync()).Should().BeNull("the PC is free for the next player");
+
+        await bridge.PublishAsync(IpcMessages.Events.ShellCommand, Desk(), CancellationToken.None);
+        (await KioskLockedAsync()).Should().BeTrue("now the desk locked the free PC itself");
+        await sink.PublishSessionEndedAsync(new SessionEndedEvent(ended, SessionEndReason.TimeUp, Money.Uzs(0)), CancellationToken.None);
+        (await KioskLockedAsync()).Should().BeTrue("a late end of the old session does not take it off");
+    }
+
+    [Fact]
+    public async Task A_sign_in_does_not_open_a_free_pc_the_desk_locked()
+    {
+        IpcEventBridge bridge = Bridge();
+        ISessionEventSink sink = bridge;
+        await bridge.PublishAsync(IpcMessages.Events.ShellCommand, ShellCommand.Of(ShellCommandKind.Lock, new LockCommand("desk", null), Guid.NewGuid()), CancellationToken.None);
+
+        _users.Set(_guest, T0.AddHours(8), ConnectivityState.Online);
+        (await KioskLockedAsync()).Should().BeTrue("a QR code photographed earlier signs in by phone");
+        LastCommand(bridge).Should().Be(ShellCommandKind.Lock);
+
+        await sink.PublishAsync(SessionEvent.Of(Guid.NewGuid(), SessionEventType.Started, T0), CancellationToken.None);
+        (await KioskLockedAsync()).Should().BeFalse("the desk opened a session here");
+    }
+
+    [Fact]
+    public async Task A_staff_lock_of_a_session_seals_the_pc_after_an_agent_restart_and_through_a_sign_in()
+    {
+        await SignInWithSessionAsync(_member);
+        await _lock.LockByStaffAsync("desk", CancellationToken.None);
+
+        // No command seen by this Agent process: the persisted origin of the lock says it.
+        (await KioskLockedAsync()).Should().BeTrue();
+
+        IpcEventBridge bridge = Bridge();
+        await bridge.PublishAsync(IpcMessages.Events.ShellCommand, ShellCommand.Of(ShellCommandKind.Lock, new LockCommand("desk", null), Guid.NewGuid()), CancellationToken.None);
+        _users.Clear();
+        _users.Set(_member, T0.AddHours(8), ConnectivityState.Online);
+        (await KioskLockedAsync()).Should().BeTrue("the session is still locked from the desk");
+        LastCommand(bridge).Should().Be(ShellCommandKind.Lock);
+    }
+
+    private IpcEventBridge Bridge()
+    {
+        var bridge = new IpcEventBridge(_users, _shellSettings, _services, _clock, NullLogger<IpcEventBridge>.Instance);
+        _services.GetService(typeof(IpcEventBridge)).Returns(bridge);
+        _services.GetService(typeof(ISessionService)).Returns(_sessions);
+        return bridge;
+    }
+
+    private async Task<bool?> KioskLockedAsync() =>
+        (await SendAsync(IpcMessages.Auth.Status)).PayloadAs<AuthStatusResponse>()!.KioskLocked;
+
+    private static ShellCommandKind? LastCommand(IpcEventBridge bridge)
+    {
+        ShellCommandKind? last = null;
+        while (bridge.Outbox.TryRead(out IpcEnvelope? sent))
+        {
+            last = sent.Name == IpcMessages.Events.ShellCommand ? sent.PayloadAs<ShellCommand>()!.Command : last;
+        }
+
+        return last;
+    }
+
+    [Fact]
     public async Task The_cash_desk_does_not_open_a_lock_the_player_set()
     {
         await SignInWithSessionAsync(_member);

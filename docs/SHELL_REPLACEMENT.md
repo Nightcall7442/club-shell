@@ -134,7 +134,8 @@ StartAsync (≤ StartupTimeout 60 s) ─▶ ProvisionAsync
 `TempUserProvisioner.ApplyFolderRedirect` → `FolderRedirect.Apply(sid, target, ntUserDat)` rewrites
 `HKU\<sid>\...\Explorer\User Shell Folders` (and the cached `Shell Folders`) for Desktop, Documents, Downloads,
 Pictures, Videos and Saved Games to `<root>\ClubShell\Users\<user>\<folder>`, creating the directories with an ACL
-of SYSTEM / Administrators / the user. `<root>` is `RedirectRoot` or, by default, the largest non-system fixed drive
+of SYSTEM / Administrators / the user (the user cannot replace the folders themselves, SECURITY.md §7; a link anywhere
+above `<user>` is refused, so a configured root must be a real path, not a junction or a volume mounted in a folder). `<root>` is `RedirectRoot` or, by default, the largest non-system fixed drive
 (`DetectDataRoot`); no such drive → redirection skipped. It works on the live hive or on `NTUSER.DAT` loaded through
 `RegistryHelper.LoadUserHive` when the user is logged off, and is deferred (returns `false`) until the profile has
 been created by the first logon.
@@ -314,7 +315,7 @@ reset after 86400 s).
 | `PolicyEnforcer.RevertAllAsync` (each module's `RevertAsync` in reverse order: `RestoreExplorer(sid)` + `ClearAutoLogon()`) | **not called by the Agent today** (SHELL_CHANGES 67): an Agent that stops leaves the kiosk sealed, on purpose; `uninstall.ps1` below is the way back |
 | `kiosk_exit{action: "explorer"}` from the admin unlock (`KIOSK_MODE.md` §6) | `explorer.exe` spawned by the Shell before it exits — temporary; the watchdog relaunches the Shell unless suspended |
 | Safe mode | `ShellLauncher.LaunchExplorerAsync` — temporary, same as above |
-| `src/ClubShell.Agent/Install/uninstall.ps1` | stops/deletes the service (`register-service.ps1 -Uninstall`), sets `AutoAdminLogon = 0`, removes `DefaultUserName` / `DefaultPassword` / `DefaultDomainName` / `AutoLogonCount` / `ForceAutoLogon`, deletes the LSA `DefaultPassword` secret (the kiosk password), and in the kiosk's hive — loaded from `NTUSER.DAT` for the purpose when the kiosk is not signed in — `Winlogon\Shell` and the `Policies\System` / `Policies\Explorer` keys (custom shell and Explorer restrictions, SHELL_CHANGES 67); removes `ClubShell-*` firewall rules and the hosts-file block; `-PurgeData` removes `C:\ProgramData\ClubShell`, `-RemoveKioskUser` deletes the account. Run the manual steps below when the script itself is gone |
+| `src/ClubShell.Agent/Install/uninstall.ps1` | stops/deletes the service (`register-service.ps1 -Uninstall`), sets `AutoAdminLogon = 0`, removes `DefaultUserName` / `DefaultPassword` / `DefaultDomainName` / `AutoLogonCount` / `ForceAutoLogon`, deletes the LSA `DefaultPassword` secret (the kiosk password), and in the kiosk's hive — loaded from `NTUSER.DAT` for the purpose when the kiosk is not signed in — `Winlogon\Shell` and the `Policies\System` / `Policies\Explorer` keys (custom shell and Explorer restrictions, SHELL_CHANGES 67); removes `ClubShell-*` firewall rules and the hosts-file block; gives the adapters the DNS servers they had before `webFilter.dnsServers` (`cache\dns-filter.state`); `-PurgeData` removes `C:\ProgramData\ClubShell`, `-RemoveKioskUser` deletes the account. Run the manual steps below when the script itself is gone |
 
 Manual restore (service not running, hive loaded because the kiosk user is logged on):
 

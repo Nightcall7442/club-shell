@@ -27,6 +27,24 @@ public sealed class SupervisedHostedServiceTests
     }
 
     [Fact]
+    public async Task A_long_run_forgets_the_failures_before_it()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var worker = new FlakyWorker(failRuns: 5);
+        var supervised = new SupervisedHostedService(worker, NullLogger.Instance, time);
+        await supervised.StartAsync(CancellationToken.None);
+        await WaitUntil(() => worker.Runs == 6, time);
+        supervised.Failures.Should().Be(5);
+
+        time.Advance(SupervisedHostedService.StableAfter);
+        worker.Break();
+        await WaitUntil(() => worker.Runs == 7, time);
+
+        supervised.Failures.Should().Be(1, "the next restart waits 5 s again, not minutes");
+        await supervised.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
     public async Task A_start_that_throws_does_not_fail_the_host_start_and_is_retried()
     {
         var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
@@ -70,10 +88,14 @@ public sealed class SupervisedHostedServiceTests
     private sealed class FlakyWorker(int failRuns) : BackgroundService
     {
         private int _runs;
+        private TaskCompletionSource _broken = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public int Runs => Volatile.Read(ref _runs);
 
         public bool Stopped { get; private set; }
+
+        /// <summary>Faults the current run.</summary>
+        public void Break() => Interlocked.Exchange(ref _broken, new(TaskCreationOptions.RunContinuationsAsynchronously)).SetException(new InvalidOperationException("late boom"));
 
         public override async Task StopAsync(CancellationToken cancellationToken)
         {
@@ -89,7 +111,7 @@ public sealed class SupervisedHostedServiceTests
                 throw new InvalidOperationException("boom");
             }
 
-            await Task.Delay(Timeout.Infinite, stoppingToken);
+            await _broken.Task.WaitAsync(stoppingToken);
         }
     }
 

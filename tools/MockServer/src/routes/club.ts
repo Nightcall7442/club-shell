@@ -1654,7 +1654,7 @@ export function topUpWithBonus(
     if (options.owner) OWNER_TRANSACTIONS.add(row.id);
   }
   pushToUser(user.id, 'walletUpdated', balanceOf(user));
-  if (!options.settleDebt) clubHooks.topUp(user, amount);
+  if (!options.settleDebt) clubHooks.topUp(user, amount, transaction);
   return { bonus, transaction };
 }
 

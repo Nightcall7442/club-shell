@@ -15,6 +15,8 @@ import { Button } from '@/components/ui/Button';
 import { useHotkeys } from '@/hooks/useHotkeys';
 import { useAgentEvent, useKioskEvent } from '@/hooks/useTauriEvent';
 import { trackScreen } from '@/lib/analytics';
+import { log } from '@/lib/logger';
+import { api } from '@/lib/tauri';
 import { createAppRouter, isBareRoute, type WindowRole } from '@/router';
 import { AdsCarousel, type AdItem } from '@/screens/Idle/AdsCarousel';
 import { AdminPanel } from '@/screens/Admin/AdminPanel';
@@ -109,6 +111,8 @@ export function GlobalListeners(): JSX.Element {
   pathRef.current = pathname;
   const exitHotkey = useSettingsStore((s) => s.shellConfig?.kiosk.exitHotkey || DEFAULT_EXIT_HOTKEY);
   const [adminOpen, setAdminOpen] = useState(false);
+  /** Counts the presses of the exit hotkey: each one asks for the input again. */
+  const [adminAsked, setAdminAsked] = useState(0);
   const [ads, setAds] = useState<ShowAdsArgs | null>(null);
 
   // Screen views (deduped per route inside `trackScreen`).
@@ -169,10 +173,17 @@ export function GlobalListeners(): JSX.Element {
     }
   });
 
-  const openAdmin = useCallback(() => setAdminOpen(true), []);
+  const openAdmin = useCallback(() => {
+    setAdminOpen(true);
+    setAdminAsked((n) => n + 1);
+  }, []);
   const closeAdmin = useCallback(() => setAdminOpen(false), []);
   const closeAds = useCallback(() => setAds(null), []);
   useHotkeys({ [exitHotkey]: openAdmin, 'kiosk:exit': openAdmin }, [exitHotkey]);
+  // Told once the dialog is on the page, and closed on a fresh page (a reload under an open dialog).
+  useEffect(() => {
+    api.kiosk.adminPrompt(adminOpen).catch((e: unknown) => log.warn('admin prompt', e));
+  }, [adminOpen, adminAsked]);
 
   return (
     <>

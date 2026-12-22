@@ -3,7 +3,7 @@
 .SYNOPSIS
     Uninstalls the ClubShell Agent: stops and removes the service, restores explorer.exe as the shell, clears
     auto-logon, turns USB storage back on, gives back the browser policies the Agent wrote (D-112), removes ClubShell
-    firewall rules and the hosts-file block, and optionally purges data and the kiosk user.
+    firewall rules and the hosts-file block, gives the adapters their DNS servers back, and optionally purges data and the kiosk user.
 .DESCRIPTION
     Reverses install.ps1 / the Agent's runtime policy. Safe and logged; supports -WhatIf. The Agent normally restores
     the shell and auto-logon when a policy is reverted, but this script re-asserts those in case the service is gone.
@@ -158,8 +158,9 @@ if ((Test-Path -LiteralPath $usbStor) -and $PSCmdlet.ShouldProcess('USBSTOR', 'A
 }
 # The HID install block the policy may have set (DenyDeviceClasses\1 = HID class); left alone when it is someone else's.
 $deviceInstall = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions'
-$hidClass = '{745a17a0-74d3-11d0-b6fe-00a0c9f57da2}'
-if ((Get-ItemProperty -LiteralPath "$deviceInstall\DenyDeviceClasses" -Name '1' -ErrorAction SilentlyContinue).'1' -eq $hidClass) {
+# The second one is what agents up to 1.0.34 wrote by mistake.
+$hidClass = '{745a17a0-74d3-11d0-b6fe-00a0c90f57da}', '{745a17a0-74d3-11d0-b6fe-00a0c9f57da2}'
+if ((Get-ItemProperty -LiteralPath "$deviceInstall\DenyDeviceClasses" -Name '1' -ErrorAction SilentlyContinue).'1' -in $hidClass) {
     Remove-RegistryValueSafe -Path "$deviceInstall\DenyDeviceClasses" -Name '1'
     Set-ItemProperty -LiteralPath $deviceInstall -Name 'DenyDeviceClasses' -Value 0 -Type DWord -ErrorAction SilentlyContinue
 }
@@ -233,6 +234,38 @@ if (Test-Path -LiteralPath $HostsPath) {
         Set-Content -LiteralPath $HostsPath -Value $kept -Encoding ascii
         Write-Host "Removed the ClubShell hosts-file block."
     }
+}
+
+# 4b. DNS servers of the adapters (webFilter.dnsServers): what DnsFilter remembered before it set its own, one adapter per
+# line, '<name>\t<dhcp|ip,ip>' (UTF-8). Before the purge below, which would delete the only record of them. -------------
+$dnsState = Join-Path $ProgramData 'cache\dns-filter.state'
+if (Test-Path -LiteralPath $dnsState) {
+    $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'
+    $dnsRestored = $true
+    foreach ($line in @(Get-Content -LiteralPath $dnsState -Encoding UTF8)) {
+        $adapter, $original = $line -split "`t", 2
+        if (-not $adapter -or -not $original) { continue }
+        if (-not $PSCmdlet.ShouldProcess($adapter, "Restore DNS servers ($original)")) { $dnsRestored = $false; continue }
+        $global:LASTEXITCODE = 0
+        if ($original -eq 'dhcp') {
+            & $netsh interface ipv4 set dnsservers "name=$adapter" 'source=dhcp' | Out-Null
+        } else {
+            $servers = @($original -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            & $netsh interface ipv4 set dnsservers "name=$adapter" 'source=static' "address=$($servers[0])" 'register=primary' 'validate=no' | Out-Null
+            for ($i = 1; $i -lt $servers.Count -and $LASTEXITCODE -eq 0; $i++) {
+                & $netsh interface ipv4 add dnsservers "name=$adapter" "address=$($servers[$i])" "index=$($i + 1)" 'validate=no' | Out-Null
+            }
+        }
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "Restored the DNS servers of '$adapter' ($original)."
+        } else {
+            $dnsRestored = $false
+            Write-Warning "DNS servers of '$adapter' not restored (netsh exit code $LASTEXITCODE); they were: $original."
+        }
+    }
+    $global:LASTEXITCODE = 0
+    # Kept when an adapter failed: a later Agent or another run of this script tries again.
+    if ($dnsRestored) { Remove-Item -LiteralPath $dnsState -Force -ErrorAction SilentlyContinue }
 }
 
 # 5. Optional data + kiosk user. ---------------------------------------------------------------

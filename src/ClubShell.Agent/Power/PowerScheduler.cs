@@ -1,5 +1,7 @@
 using System.Net.Sockets;
 using System.Runtime.Versioning;
+using ClubShell.Agent.Ipc;
+using ClubShell.Agent.Watchdog;
 using ClubShell.Contracts.Sessions;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
@@ -28,7 +30,8 @@ public interface IIdleMonitor
 /// <summary>
 /// Implements <c>PowerPolicy</c>: a daily scheduled shutdown at <c>power.scheduledShutdown</c> (deferred while a
 /// session is open and fired as soon as it ends, within <see cref="ScheduledShutdownWindow"/>; re-armed the next
-/// day), an idle shutdown after <c>power.idleShutdownMin</c> without a session, and the Wake-on-LAN relay for the
+/// day), an idle shutdown after <c>power.idleShutdownMin</c> since the last session, signed-in player,
+/// sign-in attempt or staff maintenance, and the Wake-on-LAN relay for the
 /// server <c>wake</c> command.
 /// </summary>
 [SupportedOSPlatform("windows")]
@@ -46,14 +49,20 @@ public sealed class PowerScheduler : BackgroundService
     private readonly IOptionsMonitor<AgentSettings> _settings;
     private readonly IClock _clock;
     private readonly ILogger<PowerScheduler> _logger;
+    private readonly ShellUserContext _users;
+    private readonly AdminMaintenance _maintenance;
     private DateOnly? _lastScheduledDate;
     private bool _deferralLogged;
 
     /// <summary>Local time this scheduler started: a scheduled shutdown is due only if its moment came after it.</summary>
     private readonly DateTime _startedLocal;
 
+    /// <summary>When the PC was last seen in use (<see cref="TimeProvider.GetTimestamp"/>: a clock correction is not idle time).</summary>
+    private long _lastUse;
+    private int _signInAttempts;
+
     /// <summary>Creates the scheduler.</summary>
-    public PowerScheduler(PowerCommands commands, ISessionService sessions, IIdleMonitor idle, IPolicyEnforcer policies, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<PowerScheduler> logger)
+    public PowerScheduler(PowerCommands commands, ISessionService sessions, IIdleMonitor idle, IPolicyEnforcer policies, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<PowerScheduler> logger, ShellUserContext users, AdminMaintenance maintenance)
     {
         ArgumentNullException.ThrowIfNull(commands);
         ArgumentNullException.ThrowIfNull(sessions);
@@ -62,6 +71,8 @@ public sealed class PowerScheduler : BackgroundService
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(users);
+        ArgumentNullException.ThrowIfNull(maintenance);
         _commands = commands;
         _sessions = sessions;
         _idle = idle;
@@ -69,7 +80,10 @@ public sealed class PowerScheduler : BackgroundService
         _settings = settings;
         _clock = clock;
         _logger = logger;
+        _users = users;
+        _maintenance = maintenance;
         _startedLocal = clock.LocalNow.DateTime;
+        _lastUse = clock.Provider.GetTimestamp();
     }
 
     /// <summary>
@@ -111,9 +125,28 @@ public sealed class PowerScheduler : BackgroundService
         }
     }
 
+    /// <summary>
+    /// How long nobody has used the PC: no session, signed-in player, sign-in attempt or staff maintenance as of the calls so
+    /// far (one every 30 s). The input detector alone counts from the boot (session 0 never sees the player), so it would
+    /// switch the PC off the moment a session ends.
+    /// </summary>
+    public TimeSpan MeasureIdle()
+    {
+        var attempts = _users.SignInAttempts;
+        if (_sessions.State.IsOpen() || _users.IsAuthenticated || _maintenance.IsActive || attempts != _signInAttempts)
+        {
+            _signInAttempts = attempts;
+            _lastUse = _clock.Provider.GetTimestamp();
+        }
+
+        var free = _clock.Provider.GetElapsedTime(_lastUse);
+        return _idle.Idle < free ? _idle.Idle : free;
+    }
+
     /// <summary>Evaluates the power policy once (called every 30 s by the service loop; public for tests and diagnostics).</summary>
     public async Task EvaluateAsync(CancellationToken cancellationToken)
     {
+        var idle = MeasureIdle();
         var policy = _policies.Current?.Power;
         if (policy is null || _commands.IsPending)
         {
@@ -146,9 +179,9 @@ public sealed class PowerScheduler : BackgroundService
             }
         }
 
-        if (policy.IdleShutdownMin is int minutes && minutes > 0 && !sessionOpen && _idle.Idle >= TimeSpan.FromMinutes(minutes))
+        if (policy.IdleShutdownMin is int minutes && minutes > 0 && idle >= TimeSpan.FromMinutes(minutes))
         {
-            _logger.LogInformation("PC idle for {Idle} without a session; idle shutdown after {Minutes} min", _idle.Idle, minutes);
+            _logger.LogInformation("PC idle for {Idle} without a session; idle shutdown after {Minutes} min", idle, minutes);
             _ = await _commands.ShutdownAsync(null, $"Idle for {minutes} minutes", force: true, cancellationToken).ConfigureAwait(false);
         }
     }

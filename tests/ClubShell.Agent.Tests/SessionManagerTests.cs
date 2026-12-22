@@ -283,6 +283,7 @@ public sealed class SessionManagerTests : IDisposable
     private static readonly Guid TariffId = Guid.NewGuid();
 
     private readonly TempDir _dir = new();
+    private readonly AgentSettings _settings = new() { PcId = PcId, Zone = "vip" };
     private readonly FakeTimeProvider _time = new(T0);
     private readonly IServerClient _server = Substitute.For<IServerClient>();
     private readonly ISessionEventSink _sink = Substitute.For<ISessionEventSink>();
@@ -293,7 +294,7 @@ public sealed class SessionManagerTests : IDisposable
 
     public SessionManagerTests()
     {
-        var settings = new AgentSettings { PcId = PcId, Zone = "vip" };
+        AgentSettings settings = _settings;
         settings.Paths.ProgramData = _dir.Root;
         // Fake-time advances fire hundreds of ticks at once; a long persist interval keeps the background SQLite writes few.
         settings.Session.PersistIntervalSec = 600;
@@ -486,7 +487,7 @@ public sealed class SessionManagerTests : IDisposable
             .Returns(ServerSession(id, secondsLeft: 5400, cost: 15_000));
         await _manager.StartAsync(Request(), CancellationToken.None);
 
-        PlaySession extended = await _manager.ExtendAsync(30, null, CancellationToken.None);
+        PlaySession extended = await _manager.ExtendAsync(30, null, null, CancellationToken.None);
 
         extended.SecondsLeft.Should().Be(5400);
         extended.Cost.Should().Be(Money.Uzs(15_000));
@@ -498,7 +499,7 @@ public sealed class SessionManagerTests : IDisposable
         data.Minutes.Should().Be(30);
         data.Cost.Should().Be(Money.Uzs(5_000), "the delta between the server cost before and after");
 
-        Func<Task> zero = () => _manager.ExtendAsync(0, null, CancellationToken.None);
+        Func<Task> zero = () => _manager.ExtendAsync(0, null, null, CancellationToken.None);
         (await zero.Should().ThrowAsync<IpcException>()).Which.Code.Should().Be(ErrorCode.Validation);
     }
 
@@ -699,7 +700,7 @@ public sealed class SessionManagerTests : IDisposable
         await _manager.StartAsync(Request(), CancellationToken.None);
 
         (await _store.GetCachedUserAsync(UserId, CancellationToken.None))!.Balance.Should().Be(Money.Uzs(2_000), "6 000 for the hour was taken from the cached 8 000");
-        Func<Task> extend = () => _manager.ExtendAsync(30, null, CancellationToken.None);
+        Func<Task> extend = () => _manager.ExtendAsync(30, null, null, CancellationToken.None);
         (await extend.Should().ThrowAsync<IpcException>()).Which.Code.Should().Be(ErrorCode.InsufficientFunds, "3 000 for 30 min > the 2 000 left");
         _manager.Current!.SecondsLeft.Should().Be(3600);
     }
@@ -718,7 +719,7 @@ public sealed class SessionManagerTests : IDisposable
         var cached = (await _store.GetCachedUserAsync(UserId, CancellationToken.None))!;
         cached.Bonus.Should().Be(Money.Uzs(0), "the hour's 6 000 took the whole 5 000 bonus first");
         cached.Balance.Should().Be(Money.Uzs(1_000), "and the remaining 1 000 from the balance");
-        Func<Task> extend = () => _manager.ExtendAsync(30, null, CancellationToken.None);
+        Func<Task> extend = () => _manager.ExtendAsync(30, null, null, CancellationToken.None);
         (await extend.Should().ThrowAsync<IpcException>()).Which.Code.Should().Be(ErrorCode.InsufficientFunds, "3 000 for 30 min > the 1 000 left");
     }
 
@@ -844,7 +845,291 @@ public sealed class SessionManagerTests : IDisposable
         _manager.Current!.Cost.Should().Be(Money.Uzs(270), "the server's figure, with its day rate and the player's discount");
     }
 
+    // ---- an end always ends, a purchase is one purchase, the outbox speaks before the server's view ------------
+
+    [Fact]
+    public async Task End_goes_on_without_the_caller_that_asked_for_it()
+    {
+        Guid id = await StartOnlineAsync();
+        var answer = new TaskCompletionSource<SessionEndResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken seen = default;
+        _server.EndSessionAsync(id, Arg.Any<SessionEndReport>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            seen = call.Arg<CancellationToken>();
+            return answer.Task.WaitAsync(seen);
+        });
+        using var pipe = new CancellationTokenSource();
+
+        Task<SessionEndResult> end = _manager.EndAsync(SessionEndReason.User, pipe.Token);
+        await pipe.CancelAsync(); // the Shell died mid-request
+        await FluentActions.Awaiting(() => end).Should().ThrowAsync<OperationCanceledException>();
+        seen.IsCancellationRequested.Should().BeFalse("the end is not the caller's to cancel");
+        answer.SetResult(new SessionEndResult(ServerSession(id, state: SessionState.Ended), Money.Uzs(10_000), Money.Zero));
+
+        await _manager.FinishEndingAsync(CancellationToken.None); // takes the gate: the end is through
+        _manager.State.Should().Be(SessionState.Idle);
+        _manager.Current.Should().BeNull();
+        await _sink.Received(1).PublishSessionEndedAsync(Arg.Any<SessionEndedEvent>(), Arg.Any<CancellationToken>());
+        (await _store.LoadCurrentAsync(CancellationToken.None)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task End_the_server_answers_with_anything_unexpected_is_settled_through_the_outbox(bool transport)
+    {
+        Guid id = await StartOnlineAsync();
+        _server.EndSessionAsync(id, Arg.Any<SessionEndReport>(), Arg.Any<CancellationToken>()).ThrowsAsync(
+            transport ? new IOException("connection reset in the body") : new ServerApiException(ErrorCode.NotFound, HttpStatusCode.NotFound, null, null, "no such session"));
+
+        await _manager.EndAsync(SessionEndReason.User, CancellationToken.None);
+
+        _manager.State.Should().Be(SessionState.Idle);
+        (await _store.DequeueBatchAsync(10, CancellationToken.None)).Should().ContainSingle(q => q.SessionId == id && q.Event.Type == SessionEventType.Ended);
+    }
+
+    [Fact]
+    public async Task An_end_left_half_way_is_finished_by_the_maintenance_tick()
+    {
+        Guid id = Guid.NewGuid();
+        await _store.SaveSessionAsync(ServerSession(id, secondsLeft: 30), null, CancellationToken.None);
+        _time.Advance(TimeSpan.FromSeconds(120));
+        _server.GetCurrentSessionAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).ThrowsAsync(Unavailable());
+        _server.EndSessionAsync(id, Arg.Any<SessionEndReport>(), Arg.Any<CancellationToken>())
+            .Returns(new SessionEndResult(ServerSession(id, state: SessionState.Ended), Money.Uzs(10_000), Money.Zero));
+        _sink.PublishAsync(Arg.Is<SessionEvent>(e => e.Type == SessionEventType.Warning), Arg.Any<CancellationToken>())
+            .Returns(_ => ValueTask.FromException(new OperationCanceledException()));
+
+        // The time is up, but the grace never starts: the warning failed.
+        await FluentActions.Awaiting(() => _manager.RestoreAsync(CancellationToken.None)).Should().ThrowAsync<OperationCanceledException>();
+        _manager.State.Should().Be(SessionState.Ending);
+
+        await _manager.FinishEndingAsync(CancellationToken.None);
+        await _manager.FinishEndingAsync(CancellationToken.None);
+
+        _manager.State.Should().Be(SessionState.Idle);
+        await _server.Received(1).EndSessionAsync(id, Arg.Is<SessionEndReport>(r => r.Reason == SessionEndReason.TimeUp), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task FinishEnding_leaves_a_running_session_and_a_running_grace_alone()
+    {
+        Guid id = Guid.NewGuid();
+        await _store.SaveSessionAsync(ServerSession(id, secondsLeft: 30), null, CancellationToken.None);
+        _server.GetCurrentSessionAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).ThrowsAsync(Unavailable());
+        await _manager.RestoreAsync(CancellationToken.None);
+        await _manager.FinishEndingAsync(CancellationToken.None);
+        _manager.State.Should().Be(SessionState.Active);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await _time.WaitForTimersAsync(1, cts.Token);
+        _time.Advance(TimeSpan.FromSeconds(31));
+        await UntilAsync(() => _manager.State == SessionState.Ending);
+        await _manager.FinishEndingAsync(CancellationToken.None);
+
+        _manager.State.Should().Be(SessionState.Ending, "the player still has the grace");
+    }
+
+    [Fact]
+    public async Task Extend_repeated_with_the_same_key_waits_for_the_first_and_buys_once()
+    {
+        Guid id = await StartOnlineAsync();
+        Guid key = Guid.NewGuid();
+        var answer = new TaskCompletionSource<PlaySession>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _server.ExtendSessionAsync(id, Arg.Any<SessionExtendRequest>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(answer.Task);
+
+        Task<PlaySession> first = _manager.ExtendAsync(30, null, key, CancellationToken.None);
+        Task<PlaySession> second = _manager.ExtendAsync(30, null, key, CancellationToken.None);
+        second.IsCompleted.Should().BeFalse();
+        answer.SetResult(ServerSession(id, secondsLeft: 5400, cost: 15_000));
+
+        (await first).SecondsLeft.Should().Be(5400);
+        (await second).SecondsLeft.Should().Be(5400);
+        await _server.Received(1).ExtendSessionAsync(id, Arg.Any<SessionExtendRequest>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+        await _server.Received(1).ExtendSessionAsync(id, Arg.Is<SessionExtendRequest>(r => r.IdempotencyKey == null), key, Arg.Any<CancellationToken>());
+        Events().Should().ContainSingle(e => e.Type == SessionEventType.Extended);
+    }
+
+    [Fact]
+    public async Task Extend_applied_offline_is_not_bought_again_by_a_repeat_and_carries_its_key_to_the_server()
+    {
+        Guid id = await StartOnlineAsync();
+        Tariffs(StandardTariff());
+        Guid key = Guid.NewGuid();
+        _server.ExtendSessionAsync(id, Arg.Any<SessionExtendRequest>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>()).ThrowsAsync(Unavailable());
+
+        await _manager.ExtendAsync(30, null, key, CancellationToken.None);
+        PlaySession again = await _manager.ExtendAsync(30, null, key, CancellationToken.None);
+
+        again.SecondsLeft.Should().Be(5400);
+        (await _store.GetCachedUserAsync(UserId, CancellationToken.None))!.Balance.Should().Be(Money.Uzs(97_000), "3 000 taken once");
+        var queued = (await _store.DequeueBatchAsync(10, CancellationToken.None)).Should().ContainSingle(q => q.Event.Type == SessionEventType.Extended).Which;
+        queued.Event.DataAs<SessionExtendedData>().Should().Be(new SessionExtendedData(30, Money.Uzs(3_000), TariffId, key));
+
+        (await _manager.ExtendAsync(30, null, null, CancellationToken.None)).SecondsLeft.Should().Be(7200, "an old Shell sends no key: every request is a purchase");
+    }
+
+    [Fact]
+    public async Task Extend_offline_keeps_to_the_limits_of_an_offline_start()
+    {
+        Offline();
+        Tariffs(StandardTariff() with { MaxMinutes = 180 });
+        await _manager.StartAsync(Request(), CancellationToken.None);
+        (await Refused(121)).Code.Should().Be(ErrorCode.Validation, "60 + 121 > the tariff's 180");
+
+        _settings.Offline.MaxOfflineMinutes = 100;
+        IpcError cap = await Refused(60);
+        cap.Code.Should().Be(ErrorCode.Conflict);
+        cap.DetailsAs<ReasonDetails>()!.Reason.Should().Be("offlineUnavailable");
+
+        _settings.Offline.MaxOfflineMinutes = 240;
+        DateTime local = _time.GetUtcNow().LocalDateTime;
+        _settings.Offline.MinorCurfew = new MinorCurfewSettings { Enabled = true, MinorAge = 18, From = local.AddMinutes(90).ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture), To = local.AddMinutes(300).ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) };
+        IpcError curfew = await Refused(31);
+        curfew.Code.Should().Be(ErrorCode.PolicyDenied, "no date of birth: 60 + 31 min would run into the curfew");
+        (await _manager.ExtendAsync(30, null, null, CancellationToken.None)).SecondsLeft.Should().Be(5400);
+
+        _settings.Offline.Enabled = false;
+        (await Refused(1)).Code.Should().Be(ErrorCode.AgentOffline);
+
+        async Task<IpcError> Refused(int minutes) =>
+            (await FluentActions.Awaiting(() => _manager.ExtendAsync(minutes, null, null, CancellationToken.None)).Should().ThrowAsync<IpcException>()).Which.Error;
+    }
+
+    [Fact]
+    public async Task Extend_offline_with_a_package_adds_the_packages_minutes()
+    {
+        Offline();
+        Tariffs(StandardTariff() with { IsPackage = true, PackageMinutes = 60, PackagePrice = Money.Uzs(5_000) });
+        await _manager.StartAsync(Request(), CancellationToken.None);
+
+        PlaySession extended = await _manager.ExtendAsync(600, null, null, CancellationToken.None);
+
+        extended.SecondsLeft.Should().Be(7200, "one package price buys one package");
+        extended.Cost.Should().Be(Money.Uzs(10_000));
+    }
+
+    [Fact]
+    public async Task A_session_ended_offline_does_not_come_back_from_the_servers_older_view()
+    {
+        Guid id = await StartOnlineAsync();
+        _server.EndSessionAsync(id, Arg.Any<SessionEndReport>(), Arg.Any<CancellationToken>()).ThrowsAsync(Unavailable());
+        await _manager.EndAsync(SessionEndReason.User, CancellationToken.None);
+        int started = Events().Count(e => e.Type == SessionEventType.Started);
+
+        // Still undelivered: a push and a sync both show the session open.
+        _server.PostSessionEventsAsync(Arg.Any<Guid>(), Arg.Any<SessionEventsBatch>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>()).ThrowsAsync(Unavailable());
+        _server.GetCurrentSessionAsync(PcId, Arg.Any<CancellationToken>()).Returns(ServerSession(id));
+        await _manager.ApplyServerSessionAsync(ServerSession(id), CancellationToken.None);
+        await _manager.SyncWithServerAsync(CancellationToken.None);
+        _manager.State.Should().Be(SessionState.Idle);
+
+        // The server is back: the end goes out before the server is asked what is open.
+        bool ended = false;
+        _server.PostSessionEventsAsync(id, Arg.Any<SessionEventsBatch>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            ended = true;
+            return Task.CompletedTask;
+        });
+        _server.GetCurrentSessionAsync(PcId, Arg.Any<CancellationToken>()).Returns(_ => ended ? null : ServerSession(id));
+        _time.Advance(TimeSpan.FromMinutes(6));
+        await _manager.SyncWithServerAsync(CancellationToken.None);
+
+        ended.Should().BeTrue();
+        _manager.State.Should().Be(SessionState.Idle);
+        Events().Count(e => e.Type == SessionEventType.Started).Should().Be(started);
+    }
+
+    [Fact]
+    public async Task Time_bought_offline_is_not_wiped_by_a_server_that_has_not_heard_of_it()
+    {
+        Guid id = await StartOnlineAsync();
+        Tariffs(StandardTariff());
+        _server.ExtendSessionAsync(id, Arg.Any<SessionExtendRequest>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>()).ThrowsAsync(Unavailable());
+        await _manager.ExtendAsync(60, null, null, CancellationToken.None);
+
+        await _manager.ApplyServerSessionAsync(ServerSession(id, secondsLeft: 600), CancellationToken.None);
+
+        _manager.Current!.SecondsLeft.Should().Be(7200, "the extension is still in the outbox");
+
+        _server.GetCurrentSessionAsync(PcId, Arg.Any<CancellationToken>()).Returns(ServerSession(id, secondsLeft: 7000));
+        await _manager.SyncWithServerAsync(CancellationToken.None);
+        _manager.Current!.SecondsLeft.Should().Be(7000, "delivered: the server's figure counts again");
+    }
+
+    [Fact]
+    public async Task A_finished_offline_session_waits_while_another_one_is_open_and_is_never_given_up_for_it()
+    {
+        Offline();
+        Tariffs(StandardTariff());
+        PlaySession local = await _manager.StartAsync(Request(), CancellationToken.None);
+        await _manager.EndAsync(SessionEndReason.User, CancellationToken.None);
+        Guid other = Guid.NewGuid();
+        await _store.EnqueueEventAsync(SessionEvent.Ended(other, T0, SessionEndReason.User), CancellationToken.None);
+        _server.CreateSessionAsync(Arg.Any<SessionCreateRequest>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new ServerApiException(ErrorCode.SessionAlreadyActive, HttpStatusCode.Conflict, null, null, "An open session already exists"));
+        _server.ClearReceivedCalls();
+
+        for (int i = 0; i < 40; i++)
+        {
+            await _store.FlushAsync(_server, CancellationToken.None);
+            _time.Advance(TimeSpan.FromSeconds(15));
+        }
+
+        (await _store.PendingFinishedAsync(CancellationToken.None)).Should().ContainSingle().Which.Attempts.Should().Be(0);
+        await _server.Received(1).PostSessionEventsAsync(other, Arg.Any<SessionEventsBatch>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+        _server.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(IServerClient.CreateSessionAsync)).Should().BeLessThan(10, "it backs off");
+
+        _time.Advance(TimeSpan.FromMinutes(6));
+        _server.CreateSessionAsync(Arg.Any<SessionCreateRequest>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(ServerSession(local.Id));
+        (await _store.FlushAsync(_server, CancellationToken.None)).Sent.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_finished_offline_session_the_server_refuses_for_good_is_reported_as_dead_lettered()
+    {
+        Offline();
+        Tariffs(StandardTariff());
+        await _manager.StartAsync(Request(), CancellationToken.None);
+        await _manager.EndAsync(SessionEndReason.User, CancellationToken.None);
+        _server.CreateSessionAsync(Arg.Any<SessionCreateRequest>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new ServerApiException(ErrorCode.Validation, HttpStatusCode.BadRequest, null, null, "bad"));
+
+        int dead = 0;
+        for (int i = 0; i < OfflineSessionStore.MaxDeliveryAttempts; i++)
+        {
+            dead += (await _store.FlushAsync(_server, CancellationToken.None)).DeadLettered;
+        }
+
+        dead.Should().Be(1, "it goes to the server with offlineQueueFlushed");
+    }
+
     // ---- helpers --------------------------------------------------------------------------------
+
+    private async Task<Guid> StartOnlineAsync()
+    {
+        Guid id = Guid.NewGuid();
+        _server.CreateSessionAsync(Arg.Any<SessionCreateRequest>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(ServerSession(id));
+        await _manager.StartAsync(Request(), CancellationToken.None);
+        return id;
+    }
+
+    private void Offline() =>
+        _server.CreateSessionAsync(Arg.Any<SessionCreateRequest>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>()).ThrowsAsync(Unavailable());
+
+    private void Tariffs(Tariff tariff) =>
+        _server.GetTariffsAsync(Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(new EtagResponse<TariffsResponse>(new TariffsResponse([tariff], T0), null, false));
+
+    private static async Task UntilAsync(Func<bool> condition)
+    {
+        for (int i = 0; i < 250 && !condition(); i++)
+        {
+            await Task.Delay(20);
+        }
+
+        condition().Should().BeTrue();
+    }
 
     private static Contracts.Users.User Player(long balance) =>
         new(UserId, "player", "Player", null, Contracts.Users.UserRole.Member, Money.Uzs(balance), 0, 0, T0.AddDays(-30), T0, Contracts.Users.Locale.Ru, []);

@@ -69,6 +69,7 @@ import {
   OWNER_TRANSACTIONS,
   PAYOUT_DESCRIPTION,
   TOPUP_CANCEL_DESCRIPTION,
+  topUpRuleBonus,
   counterMethod,
   WRITE_OFF_DESCRIPTION,
   budgetOf,
@@ -967,12 +968,17 @@ export function adminRoutes(app: FastifyInstance): void {
           if (available < cashBack) throw errors.conflict('cashShort', { available: uzs(available) });
         }
         if (corrected === amount) throw errors.validation('amount', 'same');
-        const bonus = typeof entry.meta['bonus'] === 'number' ? entry.meta['bonus'] : 0;
+        // The tier's bonus and what the automation gave for it (D-129).
+        const ruleBonus = db.transactions
+          .filter((x) => x.type === 'bonus' && x.ref === tx.id)
+          .reduce((sum, x) => sum + x.amount.amount, 0);
+        const bonus = (typeof entry.meta['bonus'] === 'number' ? entry.meta['bonus'] : 0) + ruleBonus;
         // What the balance can spend: an open postpaid session's bill so far counts against it, less what the bonus
         // account covers of it (D-106). The bonus it gave must still be on the bonus account; nothing spent goes back.
         const open = openSessionForUser(user.id);
         const owed = open && !open.isPrepaid ? (viewSession(open).cost?.amount ?? 0) : 0;
-        const incomingBonus = corrected === null || user.transient ? 0 : topupBonus(corrected);
+        const incomingRules = corrected === null || user.transient ? 0 : topUpRuleBonus(corrected);
+        const incomingBonus = corrected === null || user.transient ? 0 : topupBonus(corrected) + incomingRules;
         const incoming = corrected === null ? 0 : corrected;
         const bonusLeft = Math.max(0, user.bonus.amount) + incomingBonus;
         const spendable = user.balance.amount - Math.max(0, owed - Math.max(0, bonusLeft - bonus));
@@ -1019,7 +1025,7 @@ export function adminRoutes(app: FastifyInstance): void {
           detail: user.displayName,
           meta: {
             method: payMethod,
-            bonus,
+            bonus: bonus - incomingRules,
             transactionId: back.id,
             cancelOf: tx.id,
             topUpAt: tx.createdAt,
@@ -1037,7 +1043,7 @@ export function adminRoutes(app: FastifyInstance): void {
               transactionId: tx.id,
               topUpAt: tx.createdAt,
               amount,
-              bonus,
+              bonus: bonus - incomingRules,
               method: payMethod,
               reasonCode,
               note,

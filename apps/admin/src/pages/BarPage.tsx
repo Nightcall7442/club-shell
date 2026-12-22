@@ -16,7 +16,16 @@
  * the buyer. There is no pay hotkey, and the pay box shows none: its own keys work only inside it. While a sale is on its
  * way the cart cannot change.
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type SetStateAction,
+} from 'react';
 import clsx from 'clsx';
 import type { Product } from '@clubshell/contracts';
 import {
@@ -106,22 +115,65 @@ interface Sent {
   via: 'balance' | 'method';
 }
 
-/** The bar's state outlives the page: a trip to the map keeps the cart, and a frozen sale stays frozen. */
+/**
+ * The bar's state outlives the page: a trip to the map keeps the cart, a frozen sale stays frozen, and a sale still on
+ * its way when the page was left ends here all the same — the page opened again shows how, with a fresh cart.
+ */
 interface Kept {
   lines: Line[];
   saleId: string | null;
   buyer: Buyer;
+  clientMode: boolean;
   frozen: Sent | null;
+  /** A sale is on its way, by the balance or by a method: the cart stays as it was sent until the answer. */
+  paying: Sent['via'] | null;
+  error: string | null;
+  notice: string | null;
+  done: { text: string; change: number | null; receipt: ReceiptData } | null;
 }
 
-let kept: Kept | null = null;
+const GUEST: Buyer = { kind: 'guest' };
+const EMPTY: Kept = {
+  lines: [],
+  saleId: null,
+  buyer: GUEST,
+  clientMode: false,
+  frozen: null,
+  paying: null,
+  error: null,
+  notice: null,
+  done: null,
+};
+
+let kept = EMPTY;
+/** Whose bar it is: a sale of a staff member who signed out meanwhile must not touch the next one's cart. */
+let turn = 0;
+const listeners = new Set<() => void>();
+const subscribe = (l: () => void): (() => void) => {
+  listeners.add(l);
+  return () => listeners.delete(l);
+};
+
+function keep(next: Kept): void {
+  kept = next;
+  listeners.forEach((l) => l());
+}
+
+/** One field of {@link Kept}, used as `useState`. */
+function useKept<K extends keyof Kept>(field: K): [Kept[K], (v: SetStateAction<Kept[K]>) => void] {
+  const value = useSyncExternalStore(subscribe, () => kept[field]);
+  const set = useCallback(
+    (v: SetStateAction<Kept[K]>) => keep({ ...kept, [field]: typeof v === 'function' ? v(kept[field]) : v }),
+    [field],
+  );
+  return [value, set];
+}
 
 // …but not a sign-out: the next staff member never gets the last one's cart, client or frozen sale.
 onSignedOut(() => {
-  kept = null;
+  turn += 1;
+  keep(EMPTY);
 });
-
-const GUEST: Buyer = { kind: 'guest' };
 
 /** A cart line's − / + (32 px, quiet). */
 const STEPPER =
@@ -296,20 +348,21 @@ export default function BarPage(): JSX.Element {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [category, setCategory] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [lines, setLines] = useState<Line[]>(kept?.lines ?? []);
-  const [saleId, setSaleId] = useState<string | null>(kept?.saleId ?? null);
-  const [buyer, setBuyer] = useState<Buyer>(kept?.buyer ?? GUEST);
-  const [clientMode, setClientMode] = useState(kept?.buyer.kind === 'client');
-  const [frozen, setFrozen] = useState<Sent | null>(kept?.frozen ?? null);
+  const [lines, setLines] = useKept('lines');
+  const [saleId, setSaleId] = useKept('saleId');
+  const [buyer, setBuyer] = useKept('buyer');
+  const [clientMode, setClientMode] = useKept('clientMode');
+  const [frozen, setFrozen] = useKept('frozen');
   /** The server said the balance is short (402): pay by a method, with what it said is available. */
   const [short, setShort] = useState<number | null>(null);
   const [payByMethod, setPayByMethod] = useState(false);
-  const [busy, setBusy] = useState(false);
-  /** A method sale is on its way: the cart stays as it was sent until the answer. */
-  const [paying, setPaying] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [done, setDone] = useState<{ text: string; change: number | null; receipt: ReceiptData } | null>(null);
+  const [paying, setPaying] = useKept('paying');
+  const busy = paying === 'balance';
+  const [error, setError] = useKept('error');
+  const [notice, setNotice] = useKept('notice');
+  const [done, setDone] = useKept('done');
+  /** The pay box on the screen is the one the sale on its way went from (not one opened after it left). */
+  const ownBox = useRef(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [topUp, setTopUp] = useState(false);
   /** A phone: no autofocus on the search (its keyboard would cover the shelf). */
@@ -318,13 +371,16 @@ export default function BarPage(): JSX.Element {
   const narrow = useMedia(NARROW_QUERY);
   const [cartOpen, setCartOpen] = useState(false);
   const balanceKey = useHeldKey();
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const searchRef = useRef<HTMLInputElement>(null);
   const gridRef = useRef<HTMLUListElement>(null);
   const searchId = useId();
-
-  useEffect(() => {
-    kept = { lines, saleId, buyer, frozen };
-  }, [lines, saleId, buyer, frozen]);
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -345,7 +401,7 @@ export default function BarPage(): JSX.Element {
   useEffect(
     () =>
       onShowBar(({ userId }) => {
-        if (kept?.frozen) return;
+        if (kept.frozen || kept.paying) return;
         buyerOf(userId, null)
           .then((b) => {
             if (!b) return;
@@ -370,7 +426,7 @@ export default function BarPage(): JSX.Element {
         (q === '' || p.title.toLowerCase().includes(q)),
     );
   }, [products, category, search]);
-  const locked = frozen !== null || busy || paying;
+  const locked = frozen !== null || paying !== null;
   // A frozen sale shows what was sent, not what the cart became.
   const cartLines = frozen?.items ?? lines;
 
@@ -533,34 +589,41 @@ export default function BarPage(): JSX.Element {
   const payMethod = async (p: Payment): Promise<void> => {
     const sent = snapshot('method');
     if (!sent) throw new Error(t('Корзина пуста'));
-    setPaying(true);
+    const mine = turn;
+    ownBox.current = true;
+    setError(null);
+    setPaying('method');
     try {
       const r = await send(sent, { method: p.method, amount: p.amount }, p.key);
-      finish(r.sale, r, sent, p);
+      if (mine === turn) finish(r.sale, r, sent, p);
     } catch (e) {
       const booked = bookedSale(e);
-      if (booked) {
-        finish(booked, null, sent, p);
-        return;
+      if (mine === turn) {
+        if (booked) finish(booked, null, sent, p);
+        else refused(e, sent);
+        // The box that would say it is gone with its page.
+        if (!booked && !alive.current && !isLostAnswer(e)) setError(describe(e));
       }
-      refused(e, sent);
-      throw e;
+      if (!booked) throw e;
     } finally {
-      setPaying(false);
+      ownBox.current = false;
+      if (mine === turn) setPaying(null);
     }
   };
 
   const payBalance = async (): Promise<void> => {
     const sent = snapshot('balance');
-    if (!sent || busy) return;
-    setBusy(true);
+    if (!sent || kept.paying) return;
+    const mine = turn;
+    setPaying('balance');
     setError(null);
     try {
       const r = await send(sent, null, balanceKey.take());
       balanceKey.settle();
-      finish(r.sale, r, sent, null);
+      if (mine === turn) finish(r.sale, r, sent, null);
     } catch (e) {
       balanceKey.settle(e);
+      if (mine !== turn) return;
       const booked = bookedSale(e);
       if (booked) {
         finish(booked, null, sent, null);
@@ -577,7 +640,7 @@ export default function BarPage(): JSX.Element {
           : describe(e),
       );
     } finally {
-      setBusy(false);
+      if (mine === turn) setPaying(null);
       shift.refresh();
     }
   };
@@ -776,7 +839,7 @@ export default function BarPage(): JSX.Element {
                   variant="ghost"
                   size="sm"
                   className="-mr-2"
-                  disabled={busy || paying}
+                  disabled={paying !== null}
                   onClick={() => (frozen ? setConfirmReset(true) : resetCart())}
                 >
                   {t('Сбросить')}
@@ -970,7 +1033,7 @@ export default function BarPage(): JSX.Element {
                   <Button
                     variant="primary"
                     size="lg"
-                    disabled={busy || closed || (frozen !== null && frozen.via !== 'balance')}
+                    disabled={paying !== null || closed || (frozen !== null && frozen.via !== 'balance')}
                     onClick={() => void payBalance()}
                   >
                     {busy
@@ -1006,7 +1069,13 @@ export default function BarPage(): JSX.Element {
                   autoFocus={false}
                   hints={false}
                   totalShown
-                  disabled={total <= 0 ? t('Корзина пуста') : null}
+                  disabled={
+                    total <= 0
+                      ? t('Корзина пуста')
+                      : paying && !ownBox.current
+                        ? t('Эта продажа уже отправлена — ждём ответ сервера')
+                        : null
+                  }
                   onPay={payMethod}
                 />
               )}

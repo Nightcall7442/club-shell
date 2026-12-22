@@ -604,6 +604,8 @@ mod tests {
             mandatory: true,
             published_at: t(3, 0, 0),
             min_agent_version: None,
+            manifest_signature: None,
+            signed_url: None,
         };
         let avail = UpdateAvailable {
             manifest,

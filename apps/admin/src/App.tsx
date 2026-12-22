@@ -42,6 +42,7 @@ import { AudioUnlockChip, CallsBell, CallsRinger, setCalls } from '@/calls';
 import { ClubContext, type ClubState } from '@/club';
 import { GlobalSearch } from '@/clientSearch';
 import { isTyping, sheetOpen, showPc, signedOut } from '@/desk';
+import { ErrorBoundary } from '@/errorBoundary';
 import { describe } from '@/errors';
 import { LANGS, currentLang, dateLocale, setLang, t, useLang } from '@/i18n';
 import {
@@ -72,6 +73,7 @@ import {
 } from '@/icons';
 import { KpiStrip, type HallCounts } from '@/kpi';
 import { TopUpSheet } from '@/paybox';
+import { usePolled } from '@/poll';
 import { useInstall } from '@/pwa';
 import { CashMenu, ShiftChip, ShiftProvider } from '@/shift';
 import { Button, PHONE_QUERY, inputCls, useMedia } from '@/ui';
@@ -686,14 +688,25 @@ export function App(): JSX.Element {
   // A sheet left open by whoever signed out does not greet the next one.
   useEffect(() => setTopUpFor(null), [staff]);
 
-  useEffect(() => {
+  // Only the server's refusal signs out (`call` drops the token on a 401); a server that does not answer is asked again.
+  const [unreachable, setUnreachable] = useState<string | null>(null);
+  const checkToken = useCallback(() => {
     if (!hasToken()) return;
     clubApi
       .me()
-      .then((r) => setStaff(r.staff))
-      .catch(() => setToken(null))
+      .then((r) => {
+        setUnreachable(null);
+        setStaff(r.staff);
+      })
+      .catch((e: unknown) => setUnreachable(hasToken() ? describe(e) : null))
       .finally(() => setChecking(false));
   }, []);
+  useEffect(checkToken, [checkToken]);
+  useEffect(() => {
+    if (unreachable === null) return undefined;
+    const id = setInterval(checkToken, 5000);
+    return () => clearInterval(id);
+  }, [unreachable, checkToken]);
 
   // Whoever signs out takes the inbox, the bar's cart and buyer and any pending desk action with them: the next one
   // starts from the next poll, with an empty cart.
@@ -709,22 +722,18 @@ export function App(): JSX.Element {
     return () => window.removeEventListener('admin:signed-out', out);
   }, []);
 
-  const refreshTop = useCallback(async () => {
-    try {
-      const o = await adminApi.overview();
-      // Occupied: seats with a session (an offline, locked or serviced PC without one is not).
-      setHall({
-        occupied: o.seats.filter((s) => s.session).length,
-        free: o.club.free,
-        total: o.club.total,
-        zones: new Set(o.seats.map((s) => s.pc.zone)).size,
-      });
-      // The players' calls ride on the same poll (the map's own poll refreshes them faster).
-      setCalls(o.calls);
-    } catch {
-      // the pages show their own errors
-    }
-  }, []);
+  // A failure shows nowhere here: the pages show their own errors.
+  const refreshTop = usePolled(adminApi.overview, (o) => {
+    // Occupied: seats with a session (an offline, locked or serviced PC without one is not).
+    setHall({
+      occupied: o.seats.filter((s) => s.session).length,
+      free: o.club.free,
+      total: o.club.total,
+      zones: new Set(o.seats.map((s) => s.pc.zone)).size,
+    });
+    // The players' calls ride on the same poll (the map's own poll refreshes them faster).
+    setCalls(o.calls);
+  });
 
   // "/" — the client search, from anywhere but a field being typed in or a sheet on top. The same key on the Russian
   // layout types "." (`code` Slash), so the key counts, not the character.
@@ -741,6 +750,7 @@ export function App(): JSX.Element {
   }, [staff]);
 
   const signOut = (): void => {
+    setUnreachable(null);
     // Revokes the token on the server (sent before it is dropped below); signing out does not wait for it.
     void clubApi.logout().catch(() => undefined);
     setToken(null);
@@ -787,7 +797,7 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (!staff) return undefined;
     void refreshTop();
-    const a = setInterval(() => void refreshTop(), 5000);
+    const a = setInterval(() => void refreshTop(true), 5000);
     const b = setInterval(() => setNow(new Date()), 1000);
     return () => {
       clearInterval(a);
@@ -796,6 +806,21 @@ export function App(): JSX.Element {
   }, [staff, refreshTop]);
 
   if (checking) return <div className="h-screen" />;
+  if (!staff && unreachable !== null)
+    return (
+      <main className="flex h-screen items-center justify-center p-6">
+        <div role="alert" className="flex max-w-[420px] flex-col gap-4 text-center">
+          <p className="font-display text-[22px] font-medium leading-7 text-hi">{t('Нет связи')}</p>
+          <p className="text-sm leading-6 text-dim">{unreachable}</p>
+          <Button variant="primary" autoFocus onClick={checkToken}>
+            {t('Повторить')}
+          </Button>
+          <Button variant="ghost" onClick={signOut}>
+            {t('Выйти')}
+          </Button>
+        </div>
+      </main>
+    );
   if (!staff) return <Login onDone={setStaff} />;
 
   const owner = staff.role === 'owner';
@@ -1018,9 +1043,11 @@ export function App(): JSX.Element {
             <main className="thin-scrollbar -mx-2 -mb-2 min-h-0 overflow-y-auto px-2 pb-2 max-md:overscroll-contain">
               {/* On a phone the strip scrolls away with the page: the page keeps the screen. */}
               {counter && phone && <KpiStrip hall={hall} />}
-              <Suspense fallback={null}>
-                <Page key={`${current?.id}-${lang}`} isOwner={owner} />
-              </Suspense>
+              <ErrorBoundary key={current?.id}>
+                <Suspense fallback={null}>
+                  <Page key={`${current?.id}-${lang}`} isOwner={owner} />
+                </Suspense>
+              </ErrorBoundary>
             </main>
           </div>
         </div>

@@ -121,6 +121,186 @@ fn modifier_of(vk: u32) -> Option<ModifierKind> {
     }
 }
 
+/// `true` for `Ctrl`, `Alt`, `Shift` and `Win`, either side.
+pub fn is_modifier(vk: u32) -> bool {
+    modifier_of(vk).is_some()
+}
+
+/// The physical modifier keys; the index is the bit in [`Modifiers`].
+const MODIFIER_KEYS: [u32; 8] = [
+    vk::LCONTROL,
+    vk::RCONTROL,
+    vk::LMENU,
+    vk::RMENU,
+    vk::LSHIFT,
+    vk::RSHIFT,
+    vk::LWIN,
+    vk::RWIN,
+];
+
+/// A swallowed modifier still counts as held this long after its last press (auto-repeat renews it).
+const SWALLOWED_HOLD_MS: u32 = 10_000;
+
+/// The modifier keys held, each side on its own: with one bit per kind, releasing the left `Shift`
+/// forgot the right one.
+///
+/// Presses come from the hook's events, because Windows' own key state never learns of a press the
+/// filter swallowed. A release can be missed, though (`Ctrl+Alt+Del` moves the keyboard to another
+/// desktop), and the key stayed "held" until pressed again. So before every other key
+/// [`reconcile`](Self::reconcile) compares with Windows' state, which is up to date for the
+/// modifiers then: only the event being filtered is not in it yet.
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Modifiers {
+    held: u8,
+    /// Presses Windows saw too (not swallowed).
+    passed: u8,
+    /// Event time of the last swallowed press.
+    swallowed_ms: u32,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Modifiers {
+    fn bit(vk: u32) -> Option<u8> {
+        let vk = match vk {
+            vk::CONTROL => vk::LCONTROL,
+            vk::MENU => vk::LMENU,
+            vk::SHIFT => vk::LSHIFT,
+            other => other,
+        };
+        MODIFIER_KEYS
+            .iter()
+            .position(|&key| key == vk)
+            .map(|i| 1 << i)
+    }
+
+    /// Before the filter: takes the event in. `is_down` is Windows' key state (`GetAsyncKeyState`).
+    fn event(&mut self, vk: u32, key_up: bool, time_ms: u32, is_down: impl Fn(u32) -> bool) {
+        match Self::bit(vk) {
+            Some(bit) if key_up => {
+                self.held &= !bit;
+                self.passed &= !bit;
+            }
+            Some(bit) => self.held |= bit,
+            None if !key_up => self.reconcile(time_ms, is_down),
+            None => {}
+        }
+    }
+
+    /// After the filter: what became of a modifier's press.
+    fn filtered(&mut self, vk: u32, key_up: bool, time_ms: u32, action: HookAction) {
+        match (Self::bit(vk), action) {
+            (Some(bit), HookAction::Pass) if !key_up => self.passed |= bit,
+            (Some(_), HookAction::Block) if !key_up => self.swallowed_ms = time_ms,
+            _ => {}
+        }
+    }
+
+    fn reconcile(&mut self, now_ms: u32, is_down: impl Fn(u32) -> bool) {
+        for (i, &key) in MODIFIER_KEYS.iter().enumerate() {
+            let bit = 1 << i;
+            if is_down(key) {
+                self.held |= bit;
+                self.passed |= bit;
+            } else if self.passed & bit != 0
+                || now_ms.wrapping_sub(self.swallowed_ms) > SWALLOWED_HOLD_MS
+            {
+                // Released unseen; or a swallowed press nobody renewed, which Windows never saw either.
+                self.held &= !bit;
+                self.passed &= !bit;
+            }
+        }
+    }
+
+    fn holds(&self, kind: ModifierKind) -> bool {
+        MODIFIER_KEYS
+            .iter()
+            .enumerate()
+            .any(|(i, &key)| self.held & (1 << i) != 0 && modifier_of(key) == Some(kind))
+    }
+}
+
+/// Checks at which a key was down behind the hook's back before the hook counts as gone.
+const MISSES: u32 = 3;
+
+/// Checks skipped after that, so a hook that some other program keeps bypassing is not reinstalled
+/// over and over.
+const REST_CHECKS: u32 = 30;
+
+/// Finds out that Windows dropped the keyboard hook. It does so silently when a hook answers too late
+/// too often (`LowLevelHooksTimeout`; a game taking every core is enough): the handle stays valid and
+/// no event comes any more.
+///
+/// A key that Windows has as down although the hook never saw it go down, and not one event since, is
+/// a miss. With a working hook this does not happen: it sees every press before Windows' key state
+/// does, injected ones too, and the next event of any key starts the count again.
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct HookHealth {
+    /// Keys whose last event seen was a press, by virtual-key code.
+    down: [u128; 2],
+    misses: u32,
+    rest: u32,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl HookHealth {
+    /// The keys looked at: no mouse buttons, no side-less `Shift`/`Ctrl`/`Alt` (the hook gets the
+    /// sides), no media, gamepad or reserved codes.
+    fn keys() -> impl Iterator<Item = u32> {
+        (vk::BACK..vk::SHIFT)
+            .chain(vk::PAUSE..=vk::RMENU)
+            .chain(0xBA..=0xC2)
+            .chain(0xDB..=0xDE)
+    }
+
+    fn slot(vk: u32) -> (usize, u128) {
+        let vk = vk & 0xFF;
+        ((vk / 128) as usize, 1 << (vk % 128))
+    }
+
+    /// The hook was installed while `pressed` were already down.
+    fn installed(&mut self, pressed: &[u32]) {
+        self.misses = 0;
+        for &vk in pressed {
+            let (word, bit) = Self::slot(vk);
+            self.down[word] |= bit;
+        }
+    }
+
+    fn event(&mut self, vk: u32, key_up: bool) {
+        self.misses = 0;
+        let (word, bit) = Self::slot(vk);
+        if key_up {
+            self.down[word] &= !bit;
+        } else {
+            self.down[word] |= bit;
+        }
+    }
+
+    /// Periodic check with the [`keys`](Self::keys) Windows has as down; `true` when the hook has to be
+    /// installed again.
+    fn is_gone(&mut self, pressed: &[u32]) -> bool {
+        if self.rest > 0 {
+            self.rest -= 1;
+            return false;
+        }
+        let missed = pressed.iter().any(|&vk| {
+            let (word, bit) = Self::slot(vk);
+            self.down[word] & bit == 0
+        });
+        if missed {
+            self.misses += 1;
+        }
+        if self.misses < MISSES {
+            return false;
+        }
+        self.misses = 0;
+        self.rest = REST_CHECKS;
+        true
+    }
+}
+
 fn modifier_from_name(token: &str) -> Option<ModifierKind> {
     match token.to_ascii_lowercase().as_str() {
         "ctrl" | "control" | "ctl" => Some(ModifierKind::Ctrl),
@@ -437,7 +617,7 @@ pub fn edge_blocker(bounds: Rect, margin: i32, corners_only: bool) -> MouseFilte
 mod imp {
     use super::*;
     use std::panic::{catch_unwind, AssertUnwindSafe};
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::thread::JoinHandle;
 
@@ -445,7 +625,9 @@ mod imp {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
         SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, HOOKPROC, KBDLLHOOKSTRUCT,
@@ -453,17 +635,14 @@ mod imp {
         WM_QUIT, WM_SYSKEYUP, WM_USER,
     };
 
+    use crate::input::is_key_down;
     use crate::{from_error, Win32Ret};
-
-    const MOD_CTRL: u32 = 1;
-    const MOD_ALT: u32 = 2;
-    const MOD_SHIFT: u32 = 4;
-    const MOD_WIN: u32 = 8;
 
     struct KeyboardState {
         filter: RwLock<KeyFilter>,
-        /// Modifier keys currently held, as observed by this hook (`MOD_*` bits).
-        mods: AtomicU32,
+        /// Modifier keys currently held, as observed by this hook.
+        mods: Mutex<Modifiers>,
+        health: Mutex<HookHealth>,
     }
 
     struct MouseState {
@@ -475,32 +654,27 @@ mod imp {
     static KEYBOARD: Mutex<Option<Arc<KeyboardState>>> = Mutex::new(None);
     static MOUSE: Mutex<Option<Arc<MouseState>>> = Mutex::new(None);
 
+    fn pressed_keys() -> Vec<u32> {
+        HookHealth::keys().filter(|&vk| is_key_down(vk)).collect()
+    }
+
     impl KeyboardState {
         fn event(&self, info: &KBDLLHOOKSTRUCT, key_up: bool) -> KeyEvent {
             let vk = info.vkCode;
-            let bit = match modifier_of(vk) {
-                Some(ModifierKind::Ctrl) => MOD_CTRL,
-                Some(ModifierKind::Alt) => MOD_ALT,
-                Some(ModifierKind::Shift) => MOD_SHIFT,
-                Some(ModifierKind::Win) => MOD_WIN,
-                None => 0,
-            };
-            let mods = if bit == 0 {
-                self.mods.load(Ordering::Relaxed)
-            } else if key_up {
-                self.mods.fetch_and(!bit, Ordering::Relaxed) & !bit
-            } else {
-                self.mods.fetch_or(bit, Ordering::Relaxed) | bit
+            let mods = {
+                let mut mods = self.mods.lock();
+                mods.event(vk, key_up, info.time, is_key_down);
+                *mods
             };
             let flags = info.flags.0;
             KeyEvent {
                 vk,
                 scan: info.scanCode,
                 flags,
-                alt: (mods & MOD_ALT != 0) || (flags & llkhf::ALTDOWN != 0),
-                ctrl: mods & MOD_CTRL != 0,
-                shift: mods & MOD_SHIFT != 0,
-                win: mods & MOD_WIN != 0,
+                alt: mods.holds(ModifierKind::Alt) || (flags & llkhf::ALTDOWN != 0),
+                ctrl: mods.holds(ModifierKind::Ctrl),
+                shift: mods.holds(ModifierKind::Shift),
+                win: mods.holds(ModifierKind::Win),
                 key_up,
             }
         }
@@ -527,7 +701,13 @@ mod imp {
                 let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
                 let msg = wparam.0 as u32;
                 let ev = state.event(info, msg == WM_KEYUP || msg == WM_SYSKEYUP);
-                if state.decide(&ev) == HookAction::Block {
+                state.health.lock().event(ev.vk, ev.key_up);
+                let action = state.decide(&ev);
+                state
+                    .mods
+                    .lock()
+                    .filtered(ev.vk, ev.key_up, info.time, action);
+                if action == HookAction::Block {
                     tracing::trace!(vk = ev.vk, key_up = ev.key_up, "blocked key");
                     return LRESULT(1);
                 }
@@ -608,6 +788,11 @@ mod imp {
                 }
             };
             installed.store(true, Ordering::Release);
+            // Every key and click on the PC waits for this thread, and Windows drops a hook that answers
+            // late: a game loading every core must not keep it from running. The filters are short.
+            if let Err(e) = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) {
+                tracing::warn!(error = %e, "hook thread priority not raised");
+            }
             let _ = ready.send(Ok(GetCurrentThreadId()));
             while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
@@ -639,7 +824,8 @@ mod imp {
         pub fn install(filter: KeyFilter) -> Result<Self> {
             let state = Arc::new(KeyboardState {
                 filter: RwLock::new(filter),
-                mods: AtomicU32::new(0),
+                mods: Mutex::new(Modifiers::default()),
+                health: Mutex::new(HookHealth::default()),
             });
             {
                 let mut slot = KEYBOARD.lock();
@@ -648,6 +834,7 @@ mod imp {
                 }
                 *slot = Some(Arc::clone(&state));
             }
+            state.health.lock().installed(&pressed_keys());
             match HookThread::spawn(WH_KEYBOARD_LL, Some(keyboard_proc), "kbhook") {
                 Ok(thread) => {
                     tracing::info!("WH_KEYBOARD_LL installed");
@@ -673,6 +860,21 @@ mod imp {
         /// `true` while the hook thread holds a live hook.
         pub fn is_installed(&self) -> bool {
             self.thread.installed.load(Ordering::Acquire)
+        }
+
+        /// Call about once a second: installs the hook again when Windows dropped it (see
+        /// [`HookHealth`]). Returns whether it did.
+        pub fn check(&mut self) -> Result<bool> {
+            // Read before taking the lock the hook needs for every key.
+            let pressed = pressed_keys();
+            if !self.state.health.lock().is_gone(&pressed) {
+                return Ok(false);
+            }
+            // The new one first: there is no moment without a hook.
+            let thread = HookThread::spawn(WH_KEYBOARD_LL, Some(keyboard_proc), "kbhook")?;
+            self.state.health.lock().installed(&pressed);
+            self.thread = thread;
+            Ok(true)
         }
     }
 
@@ -758,6 +960,10 @@ mod imp {
 
         pub fn is_installed(&self) -> bool {
             false
+        }
+
+        pub fn check(&mut self) -> Result<bool> {
+            Err(WinUtilError::Unsupported)
         }
     }
 
@@ -1068,5 +1274,120 @@ mod tests {
             ..ev(1, false, false, false, false)
         }
         .injected());
+    }
+
+    /// The hook as it runs: Windows' key state follows the presses that were not swallowed.
+    #[derive(Default)]
+    struct Keyboard {
+        mods: Modifiers,
+        windows: std::collections::HashSet<u32>,
+        now_ms: u32,
+    }
+
+    impl Keyboard {
+        fn key(&mut self, vk: u32, key_up: bool, action: HookAction) -> Modifiers {
+            self.now_ms = self.now_ms.wrapping_add(50);
+            let windows = &self.windows;
+            self.mods
+                .event(vk, key_up, self.now_ms, |k| windows.contains(&k));
+            let seen = self.mods;
+            self.mods.filtered(vk, key_up, self.now_ms, action);
+            if action == HookAction::Pass {
+                if key_up {
+                    self.windows.remove(&vk);
+                } else {
+                    self.windows.insert(vk);
+                }
+            }
+            seen
+        }
+    }
+
+    const A: u32 = 0x41;
+
+    #[test]
+    fn each_side_of_a_modifier_is_held_on_its_own() {
+        let mut kb = Keyboard::default();
+        kb.key(vk::LSHIFT, false, HookAction::Pass);
+        kb.key(vk::RSHIFT, false, HookAction::Pass);
+        kb.key(vk::LSHIFT, true, HookAction::Pass);
+        assert!(
+            kb.key(A, false, HookAction::Pass)
+                .holds(ModifierKind::Shift),
+            "the right one is still held"
+        );
+        kb.key(vk::RSHIFT, true, HookAction::Pass);
+        assert!(!kb
+            .key(A, false, HookAction::Pass)
+            .holds(ModifierKind::Shift));
+    }
+
+    #[test]
+    fn a_release_the_hook_missed_does_not_leave_the_key_held() {
+        // Ctrl+Alt+Del: the presses are seen, the releases happen on the secure desktop.
+        let mut kb = Keyboard::default();
+        kb.key(vk::LCONTROL, false, HookAction::Pass);
+        kb.key(vk::LMENU, false, HookAction::Pass);
+        assert!(kb.key(A, false, HookAction::Pass).holds(ModifierKind::Alt));
+        kb.windows.clear();
+        let seen = kb.key(A, false, HookAction::Pass);
+        assert!(!seen.holds(ModifierKind::Ctrl) && !seen.holds(ModifierKind::Alt));
+        // And a press missed while no hook was installed is found.
+        kb.windows.insert(vk::RCONTROL);
+        assert!(kb.key(A, false, HookAction::Pass).holds(ModifierKind::Ctrl));
+    }
+
+    #[test]
+    fn a_swallowed_modifier_counts_as_held_although_windows_never_saw_it() {
+        // Lock-all: the admin exit chord has to be recognised from swallowed keys.
+        let mut kb = Keyboard::default();
+        for vk in [vk::LCONTROL, vk::LMENU, vk::LSHIFT] {
+            kb.key(vk, false, HookAction::Block);
+        }
+        let seen = kb.key(vk::F1 + 11, false, HookAction::Block);
+        assert!(
+            seen.holds(ModifierKind::Ctrl)
+                && seen.holds(ModifierKind::Alt)
+                && seen.holds(ModifierKind::Shift)
+        );
+        // Its release was missed: it does not stay held for good.
+        kb.now_ms = kb.now_ms.wrapping_add(SWALLOWED_HOLD_MS);
+        assert!(!kb.key(A, false, HookAction::Pass).holds(ModifierKind::Ctrl));
+    }
+
+    #[test]
+    fn a_dropped_hook_is_noticed_from_keys_it_never_saw() {
+        let mut health = HookHealth::default();
+        assert!(!health.is_gone(&[]));
+        // The player types into a hook that is gone: some checks find a key down, some do not.
+        assert!(!health.is_gone(&[A]));
+        assert!(!health.is_gone(&[]));
+        assert!(!health.is_gone(&[A + 1]));
+        assert!(health.is_gone(&[A]));
+        // Then the new one gets its time.
+        for _ in 0..REST_CHECKS {
+            assert!(!health.is_gone(&[A]));
+        }
+    }
+
+    #[test]
+    fn a_working_hook_is_never_taken_for_gone() {
+        let mut health = HookHealth::default();
+        // Held since before the installation, then for minutes without an event (another key ended its
+        // auto-repeat).
+        health.installed(&[vk::LSHIFT]);
+        health.event(A, false);
+        for _ in 0..100 {
+            assert!(!health.is_gone(&[vk::LSHIFT, A]));
+        }
+        // One press lost to a late answer, typing goes on.
+        for _ in 0..100 {
+            assert!(!health.is_gone(&[A + 2]));
+            health.event(A, true);
+        }
+        // Mouse buttons and side-less modifiers are down behind the hook's back by nature.
+        assert!(
+            HookHealth::keys().all(|vk| vk >= vk::BACK && !(vk::SHIFT..=vk::MENU).contains(&vk))
+        );
     }
 }

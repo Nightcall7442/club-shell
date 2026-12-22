@@ -30,7 +30,7 @@ public sealed record AdminGame(
     bool Custom = false, string? VideoUrl = null, IReadOnlyList<string>? Zones = null, IReadOnlyList<GameRegistryValue>? RegistryValues = null,
     bool RunAsInvoker = false, AdminElevationFailure? ElevationFailure = null, AdminTrailer? Trailer = null,
     bool RunAsAdmin = false, IReadOnlyList<string>? GameProcessNames = null, AdminEarlyExit? EarlyExit = null, bool SettingsPathsPreset = false,
-    IReadOnlyList<string>? Advice = null);
+    IReadOnlyList<string>? Advice = null, AdminElevationFailure? AdminRefusal = null);
 
 /// <summary>
 /// D-117: the game's newest exit on a PC since the card was last saved (14 days at most) came within
@@ -43,9 +43,11 @@ public sealed record AdminEarlyExit(string Pc, DateTimeOffset At, int PlayedSec,
 /// <summary>
 /// The newest launch of the game refused for want of administrator rights since the card was last saved (SHELL_CHANGES 96,
 /// <c>gameLaunchFailed {stage: elevation}</c> in the PCs' launch reports, 14 days at most): on which PC and when, so the
-/// owner turns on «Запускать без прав администратора».
+/// owner turns on «Запускать без прав администратора». For a game with «Запускать с правами администратора» it is
+/// <c>adminRefusal</c>: the PC would not give the rights to an exe the players can replace, and <paramref name="Reason"/>
+/// is its own text with the commands that close the folder. Gone after the next successful start on that PC.
 /// </summary>
-public sealed record AdminElevationFailure(string Pc, DateTimeOffset At);
+public sealed record AdminElevationFailure(string Pc, DateTimeOffset At, string? Reason = null);
 
 public sealed record AdminGameList(IReadOnlyList<AdminGame> Items, IReadOnlyList<Guid> Order);
 
@@ -96,16 +98,20 @@ public static partial class CatalogAdminEndpoints
         await using var c = await db.OpenConnectionAsync();
         var catalog = await c.ExecuteScalarAsync<string?>("SELECT (settings -> 'catalog')::text FROM clubs WHERE id = @ClubId", new { staff.ClubId });
         var (order, hidden, featured) = Marks(catalog);
-        var elevation = (await c.QueryAsync<(Guid GameId, string Pc, DateTimeOffset At)>(
+        var elevation = (await c.QueryAsync<(Guid GameId, string Pc, DateTimeOffset At, string? Reason)>(
                 """
-                SELECT DISTINCT ON (r.game_id) r.game_id, p.name, r.created_at
+                SELECT DISTINCT ON (r.game_id) r.game_id, p.name, r.created_at, r.data #>> '{result,error,message}'
                 FROM launch_reports r JOIN games g ON g.id = r.game_id JOIN pcs p ON p.id = r.pc_id
                 WHERE r.club_id = @ClubId AND r.phase = 'launch' AND r.data #>> '{result,error,details,stage}' = 'elevation'
                   AND r.created_at > g.updated_at AND r.created_at > @since
+                  AND NOT EXISTS (
+                      SELECT 1 FROM launch_reports later
+                      WHERE later.club_id = r.club_id AND later.game_id = r.game_id AND later.pc_id = r.pc_id AND later.phase = 'launch'
+                        AND later.created_at > r.created_at AND later.data #>> '{result,ok}' = 'true')
                 ORDER BY r.game_id, r.created_at DESC
                 """,
                 new { staff.ClubId, since = clock.GetUtcNow().AddDays(-14) }))
-            .ToDictionary(e => e.GameId, e => new AdminElevationFailure(e.Pc, e.At));
+            .ToDictionary(e => e.GameId, e => new AdminElevationFailure(e.Pc, e.At, e.Reason));
         var early = await EarlyExitsAsync(c, staff.ClubId, clock.GetUtcNow().AddDays(-14));
         var trailers = await TrailerStore.RowsAsync(c, staff.ClubId);
         var items = (await c.QueryAsync<GameRow>(
@@ -681,7 +687,8 @@ public static partial class CatalogAdminEndpoints
                 Flag(data, "runAsAdmin"),
                 processNames,
                 SettingsPathsPreset: effective.FromPreset,
-                Advice: Games.GameAdvice.For(Title, Text("launcher") ?? "exe", Text("exePath"), Flag(data, "runAsAdmin"), processNames));
+                Advice: Games.GameAdvice.For(Title, Text("launcher") ?? "exe", Text("exePath"), Flag(data, "runAsAdmin"), processNames),
+                AdminRefusal: Flag(data, "runAsAdmin") ? elevation : null);
         }
 
         private static bool Flag(JsonElement data, string name) => data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;

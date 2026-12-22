@@ -308,7 +308,7 @@ impl Drop for PipeTransport {
 /// Windows session of this process (`AuthHelloRequest::wts_session_id`); `-1` when unknown.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn wts_session_id() -> i32 {
+pub(crate) fn wts_session_id() -> i32 {
     use windows::Win32::System::RemoteDesktop::{
         ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
     };
@@ -323,7 +323,7 @@ fn wts_session_id() -> i32 {
 }
 
 #[cfg(not(windows))]
-fn wts_session_id() -> i32 {
+pub(crate) fn wts_session_id() -> i32 {
     0
 }
 

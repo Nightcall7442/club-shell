@@ -264,7 +264,9 @@ function movesOf(ops: Operation[]): ReportMove[] {
 
 /** A cell of the CSV: quoted when it holds the separator, a quote or a line break. */
 function csvCell(v: string | number | null | undefined): string {
-  const s = v === null || v === undefined ? '' : String(v);
+  let s = v === null || v === undefined ? '' : String(v);
+  // A spreadsheet runs a cell that starts like this as a formula, and a player chooses their own name; numbers stay.
+  if (/^[=+\-@\t]/.test(s) && !/^[+-]?\d+(,\d+)?$/.test(s)) s = `'${s}`;
   return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

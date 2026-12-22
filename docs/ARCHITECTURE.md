@@ -333,7 +333,7 @@ succeeds.
 | Login (QR / card / token) | server | denied (`AgentOffline`) |
 | Guest login | server | allowed if `offline.allowNewSessions` |
 | Start session | server | allowed if `offline.allowNewSessions`; cost computed from cached tariffs; capped by `offline.maxOfflineMinutes` and cached balance |
-| Timer / pause / extend | agent | agent (queued as `SessionEvent`) |
+| Timer / pause / extend | agent | agent (queued as `SessionEvent`); an extend keeps to the limits of an offline start (`offline.enabled`, `offline.maxOfflineMinutes`, tariff hours, curfew) |
 | Game launch (no account pool) | agent | agent |
 | Game launch (account pool) | server lease | denied (`AccountPoolExhausted`) unless a lease is cached and unexpired |
 | Shop, chat, booking, tournaments, top-up | server | denied (`ServerUnavailable`) |
@@ -345,7 +345,8 @@ Queue: `OfflineSessionStore` (SQLite WAL, `cache\offline.db`, tables `sessions`,
 events are appended to the `events` outbox (capped at `offline.maxQueue`, oldest dropped) and replayed FIFO
 through `POST /sessions/{id}/events` in batches of ≤ 100 with client-generated ids (`Idempotency-Key`). A
 non-retryable 4xx marks the batch dead-lettered (counted in `OfflineQueueStats.DeadLettered`, surfaced via
-telemetry). After a successful flush the Agent emits `AgentEvent.offlineQueueFlushed{count, deadlettered}`.
+telemetry). An offline session the server refuses with `sessionAlreadyActive` (another one is still open on the PC or
+for the player) is not a failed attempt: it waits 15 s … 5 min and is sent again. After a successful flush the Agent emits `AgentEvent.offlineQueueFlushed{count, deadlettered}`.
 
 ---
 
@@ -363,7 +364,7 @@ C:\ProgramData\ClubShell\
                          (session snapshot, event outbox, cached users), media\ (covers, videos, ads,
                          theme assets: Agent LocalCache → Shell asset scope), saves\ (cloud-save bundles),
                          updates\ (packages)
-   logs\                 agent-YYYYMMDD.json, shell.YYYY-MM-DD.log, shell-crash.log, update-*.log
+   logs\                 agent-YYYYMMDD.json, shell.YYYY-MM-DD.log, shell-crash.log, update-*.log; state\ (pc-baseline.json of the Shell)
    secure\               DPAPI-protected secrets (§3)
    pending-update\       staged package + <component>.json / rollback-<component>.json / failed-<component>.json
    crash-history.json    last 50 Shell crash reports (CrashRecovery)
@@ -457,7 +458,7 @@ unless the key ends with `Ms`.
     "wsUrl": "wss://club.example.uz/ws/agent",    // required
     "clubApiKey": "",                             // as the installer writes it; moved into secure\club.key (DPAPI) at start
     "timeoutSec": 15,                             // per request
-    "tlsPinSha256": [],                           // base64 SPKI pins; empty = system trust only
+    "tlsPinSha256": [],                           // base64 SPKI pins (baseUrl and wsUrl hosts); empty = system trust only
     "retry": { "maxAttempts": 5, "baseDelayMs": 500, "maxDelayMs": 15000 },
     "circuitBreaker": { "failures": 5, "openSec": 30 },
     "clockSkewToleranceSec": 300
@@ -574,6 +575,7 @@ unless the key ends with `Ms`.
     "autoInstall": true,
     "applyWindow": { "from": "04:00", "to": "07:00" },  // local time, HH:mm; null = any time when idle
     "publicKeyPath": "C:\\Program Files\\ClubShell\\Agent\\update-public.pem",
+    "requireManifestSignature": false,            // true = refuse a package whose manifest the publisher did not sign (local only)
     "downloadDir": "cache\\updates"
   },
   "telemetry": {
@@ -656,7 +658,7 @@ unless the key ends with `Ms`.
     "navigation": true
   },
   "monitors": {
-    "primaryIndex": 0,
+    "primaryIndex": 0,                            // 0 = the OS primary; another index = that monitor of the enumeration
     "secondaryMode": "black"                      // black | mirror | wallpaper
   },
   "ui": {

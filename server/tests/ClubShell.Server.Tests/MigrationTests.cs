@@ -48,6 +48,9 @@ public sealed class MigrationTests(ServerFixture server) : IClassFixture<ServerF
         runner.MigrateUp();
         Assert.Equal(login, (await TablesAsync()).Intersect(login).Order());
         Assert.Equal(2, await ScalarAsync("SELECT count(*)::int FROM pg_indexes WHERE indexname IN ('staff_login_failures_source', 'staff_login_failures_club')"));
+        // D-134: the club's sessions by end and by start, built concurrently and valid.
+        Assert.Equal(2, await ScalarAsync(
+            "SELECT count(*)::int FROM pg_index WHERE indisvalid AND indexrelid::regclass::text IN ('sessions_club_ended', 'sessions_club_started')"));
 
         // M0011 alone: the re-enroll window of the re-registration proof (D-78) goes and comes back; M0010 stays.
         const string reenroll = "SELECT count(*)::int FROM information_schema.columns WHERE table_name = 'pcs' AND column_name = 'reenroll_until'";

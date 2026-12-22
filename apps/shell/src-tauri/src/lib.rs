@@ -93,6 +93,7 @@ pub fn run() {
             kiosk::commands::kiosk_set_guard,
             kiosk::commands::kiosk_set_fullscreen,
             kiosk::commands::kiosk_show_overlay,
+            kiosk::commands::kiosk_admin_prompt,
             kiosk::commands::kiosk_monitors,
             kiosk::commands::kiosk_move_to_monitor,
             kiosk::commands::kiosk_virtual_keyboard,
@@ -122,9 +123,10 @@ pub fn run() {
         ))
         .setup(move |app| {
             let handle = app.handle().clone();
-            setup_state.agent.start(None);
-            EventForwarder::spawn(handle.clone(), setup_state.clone());
+            // The kiosk first: the lock and the running games the Agent reports right after hello need it.
             let kiosk = kiosk::spawn_all(&handle, &setup_state)?;
+            EventForwarder::spawn(handle.clone(), setup_state.clone());
+            setup_state.agent.start(None);
             if !kiosk.is_dev() && !kiosk.window().focus() {
                 tracing::warn!("main window did not take the foreground at startup");
             }

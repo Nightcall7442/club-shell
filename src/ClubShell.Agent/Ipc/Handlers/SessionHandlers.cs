@@ -665,13 +665,15 @@ public sealed class SessionHandlers : IIpcHandlerGroup
         // The link as it is now, not as it was at sign-in: a Shell (re)started while the server is down must show offline.
         ConnectivityState mode = _connection.Connectivity;
         bool lockedByStaff = _lock.IsLockedByStaff;
+        // A staff lock of a session outlives an Agent restart (SessionLock keeps its origin); the bridge knows the rest.
+        bool? kioskLocked = lockedByStaff ? true : (_services.GetService(typeof(IpcEventBridge)) as IpcEventBridge)?.KioskLocked;
         if (user is null)
         {
-            return new AuthStatusResponse(false, mode, Readiness: readiness, LockedByStaff: lockedByStaff);
+            return new AuthStatusResponse(false, mode, Readiness: readiness, LockedByStaff: lockedByStaff, KioskLocked: kioskLocked);
         }
 
         bool pinSet = user.HasFlag(SessionLock.PinSetFlag) || await _lock.HasCachedPinAsync(user.Id, cancellationToken).ConfigureAwait(false);
-        return new AuthStatusResponse(true, mode, user, SessionOf(user), _users.ExpiresAt, readiness, lockedByStaff, pinSet);
+        return new AuthStatusResponse(true, mode, user, SessionOf(user), _users.ExpiresAt, readiness, lockedByStaff, pinSet, kioskLocked);
     }
 
     private async Task<QrLoginStart> QrStartAsync(IpcContext context, CancellationToken cancellationToken)
@@ -738,9 +740,14 @@ public sealed class SessionHandlers : IIpcHandlerGroup
             throw IpcError.Validation("minutes", "min").ToException();
         }
 
+        if (request.IdempotencyKey == Guid.Empty)
+        {
+            throw IpcError.Validation("idempotencyKey", "required").ToException();
+        }
+
         User user = context.RequireUser();
         RequireOwnSessionOffline(user);
-        PlaySession session = await _sessions.ExtendAsync(request.Minutes, request.TariffId, cancellationToken).ConfigureAwait(false);
+        PlaySession session = await _sessions.ExtendAsync(request.Minutes, request.TariffId, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
         await RefreshOfflineBalanceAsync(user.Id, cancellationToken).ConfigureAwait(false);
         return session;
     }

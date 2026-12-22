@@ -43,10 +43,7 @@ public sealed class HealthWorker(
             clubs = [.. await c.QueryAsync<Guid>("SELECT id FROM clubs WHERE NOT disabled ORDER BY created_at")];
         }
 
-        foreach (var clubId in clubs)
-        {
-            await RunClubAsync(clubId, cancellationToken);
-        }
+        await PerClub.ForEachAsync(clubs, clubId => RunClubAsync(clubId, cancellationToken), logger, "Health pass");
     }
 
     private async Task RunClubAsync(Guid clubId, CancellationToken cancellationToken)

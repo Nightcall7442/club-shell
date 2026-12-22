@@ -192,7 +192,8 @@ function FlagCounts({ flags }: { flags: Record<Severity, number> }): JSX.Element
 function Thresholds(): JSX.Element | null {
   const st = useClubSettings();
   const c = st.draft?.control;
-  if (!c) return null;
+  const error = st.error && <Note tone="err">{st.error}</Note>;
+  if (!c) return error || null;
   const set = (patch: Partial<ControlSettings>): void => st.set('control', { ...c, ...patch });
   return (
     <>
@@ -218,6 +219,7 @@ function Thresholds(): JSX.Element | null {
           {t('Серьёзные сигналы сразу уходят на вебхуки, подписанные на событие suspicious.')}
         </p>
       </Section>
+      {error}
       <SaveBar
         dirty={st.dirty}
         saving={st.saving}

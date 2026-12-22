@@ -15,6 +15,7 @@ import {
   type Money,
   type ShellFeatures,
   type Tariff,
+  type Transaction,
 } from '@clubshell/contracts';
 import {
   applyTransaction,
@@ -635,12 +636,13 @@ function minutesOf(hhmm: string): number {
 export function activeHappyHour(zone: string, at = new Date()): HappyHour | null {
   const mins = at.getHours() * 60 + at.getMinutes();
   for (const hh of club().happyHours) {
-    if (!hh.days.includes(at.getDay())) continue;
     if (hh.zones.length > 0 && !hh.zones.some((z) => z.toLowerCase() === zone.toLowerCase())) continue;
     const from = minutesOf(hh.from);
     const to = minutesOf(hh.to);
     const inside = from <= to ? mins >= from && mins < to : mins >= from || mins < to;
-    if (inside) return hh;
+    // Past midnight, the minutes after it belong to the window opened the day before (D-133).
+    const day = to < from && mins < to ? (at.getDay() + 6) % 7 : at.getDay();
+    if (inside && hh.days.includes(day)) return hh;
   }
   return null;
 }
@@ -809,7 +811,14 @@ export function emit(event: ClubEvent, text: string, data: Record<string, unknow
 // Automation
 // ---------------------------------------------------------------------------------------------------------------------
 
-async function run(rule: AutomationRule, target: { pcId?: string | null; user?: UserRecord | null }): Promise<void> {
+interface RuleTarget {
+  pcId?: string | null;
+  user?: UserRecord | null;
+  /** The top-up that fired the rule: its bonus refers to it, so the cancel takes it back (D-129). */
+  topUp?: Transaction;
+}
+
+async function run(rule: AutomationRule, target: RuleTarget): Promise<void> {
   const a = rule.action;
   const pcId = target.pcId ?? null;
   const user = target.user ?? null;
@@ -827,7 +836,8 @@ async function run(rule: AutomationRule, target: { pcId?: string | null; user?: 
     case 'bonus':
       // A walk-in guest's throwaway account never gets bonus money (D-36); the rule's other actions still fire.
       if (user && !user.transient) {
-        applyTransaction(user, 'bonus', uzs(a.amount), `Бонус: ${rule.name}`, rule.id);
+        const row = applyTransaction(user, 'bonus', uzs(a.amount), `Бонус: ${rule.name}`, target.topUp?.id ?? rule.id);
+        if (target.topUp && OWNER_TRANSACTIONS.has(target.topUp.id)) OWNER_TRANSACTIONS.add(row.id);
         pushToUser(user.id, 'walletUpdated', balanceOf(user));
       }
       break;
@@ -851,8 +861,18 @@ async function run(rule: AutomationRule, target: { pcId?: string | null; user?: 
   });
 }
 
-function fire(rule: AutomationRule, target: { pcId?: string | null; user?: UserRecord | null }): void {
+function fire(rule: AutomationRule, target: RuleTarget): void {
   run(rule, target).catch((e: unknown) => console.warn(`[rules] ${rule.name}: ${(e as Error).message}`));
+}
+
+/** The enabled `topupAtLeast` rules an amount reaches. */
+function topUpRules(amount: number): AutomationRule[] {
+  return club().automation.filter((r) => r.enabled && r.trigger.kind === 'topupAtLeast' && amount >= r.trigger.value);
+}
+
+/** What those rules give for a top-up of `amount`. */
+export function topUpRuleBonus(amount: number): number {
+  return topUpRules(amount).reduce((sum, r) => sum + (r.action.kind === 'bonus' ? r.action.amount : 0), 0);
 }
 
 /** Event hooks called by the routes. */
@@ -870,10 +890,8 @@ export const clubHooks = {
     }
     emit('sessionOpened', `${findPc(rec.pcId)?.name ?? rec.pcId} · ${user?.displayName ?? ''}`, { sessionId: rec.id });
   },
-  topUp(user: UserRecord, amount: number): void {
-    for (const r of club().automation) {
-      if (r.enabled && r.trigger.kind === 'topupAtLeast' && amount >= r.trigger.value) fire(r, { user, pcId: null });
-    }
+  topUp(user: UserRecord, amount: number, transaction: Transaction): void {
+    for (const r of topUpRules(amount)) fire(r, { user, pcId: null, topUp: transaction });
     if (amount >= club().notifications.bigTopupAt) {
       emit('bigTopup', `${user.displayName}: ${Math.round(amount / 100).toLocaleString('ru-RU')} сум`, {
         userId: user.id,

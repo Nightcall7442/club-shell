@@ -21,6 +21,9 @@ public sealed class SupervisedHostedService : IHostedService, IDisposable
     /// <summary>Longest wait between restarts of a subsystem.</summary>
     public static readonly TimeSpan MaxDelay = TimeSpan.FromMinutes(5);
 
+    /// <summary>A run this long clears the failures before it: an error once a day must not wait <see cref="MaxDelay"/> in the end.</summary>
+    public static readonly TimeSpan StableAfter = TimeSpan.FromMinutes(10);
+
     private readonly IHostedService _inner;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
@@ -42,7 +45,7 @@ public sealed class SupervisedHostedService : IHostedService, IDisposable
     /// <summary>The supervised service.</summary>
     public IHostedService Inner => _inner;
 
-    /// <summary>How many times the subsystem failed so far (start or run).</summary>
+    /// <summary>How many times the subsystem failed (start or run) since it last ran for <see cref="StableAfter"/>.</summary>
     public int Failures => Volatile.Read(ref _failures);
 
     /// <summary>The delay before restart number <paramref name="failures"/>: 5 s, 10 s, 20 s … at most 5 min.</summary>
@@ -127,12 +130,18 @@ public sealed class SupervisedHostedService : IHostedService, IDisposable
 
     private async Task WatchAsync(Task execute)
     {
+        var started = _time.GetTimestamp();
         try
         {
             await execute.ConfigureAwait(false);
         }
         catch (Exception ex) when (!_stopping.IsCancellationRequested && ex is not OperationCanceledException)
         {
+            if (_time.GetElapsedTime(started) >= StableAfter)
+            {
+                Volatile.Write(ref _failures, 0);
+            }
+
             Interlocked.Increment(ref _failures);
             _logger.LogError(ex, "{Service} stopped with an error; the Agent keeps running and starts it again in {Delay}", Name, DelayFor(Failures));
             await RestartAsync().ConfigureAwait(false);

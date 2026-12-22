@@ -52,7 +52,7 @@ import { CallGroupActions, CallMark, groupCalls, groupLine, setCalls, useCalls, 
 import { ClientPicker, pcLabel } from '@/clientSearch';
 import { useClub } from '@/club';
 import { isTyping, onShowPc, onSignedOut, sheetOpen, showBar } from '@/desk';
-import { amountOf, changedAmount, describe, isLostAnswer, reasonOf } from '@/errors';
+import { amountOf, changedAmount, describe, isLostAnswer, reasonOf, sessionOver } from '@/errors';
 import { t } from '@/i18n';
 import { duration, exactDigits, minutesLabel, money, moneyExact, moneyParts } from '@/format';
 import {
@@ -85,6 +85,7 @@ import {
   type TopUpContext,
 } from '@/paybox';
 import { guestSignIn, type ReceiptData } from '@/print';
+import { usePolled } from '@/poll';
 import { useShift } from '@/shift';
 
 /**
@@ -1543,7 +1544,8 @@ function BulkPanel({
             });
           }
         } else {
-          const r = await adminApi.end({ pcId: seat.pc.id });
+          if (!seat.session) continue;
+          const r = await adminApi.end({ pcId: seat.pc.id, sessionId: seat.session.id });
           const settle = seat.user ? settleOf(r, seat, seat.user) : null;
           const parts = [t('✓ сеанс завершён')];
           if (settle && settle.debt > 0) {
@@ -1559,7 +1561,7 @@ function BulkPanel({
           rows.push({ pcId: seat.pc.id, name, text: parts.join(' · '), tone: 'ok' });
         }
       } catch (e) {
-        rows.push({ pcId: seat.pc.id, name, text: describe(e), tone: 'err' });
+        rows.push({ pcId: seat.pc.id, name, text: describe(e), tone: sessionOver(e) ? 'warn' : 'err' });
       }
       setSessionRows([...rows]);
     }
@@ -2043,12 +2045,18 @@ function SeatPanel({
   request?: QuickRequest | null;
 }): JSX.Element {
   const shift = useShift();
-  const [busy, setBusy] = useState<string | null>(null);
+  // The card moves from PC to PC while an answer is on its way: what runs and what came of it belong to a PC.
+  const pcId = seat.pc.id;
+  const [running, setRunning] = useState<Record<string, string | null>>({});
+  const busy = running[pcId] ?? null;
+  const setBusy = (key: string | null): void => setRunning((r) => ({ ...r, [pcId]: key }));
   // Kept across the busy → free switch, so "Сеанс завершён · возврат …" stays readable after the PC frees up (and
   // «Чек» of a seat stays after the PC turns busy).
-  const [note, setNote] = useState<NoteState>(null);
+  const [notes, setNotes] = useState<Record<string, NoteState>>({});
+  const note = notes[pcId] ?? null;
+  const setNote = (n: NoteState): void => setNotes((all) => ({ ...all, [pcId]: n }));
   const [version, setVersion] = useState(0);
-  useEffect(() => setNote(null), [seat.pc.id]);
+  useEffect(() => () => setNotes((all) => ({ ...all, [pcId]: null })), [pcId]);
 
   const done = (): void => {
     onDone();
@@ -2507,6 +2515,11 @@ function BusySeat({
           user={user}
           tariff={tariff}
           onClose={() => setSheet(null)}
+          onOver={(text) => {
+            setSheet(null);
+            setNote({ text, tone: 'warn' });
+            onDone();
+          }}
           onDone={(r, text) => {
             setNote({ text, tone: 'ok' });
             // A bill to take or a refund to give back: the sheet opens over the map, which outlives this panel.
@@ -2521,6 +2534,11 @@ function BusySeat({
 }
 
 type ExtendChoice = { pkg: true } | { pkg: false; tariffId: string; minutes: number };
+
+type ExtendRequest = Parameters<typeof adminApi.extend>[0];
+
+/** The choices a payment is built from: one group, off as a whole while that payment has no definite answer. */
+const CHOICES = 'flex min-w-0 flex-col gap-4 disabled:opacity-60';
 
 /**
  * More time: duration chips with their price on an hourly tariff of the zone, or «Ещё пакет» for a package session
@@ -2558,8 +2576,15 @@ function ExtendSheet({
   const hourlyId = choice.pkg ? (hourly[0]?.id ?? '') : choice.tariffId;
   const [prices, setPrices] = useState<Record<number, PriceQuote>>({});
   const [pkgQuote, setPkgQuote] = useState<PriceQuote | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The session the cashier opened the sheet for: the PC may get another one while the sheet is up.
+  const [sessionId] = useState(session.id);
+  // One extension at a time, paid in the box or from the balance (D-46): from the press to a definite answer the choices
+  // are off and the way of paying stays, though a polled balance may say otherwise by then; the retry repeats `sent`.
+  const [held, setHeld] = useState<'box' | 'balance' | null>(null);
+  const [busy, setBusy] = useState(false);
+  const sent = useRef<ExtendRequest | null>(null);
+  const balanceKey = useHeldKey();
   const [requote, setRequote] = useState(0);
   // Time «по сумме» (D-90): the amount typed, priced for this session (the tariff's maximum counts what it bought).
   const [byAmount, setByAmount] = useState(false);
@@ -2633,13 +2658,26 @@ function ExtendSheet({
     if (priced && shortfall === 0 && !guest) extendButton.current?.focus();
   }, [priced, shortfall, guest]);
 
-  const request = (): { pcId: string; minutes: number; tariffId: string; amount?: number } =>
+  const target = { pcId: seat.pc.id, sessionId };
+  const request = (): ExtendRequest =>
     choice.pkg
-      ? { pcId: seat.pc.id, minutes: IGNORED_MINUTES, tariffId: session.tariffId }
+      ? { ...target, minutes: IGNORED_MINUTES, tariffId: session.tariffId }
       : amountMode && budget !== null
         ? // The server sells the minutes the amount buys (the quote's, sent too as the contract asks for minutes).
-          { pcId: seat.pc.id, minutes: bought || IGNORED_MINUTES, tariffId: choice.tariffId, amount: budget }
-        : { pcId: seat.pc.id, minutes: choice.minutes, tariffId: choice.tariffId };
+          { ...target, minutes: bought || IGNORED_MINUTES, tariffId: choice.tariffId, amount: budget }
+        : { ...target, minutes: choice.minutes, tariffId: choice.tariffId };
+  /** Runs one extension with the body it first went with; a definite answer lets the next one be built anew. */
+  const once = async (fn: (body: ExtendRequest) => Promise<void>): Promise<void> => {
+    sent.current ??= request();
+    try {
+      await fn(sent.current);
+      sent.current = null;
+    } catch (e) {
+      if (!isLostAnswer(e)) sent.current = null;
+      if (changedAmount(e, 'priceChanged', 'total') !== null) setRequote((n) => n + 1);
+      throw e;
+    }
+  };
 
   const tariffName = choice.pkg ? current?.name : hourly.find((x) => x.id === hourlyId)?.name;
   const receipt = (r: SessionResult, p: Payment | null): ReceiptData => ({
@@ -2662,13 +2700,32 @@ function ExtendSheet({
     balance: guest ? null : (r.balance?.amount ?? null),
   });
 
-  const extend = async (): Promise<NoteState> => {
-    const r = await adminApi.extend(request());
-    return {
-      text: t('Добавлено {time} · списано {sum}', { time: minutesLabel(bought), sum: money(r.charged) }),
-      tone: 'ok',
-      receipt: receipt(r, null),
-    };
+  const extend = async (): Promise<void> => {
+    setBusy(true);
+    setHeld('balance');
+    setError(null);
+    try {
+      await once(async (body) => {
+        const r = await adminApi.extend(body, balanceKey.take());
+        onDone({
+          text: t('Добавлено {time} · списано {sum}', { time: minutesLabel(bought), sum: money(r.charged) }),
+          tone: 'ok',
+          receipt: receipt(r, null),
+        });
+      });
+      balanceKey.settle();
+    } catch (e) {
+      balanceKey.settle(e);
+      const lost = isLostAnswer(e);
+      if (!lost) setHeld(null);
+      setError(
+        lost
+          ? t('Ответ сервера не пришёл: деньги могли пройти. Повторите это же действие — дважды оно не проведётся.')
+          : describe(e),
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -2678,95 +2735,97 @@ function ExtendSheet({
       onClose={onClose}
       footer={<PayFooter />}
     >
-      {current?.isPackage && (
-        <button
-          type="button"
-          className={clsx(
-            'choice focus-ring flex min-h-14 items-center justify-between gap-3 rounded-md px-4 py-2 text-left',
-            choice.pkg && 'choice-on',
-          )}
-          aria-pressed={choice.pkg}
-          onClick={() => {
-            setChoice({ pkg: true });
-            setByAmount(false);
-          }}
-        >
-          <span className="min-w-0 truncate text-sm font-semibold">
-            {t('Ещё пакет · {name}', { name: current.name })}
-          </span>
-          <span className="tnum shrink-0 font-mono text-[12.5px] text-dim">
-            {pkgQuote ? money(pkgQuote.total) : '…'}
-          </span>
-        </button>
-      )}
-      {hourly.length > 0 && (
-        <div className="flex flex-col gap-2">
-          {(current?.isPackage || hourly.length > 1) && (
-            <Field label={t('Почасовой тариф')}>
-              <select
-                className={inputCls}
-                value={hourlyId}
-                onChange={(e) =>
-                  setChoice({ pkg: false, tariffId: e.target.value, minutes: choice.pkg ? 60 : choice.minutes })
-                }
-              >
-                {hourly.map((tf) => (
-                  <option key={tf.id} value={tf.id}>
-                    {tf.name} · {money(tf.pricePerHour)}
-                    {t(' / ч')}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          )}
-          <div className="grid grid-cols-4 gap-2">
-            {MINUTE_PRESETS.map((m) => {
-              const on = !choice.pkg && !amountMode && m === choice.minutes;
-              return (
-                <button
-                  type="button"
-                  key={m}
-                  className={clsx(
-                    'choice focus-ring tnum flex h-14 flex-col items-center justify-center gap-1.5 rounded-md px-1',
-                    on && 'choice-on',
-                  )}
-                  aria-pressed={on}
-                  onClick={() => {
-                    setChoice({ pkg: false, tariffId: hourlyId, minutes: m });
-                    setByAmount(false);
-                  }}
+      <fieldset disabled={held !== null} className={CHOICES}>
+        {current?.isPackage && (
+          <button
+            type="button"
+            className={clsx(
+              'choice focus-ring flex min-h-14 items-center justify-between gap-3 rounded-md px-4 py-2 text-left',
+              choice.pkg && 'choice-on',
+            )}
+            aria-pressed={choice.pkg}
+            onClick={() => {
+              setChoice({ pkg: true });
+              setByAmount(false);
+            }}
+          >
+            <span className="min-w-0 truncate text-sm font-semibold">
+              {t('Ещё пакет · {name}', { name: current.name })}
+            </span>
+            <span className="tnum shrink-0 font-mono text-[12.5px] text-dim">
+              {pkgQuote ? money(pkgQuote.total) : '…'}
+            </span>
+          </button>
+        )}
+        {hourly.length > 0 && (
+          <div className="flex flex-col gap-2">
+            {(current?.isPackage || hourly.length > 1) && (
+              <Field label={t('Почасовой тариф')}>
+                <select
+                  className={inputCls}
+                  value={hourlyId}
+                  onChange={(e) =>
+                    setChoice({ pkg: false, tariffId: e.target.value, minutes: choice.pkg ? 60 : choice.minutes })
+                  }
                 >
-                  <span className="text-[13.5px] font-semibold leading-none">+{minutesLabel(m)}</span>
-                  <span className="font-mono text-[10.5px] leading-none text-muted">
-                    {prices[m] === undefined ? '…' : money(prices[m].total)}
-                  </span>
-                </button>
-              );
-            })}
+                  {hourly.map((tf) => (
+                    <option key={tf.id} value={tf.id}>
+                      {tf.name} · {money(tf.pricePerHour)}
+                      {t(' / ч')}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            <div className="grid grid-cols-4 gap-2">
+              {MINUTE_PRESETS.map((m) => {
+                const on = !choice.pkg && !amountMode && m === choice.minutes;
+                return (
+                  <button
+                    type="button"
+                    key={m}
+                    className={clsx(
+                      'choice focus-ring tnum flex h-14 flex-col items-center justify-center gap-1.5 rounded-md px-1',
+                      on && 'choice-on',
+                    )}
+                    aria-pressed={on}
+                    onClick={() => {
+                      setChoice({ pkg: false, tariffId: hourlyId, minutes: m });
+                      setByAmount(false);
+                    }}
+                  >
+                    <span className="text-[13.5px] font-semibold leading-none">+{minutesLabel(m)}</span>
+                    <span className="font-mono text-[10.5px] leading-none text-muted">
+                      {prices[m] === undefined ? '…' : money(prices[m].total)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <AmountRow
+              on={amountMode}
+              digits={amountDigits}
+              quoted={amountQuote}
+              onPick={() => {
+                if (choice.pkg) setChoice({ pkg: false, tariffId: hourlyId, minutes: 60 });
+                setByAmount(true);
+              }}
+              onDigits={(d) => {
+                if (choice.pkg) setChoice({ pkg: false, tariffId: hourlyId, minutes: 60 });
+                setByAmount(true);
+                setAmountDigits(d);
+              }}
+            />
           </div>
-          <AmountRow
-            on={amountMode}
-            digits={amountDigits}
-            quoted={amountQuote}
-            onPick={() => {
-              if (choice.pkg) setChoice({ pkg: false, tariffId: hourlyId, minutes: 60 });
-              setByAmount(true);
-            }}
-            onDigits={(d) => {
-              if (choice.pkg) setChoice({ pkg: false, tariffId: hourlyId, minutes: 60 });
-              setByAmount(true);
-              setAmountDigits(d);
-            }}
-          />
-        </div>
-      )}
+        )}
+      </fieldset>
       {guest ? (
         <ExactSummary price={price ?? 0} />
       ) : (
         <PaySummary price={price ?? 0} balance={user.balance.amount} bonus={bonus} />
       )}
       {blocked && <p className="text-xs font-medium text-warning">{blocked}</p>}
-      {guest || shortfall > 0 ? (
+      {held === 'box' || (held === null && (guest || shortfall > 0)) ? (
         <PayBox
           key={`${choice.pkg ? 'pkg' : amountMode ? `${hourlyId}|amount|${price ?? ''}` : `${hourlyId}|${choice.minutes}`}`}
           exact={guest ? (price ?? 0) : undefined}
@@ -2774,10 +2833,11 @@ function ExtendSheet({
           min={guest ? undefined : shortfall}
           verb={t('Продлить')}
           disabled={price === undefined ? waiting : blocked}
-          onPay={async (p) => {
+          onHeld={(on) => setHeld(on ? 'box' : null)}
+          onPay={(p) =>
             // One request: the server tops up and extends together, a refused extension books no money.
-            try {
-              const r = await adminApi.extend({ ...request(), payment: { amount: p.amount, method: p.method } }, p.key);
+            once(async (body) => {
+              const r = await adminApi.extend({ ...body, payment: { amount: p.amount, method: p.method } }, p.key);
               onDone({
                 text: t('Принято {cash} · добавлено {time}', {
                   cash: moneyExact(p.amount),
@@ -2786,11 +2846,8 @@ function ExtendSheet({
                 tone: 'ok',
                 receipt: receipt(r, p),
               });
-            } catch (e) {
-              if (changedAmount(e, 'priceChanged', 'total') !== null) setRequote((n) => n + 1);
-              throw e;
-            }
-          }}
+            })
+          }
         />
       ) : (
         <>
@@ -2799,15 +2856,8 @@ function ExtendSheet({
             ref={extendButton}
             variant="primary"
             size="xl"
-            disabled={busy || closed || price === undefined || blocked !== null}
-            onClick={() => {
-              setBusy(true);
-              setError(null);
-              extend()
-                .then(onDone)
-                .catch((e: unknown) => setError(describe(e)))
-                .finally(() => setBusy(false));
-            }}
+            disabled={busy || closed || (held === null && (price === undefined || blocked !== null))}
+            onClick={() => void extend()}
           >
             <TimerIcon size={20} strong />
             <span className="mr-auto">{t('Продлить на {time}', { time: minutesLabel(bought) })}</span>
@@ -2956,6 +3006,7 @@ function EndSheet({
   user,
   tariff,
   onClose,
+  onOver,
   onDone,
 }: {
   seat: Seat;
@@ -2963,16 +3014,20 @@ function EndSheet({
   user: SeatUser;
   tariff: Tariff | undefined;
   onClose: () => void;
+  /** That session is over already: nothing was ended here. */
+  onOver: (text: string) => void;
   onDone: (r: SessionResult, text: string) => void;
 }): JSX.Element {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The session the cashier was asked about, not the one the PC may hold by the time of the answer.
+  const [sessionId] = useState(session.id);
   const guest = user.role === 'guest';
   const end = async (): Promise<void> => {
     setBusy(true);
     setError(null);
     try {
-      const r = await adminApi.end({ pcId: seat.pc.id });
+      const r = await adminApi.end({ pcId: seat.pc.id, sessionId });
       const parts = [t('Сеанс завершён')];
       if (r.refunded && r.refunded.amount > 0)
         parts.push(
@@ -2983,6 +3038,7 @@ function EndSheet({
       if (!session.isPrepaid && r.charged.amount > 0) parts.push(t('списано {sum}', { sum: money(r.charged) }));
       onDone(r, parts.join(' · '));
     } catch (e) {
+      if (sessionOver(e)) onOver(describe(e));
       setError(describe(e));
     } finally {
       setBusy(false);
@@ -3245,6 +3301,8 @@ function FreeSeat({
   // Bumped when the server says the price changed: every quote is asked again.
   const [requote, setRequote] = useState(0);
   const openKey = useHeldKey();
+  // The pay box has a payment without a definite answer: the choices its request is built from are off, the box stays.
+  const [held, setHeld] = useState(false);
   const nameId = useId();
 
   // Only on another PC: a fresh card (the menu's window) starts clean anyway, and a re-run on mount must not undo
@@ -3261,6 +3319,7 @@ function FreeSeat({
     setGuestName('');
     setPkgId(null);
     setWantPrepaid(true);
+    setHeld(false);
     // The panel stays mounted from PC to PC: a key held for this PC's seat must not go out with another PC's body.
     openKey.reset();
   }, [seat.pc.id, openKey]);
@@ -3275,12 +3334,13 @@ function FreeSeat({
       setTechOpen(true);
       return;
     }
+    if (held) return;
     const asGuest = (request.action === 'guest' || request.action === 'guestPost') && cashDesk2;
     setGuest(asGuest);
     // «Гость · постоплата» of the map's menu: the switch already on postpaid (it falls back to prepaid if postpaid is off).
     setWantPrepaid(request.action !== 'guestPost');
     setFocusField({ guest: asGuest, n: request.n });
-  }, [request, cashDesk2]);
+  }, [request, cashDesk2, held]);
   // After the form shows the field asked for (the guest's name is drawn only once «Гость» is on).
   const [focusField, setFocusField] = useState<{ guest: boolean; n: number } | null>(null);
   useEffect(() => {
@@ -3505,168 +3565,170 @@ function FreeSeat({
         {banner}
         <SeatNote note={note} />
 
-        {cashDesk2 && (
-          <Segmented
-            label={t('Кто садится')}
-            value={guest ? 'guest' : 'client'}
-            options={[
-              { id: 'client', label: t('Клиент') },
-              { id: 'guest', label: t('Гость') },
-            ]}
-            onChange={(v) => setGuest(v === 'guest')}
-          />
-        )}
-        {guest ? (
-          <div className="group/field flex flex-col gap-2">
-            <label htmlFor={nameId} className="label-sm transition-colors group-focus-within/field:text-text">
-              {t('Имя')}
-            </label>
-            <input
-              id={nameId}
-              className={inputCls}
-              value={guestName}
-              maxLength={32}
-              autoComplete="off"
-              placeholder={t('Гость {n}', { n: seat.pc.number })}
-              onChange={(e) => setGuestName(e.target.value)}
-            />
-            <span className="text-[11.5px] leading-4 text-muted">
-              {t('Необязательно. ПК откроется для гостя сам — код и пароль не нужны.')}
-            </span>
-          </div>
-        ) : (
-          <div ref={whoBox}>
-            <ClientPicker label={t('Кто')} value={who} onChange={setWho} />
-          </div>
-        )}
-
-        {cashDesk2 && (
-          <div className="flex flex-col gap-1.5">
+        <fieldset disabled={held} className={CHOICES}>
+          {cashDesk2 && (
             <Segmented
-              label={t('Оплата')}
-              value={prepaid ? 'pre' : 'post'}
+              label={t('Кто садится')}
+              value={guest ? 'guest' : 'client'}
               options={[
-                { id: 'pre', label: t('Предоплата') },
-                { id: 'post', label: t('Постоплата'), disabled: postpaidOff },
+                { id: 'client', label: t('Клиент') },
+                { id: 'guest', label: t('Гость') },
               ]}
-              onChange={(v) => setWantPrepaid(v === 'pre')}
+              onChange={(v) => setGuest(v === 'guest')}
             />
-            {postpaidOff && (guest || who) && <p className="text-xs leading-5 text-muted">{postpaidOff}</p>}
-          </div>
-        )}
-
-        {hourly.length > 0 && (
-          <Field label={t('Тариф')}>
-            <select
-              className={inputCls}
-              value={tariffId}
-              onChange={(e) => {
-                setTariffId(e.target.value);
-                setPkgId(null);
-              }}
-            >
-              {hourly.map((tf) => (
-                <option key={tf.id} value={tf.id}>
-                  {tf.name} · {money(tf.pricePerHour)}
-                  {t(' / ч')}
-                </option>
-              ))}
-            </select>
-          </Field>
-        )}
-        {prepaid && (
-          <div className="flex flex-col gap-2">
-            <span className="label-sm">{t('Время')}</span>
-            <div className="grid grid-cols-4 gap-2">
-              {MINUTE_PRESETS.map((m) => {
-                const on = !pkg && !amountMode && m === minutes;
-                return (
-                  <button
-                    type="button"
-                    key={m}
-                    aria-pressed={on}
-                    className={clsx(
-                      'choice focus-ring tnum h-11 rounded-md px-1 text-[13.5px] font-semibold',
-                      on && 'choice-on',
-                    )}
-                    onClick={() => {
-                      setMinutes(m);
-                      setPkgId(null);
-                      setByAmount(false);
-                    }}
-                  >
-                    {minutesLabel(m)}
-                  </button>
-                );
-              })}
-            </div>
-            {hourly.length > 0 && (
-              <AmountRow
-                on={!pkg && amountMode}
-                digits={amountDigits}
-                quoted={amountQuote}
-                onPick={() => {
-                  setByAmount(true);
-                  setPkgId(null);
-                }}
-                onDigits={(d) => {
-                  setByAmount(true);
-                  setPkgId(null);
-                  setAmountDigits(d);
-                }}
+          )}
+          {guest ? (
+            <div className="group/field flex flex-col gap-2">
+              <label htmlFor={nameId} className="label-sm transition-colors group-focus-within/field:text-text">
+                {t('Имя')}
+              </label>
+              <input
+                id={nameId}
+                className={inputCls}
+                value={guestName}
+                maxLength={32}
+                autoComplete="off"
+                placeholder={t('Гость {n}', { n: seat.pc.number })}
+                onChange={(e) => setGuestName(e.target.value)}
               />
-            )}
-          </div>
-        )}
-        {prepaid && packages.length > 0 && (
-          <div className="flex flex-col gap-2">
-            <span className="label-sm">{t('Пакеты')}</span>
-            <div className="grid grid-cols-2 gap-2">
-              {packages.map((p) => {
-                const q = pkgQuotes[pkgKey(p.id)];
-                const rule = q?.rule ?? null;
-                const on = pkgId === p.id;
-                const win = windowsOf(p);
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    aria-pressed={on}
-                    disabled={rule !== null}
-                    title={rule ? describeRule(rule) : undefined}
-                    onClick={() => {
-                      setPkgId(on ? null : p.id);
-                      setByAmount(false);
-                    }}
-                    className={clsx(
-                      'choice focus-ring flex min-h-[72px] flex-col items-start justify-between gap-1 rounded-md px-3 py-2.5 text-left disabled:cursor-not-allowed disabled:opacity-70',
-                      on && 'choice-on',
-                    )}
-                  >
-                    <span className="w-full truncate text-[13px] font-semibold leading-4">{p.name}</span>
-                    <span className="tnum font-mono text-[10.5px] leading-4 text-muted">
-                      {minutesLabel(p.packageMinutes ?? q?.minutes ?? 0)}
-                      {win ? ` · ${win}` : ''}
-                    </span>
-                    <span className="tnum font-mono text-[12px] font-semibold leading-4 text-text">
-                      {q ? (
-                        <>
-                          {q.base.amount !== q.total.amount && (
-                            <s className="mr-1.5 font-medium text-muted">{money(q.base)}</s>
-                          )}
-                          {money(q.total)}
-                        </>
-                      ) : (
-                        '…'
-                      )}
-                    </span>
-                    {rule && <span className="text-[11px] leading-4 text-warning">{describeRule(rule)}</span>}
-                  </button>
-                );
-              })}
+              <span className="text-[11.5px] leading-4 text-muted">
+                {t('Необязательно. ПК откроется для гостя сам — код и пароль не нужны.')}
+              </span>
             </div>
-          </div>
-        )}
+          ) : (
+            <div ref={whoBox}>
+              <ClientPicker label={t('Кто')} value={who} onChange={setWho} />
+            </div>
+          )}
+
+          {cashDesk2 && (
+            <div className="flex flex-col gap-1.5">
+              <Segmented
+                label={t('Оплата')}
+                value={prepaid ? 'pre' : 'post'}
+                options={[
+                  { id: 'pre', label: t('Предоплата') },
+                  { id: 'post', label: t('Постоплата'), disabled: postpaidOff },
+                ]}
+                onChange={(v) => setWantPrepaid(v === 'pre')}
+              />
+              {postpaidOff && (guest || who) && <p className="text-xs leading-5 text-muted">{postpaidOff}</p>}
+            </div>
+          )}
+
+          {hourly.length > 0 && (
+            <Field label={t('Тариф')}>
+              <select
+                className={inputCls}
+                value={tariffId}
+                onChange={(e) => {
+                  setTariffId(e.target.value);
+                  setPkgId(null);
+                }}
+              >
+                {hourly.map((tf) => (
+                  <option key={tf.id} value={tf.id}>
+                    {tf.name} · {money(tf.pricePerHour)}
+                    {t(' / ч')}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          {prepaid && (
+            <div className="flex flex-col gap-2">
+              <span className="label-sm">{t('Время')}</span>
+              <div className="grid grid-cols-4 gap-2">
+                {MINUTE_PRESETS.map((m) => {
+                  const on = !pkg && !amountMode && m === minutes;
+                  return (
+                    <button
+                      type="button"
+                      key={m}
+                      aria-pressed={on}
+                      className={clsx(
+                        'choice focus-ring tnum h-11 rounded-md px-1 text-[13.5px] font-semibold',
+                        on && 'choice-on',
+                      )}
+                      onClick={() => {
+                        setMinutes(m);
+                        setPkgId(null);
+                        setByAmount(false);
+                      }}
+                    >
+                      {minutesLabel(m)}
+                    </button>
+                  );
+                })}
+              </div>
+              {hourly.length > 0 && (
+                <AmountRow
+                  on={!pkg && amountMode}
+                  digits={amountDigits}
+                  quoted={amountQuote}
+                  onPick={() => {
+                    setByAmount(true);
+                    setPkgId(null);
+                  }}
+                  onDigits={(d) => {
+                    setByAmount(true);
+                    setPkgId(null);
+                    setAmountDigits(d);
+                  }}
+                />
+              )}
+            </div>
+          )}
+          {prepaid && packages.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <span className="label-sm">{t('Пакеты')}</span>
+              <div className="grid grid-cols-2 gap-2">
+                {packages.map((p) => {
+                  const q = pkgQuotes[pkgKey(p.id)];
+                  const rule = q?.rule ?? null;
+                  const on = pkgId === p.id;
+                  const win = windowsOf(p);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      aria-pressed={on}
+                      disabled={rule !== null}
+                      title={rule ? describeRule(rule) : undefined}
+                      onClick={() => {
+                        setPkgId(on ? null : p.id);
+                        setByAmount(false);
+                      }}
+                      className={clsx(
+                        'choice focus-ring flex min-h-[72px] flex-col items-start justify-between gap-1 rounded-md px-3 py-2.5 text-left disabled:cursor-not-allowed disabled:opacity-70',
+                        on && 'choice-on',
+                      )}
+                    >
+                      <span className="w-full truncate text-[13px] font-semibold leading-4">{p.name}</span>
+                      <span className="tnum font-mono text-[10.5px] leading-4 text-muted">
+                        {minutesLabel(p.packageMinutes ?? q?.minutes ?? 0)}
+                        {win ? ` · ${win}` : ''}
+                      </span>
+                      <span className="tnum font-mono text-[12px] font-semibold leading-4 text-text">
+                        {q ? (
+                          <>
+                            {q.base.amount !== q.total.amount && (
+                              <s className="mr-1.5 font-medium text-muted">{money(q.base)}</s>
+                            )}
+                            {money(q.total)}
+                          </>
+                        ) : (
+                          '…'
+                        )}
+                      </span>
+                      {rule && <span className="text-[11px] leading-4 text-warning">{describeRule(rule)}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </fieldset>
 
         <div className="flex flex-col gap-1.5">
           {!prepaid ? (
@@ -3691,27 +3753,30 @@ function FreeSeat({
           {blockedRule && <span className="text-xs font-medium text-warning">{blockedRule}</span>}
         </div>
 
-        {prepaid && guest && !blocked ? (
+        {prepaid && guest && (!blocked || held) ? (
           <PayBox
-            key={`${selTariffId}|${sentMinutes}|${price}`}
+            key={`${seat.pc.id}|${selTariffId}|${sentMinutes}|${price}`}
             exact={price}
             verb={t('Посадить гостя')}
             autoFocus={false}
             disabled={quoteFresh ? blockedRule : waiting}
+            onHeld={setHeld}
             onPay={async (p) => {
               const r = await openWith(p);
               setNote(seatNote(r, p));
               onDone();
             }}
           />
-        ) : prepaid && who && shortfall > 0 && !blocked ? (
+        ) : prepaid && who && (held || (shortfall > 0 && !blocked)) ? (
           <PayBox
+            key={`${seat.pc.id}|${who.id}`}
             initial={shortfall}
             min={shortfall}
             verb={t('Посадить')}
             // Inline in the panel: no focus grab, or the PC number typed for the map would land in the amount.
             autoFocus={false}
             disabled={quoteFresh ? blockedRule : waiting}
+            onHeld={setHeld}
             onPay={async (p) => {
               // One request: the server tops up and opens together, so a refused session (blacklist, curfew, a busy
               // PC, a new price) books no money and the refusal stays in the box.
@@ -4106,22 +4171,21 @@ export function MapPage(): JSX.Element {
     if (pcId) setPanelState('seat');
   };
 
-  const load = useCallback(async () => {
-    try {
-      const o = await adminApi.overview();
+  const load = usePolled(
+    adminApi.overview,
+    (o) => {
       if (typeof o.minorAge === 'number') clubMinorAge = o.minorAge;
       setData(o);
       // The map polls faster than the top bar: the calls ring and stop sooner here.
       setCalls(o.calls);
       setError(null);
-    } catch (e) {
-      setError(describe(e));
-    }
-  }, []);
+    },
+    (e) => setError(describe(e)),
+  );
 
   useEffect(() => {
     void load();
-    const poll = setInterval(() => void load(), POLL_MS);
+    const poll = setInterval(() => void load(true), POLL_MS);
     const clock = setInterval(() => setTick((n) => n + 1), 1000);
     return () => {
       clearInterval(poll);

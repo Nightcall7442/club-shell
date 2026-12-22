@@ -76,6 +76,54 @@ public sealed class SocketHubTests(KestrelServerFixture server) : IClassFixture<
         Assert.True(Hub.IsConnected(agent.PcId));
     }
 
+    /// <summary>D-140: an agent that stopped reading holds the send queue; its successor must not wait for it.</summary>
+    [Fact]
+    public async Task A_connection_that_does_not_read_is_replaced_all_the_same()
+    {
+        var agent = await TestAgent.CreateAsync(server);
+        using var stuck = await WsTestSocket.ConnectAsync(server, agent.AccessToken);
+        await FillAsync(server, agent.PcId);
+
+        using var second = await WsTestSocket.ConnectAsync(server, agent.AccessToken);
+        Assert.Equal("ping", (await second.ReceiveAnyAsync())!.Value.GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task A_frame_that_does_not_leave_in_time_drops_the_connection()
+    {
+        var quick = new KestrelServerFixture { Settings = { ["Realtime:SendTimeoutSec"] = "2" } };
+        await ((IAsyncLifetime)quick).InitializeAsync();
+        try
+        {
+            var agent = await TestAgent.CreateAsync(quick);
+            using var stuck = await WsTestSocket.ConnectAsync(quick, agent.AccessToken);
+            await FillAsync(quick, agent.PcId);
+            await Wait.UntilAsync(() => !quick.Services.GetRequiredService<AgentSocketHub>().IsConnected(agent.PcId));
+        }
+        finally
+        {
+            await ((IAsyncLifetime)quick).DisposeAsync();
+        }
+    }
+
+    /// <summary>Pushes to a peer that never reads until one does not get out: the socket's buffers are full.</summary>
+    private static async Task FillAsync(KestrelServerFixture on, Guid pcId)
+    {
+        var hub = on.Services.GetRequiredService<AgentSocketHub>();
+        await Wait.UntilAsync(() => hub.IsConnected(pcId));
+        var payload = JsonSerializer.SerializeToElement(new { filler = new string('x', 900_000) });
+        for (var i = 0; i < 200; i++)
+        {
+            var push = hub.TryPushAsync(pcId, WsPushKind.Notification, payload);
+            if (await Task.WhenAny(push, Task.Delay(500)) != push)
+            {
+                return;
+            }
+        }
+
+        Assert.Fail("The peer's buffers took everything");
+    }
+
     [Fact]
     public async Task Pings_are_answered_by_the_agent_and_a_missing_pong_drops_the_connection()
     {

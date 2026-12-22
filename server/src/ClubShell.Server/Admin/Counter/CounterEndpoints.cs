@@ -619,11 +619,7 @@ public static partial class CounterEndpoints
     }
 
     /// <summary>A posted counter top-up: its ledger row, the balance after it, the tier bonus and how it was paid.</summary>
-    private sealed record TopUpPosted(Guid Id, Guid UserId, long Amount, long Balance, long Bonus, Transaction Transaction, string Method)
-    {
-        /// <summary>The amount of the top-up this one corrects (D-91): its automation already ran up to it.</summary>
-        public long ReachedBefore { get; init; }
-    }
+    private sealed record TopUpPosted(Guid Id, Guid UserId, long Amount, long Balance, long Bonus, Transaction Transaction, string Method);
 
     /// <summary>
     /// A counter top-up in the caller's transaction: the wallet locked first (§4.4: wallet → shifts), the top-up and the tier
@@ -846,7 +842,7 @@ public static partial class CounterEndpoints
 
         try
         {
-            await automation.TopUpAsync(staff.ClubId, paid.UserId, paid.Amount, paid.Id, paid.ReachedBefore);
+            await automation.TopUpAsync(staff.ClubId, paid.UserId, paid.Amount, paid.Id);
         }
         catch (NpgsqlException ex)
         {

@@ -46,6 +46,9 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
     /// <summary>File name of the tariffs copy <c>wallet.tariffs</c> keeps in <c>paths.cache</c>.</summary>
     public const string TariffsCacheFileName = "tariffs.json";
 
+    /// <summary>How long the end of a session waits for the server before it is settled through the outbox.</summary>
+    public static readonly TimeSpan EndServerBudget = TimeSpan.FromSeconds(30);
+
     private static readonly TimeSpan TariffRefreshInterval = TimeSpan.FromMinutes(15);
 
     private readonly IServerClient _server;
@@ -65,6 +68,8 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
     private SessionState _stateBeforeLock = SessionState.Active;
     private OfflineSessionCreate? _pendingCreate;
     private CancellationTokenSource? _graceCts;
+    private SessionEndReason _endReason = SessionEndReason.TimeUp;
+    private readonly HashSet<Guid> _appliedExtends = [];
     private bool _timerPausedByLock;
     private long _lastPersistAt;
     private int _lastChargedUsedSec;
@@ -264,7 +269,7 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
             {
                 try
                 {
-                    AdoptServerFields(await _server.PauseSessionAsync(session.Id, cancellationToken).ConfigureAwait(false));
+                    await AdoptAnswerAsync(await _server.PauseSessionAsync(session.Id, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
                 }
                 catch (ServerApiException ex) when (ex.IsRetryable)
                 {
@@ -305,7 +310,7 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
             {
                 try
                 {
-                    AdoptServerFields(await _server.ResumeSessionAsync(session.Id, cancellationToken).ConfigureAwait(false));
+                    await AdoptAnswerAsync(await _server.ResumeSessionAsync(session.Id, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
                 }
                 catch (ServerApiException ex) when (ex.IsRetryable)
                 {
@@ -329,17 +334,48 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Ends the session and settles it. <paramref name="cancellationToken"/> only stops the wait: the end that has begun goes
+    /// on to its cleanup without the caller, whose pipe or WebSocket the end itself may close (the profile reset stops the Shell).
+    /// </summary>
     public async Task<SessionEndResult> EndAsync(SessionEndReason reason, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return await EndAndReleaseAsync(reason).WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The rest of <see cref="EndAsync"/>; the caller has taken the gate, this releases it.</summary>
+    private async Task<SessionEndResult> EndAndReleaseAsync(SessionEndReason reason)
+    {
         try
         {
             _ = RequireSession();
 
             // A reason this agent does not know (a newer server's endSession) must not be echoed back in the end report.
             var known = reason == SessionEndReason.Unknown ? SessionEndReason.Admin : reason;
-            return await EndCoreAsync(known, settleWithServer: true, cancellationToken).ConfigureAwait(false);
+            return await EndCoreAsync(known, settleWithServer: true).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Finishes an end that began and did not complete: a session in <see cref="SessionState.Ending"/> with no grace running
+    /// would otherwise stay open, its clock no longer able to end it. A no-op in any other state; called by the maintenance
+    /// tick, online or not.
+    /// </summary>
+    public async Task FinishEndingAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_session is { } session && _state == SessionState.Ending && _graceCts is null)
+            {
+                _logger.LogWarning("Session {SessionId} was left ending; ending it now ({Reason})", session.Id, _endReason);
+                _ = await EndCoreAsync(_endReason, settleWithServer: true).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -348,7 +384,7 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
     }
 
     /// <inheritdoc />
-    public async Task<PlaySession> ExtendAsync(int minutes, Guid? tariffId, CancellationToken cancellationToken)
+    public async Task<PlaySession> ExtendAsync(int minutes, Guid? tariffId, Guid? idempotencyKey, CancellationToken cancellationToken)
     {
         if (minutes <= 0)
         {
@@ -364,6 +400,14 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
                 throw IpcError.SessionNotActive().ToException();
             }
 
+            // The same press again (the Shell gave up waiting while the first one was still at it): already bought.
+            if (idempotencyKey is { } repeated && _appliedExtends.Contains(repeated))
+            {
+                _logger.LogInformation("Session {SessionId}: extend {Key} repeated; already applied", session.Id, repeated);
+                return Snapshot()!;
+            }
+
+            var key = idempotencyKey ?? Guid.NewGuid();
             var offline = _pendingCreate is not null;
             var costBefore = _session!.Cost;
             PlaySession? fromServer = null;
@@ -371,7 +415,7 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
             {
                 try
                 {
-                    fromServer = await _server.ExtendSessionAsync(session.Id, new SessionExtendRequest(minutes, tariffId), Guid.NewGuid(), cancellationToken).ConfigureAwait(false);
+                    fromServer = await _server.ExtendSessionAsync(session.Id, new SessionExtendRequest(minutes, tariffId), key, cancellationToken).ConfigureAwait(false);
                 }
                 catch (ServerApiException ex) when (ex.IsRetryable)
                 {
@@ -380,11 +424,12 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
                 }
             }
 
+            // Paid from here on: remembered and kept to the end whether or not the caller still waits.
             Money cost;
             if (fromServer is not null)
             {
                 _timer.Extend(minutes * 60);
-                AdoptServerFields(fromServer);
+                await AdoptAnswerAsync(fromServer, CancellationToken.None).ConfigureAwait(false);
                 cost = fromServer.Cost - costBefore;
             }
             else
@@ -396,17 +441,15 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
 
                 var tariff = await FindTariffAsync(tariffId ?? session.TariffId, cancellationToken).ConfigureAwait(false)
                     ?? throw IpcError.NotFound("Tariff").ToException();
-                if (tariffId is { } switched && switched != session.TariffId)
-                {
-                    CheckTariffRules(tariff, _clock.UtcNow);
-                }
-
+                minutes = tariff.IsPackage ? tariff.PackageMinutes ?? minutes : minutes;
+                await CheckOfflineExtendAsync(session, tariff, minutes, cancellationToken).ConfigureAwait(false);
                 cost = session.IsPrepaid ? tariff.PriceFor(minutes) : Money.Zero;
-                await ChargeOfflineAsync(session.UserId, cost, cancellationToken).ConfigureAwait(false);
+                await ChargeOfflineAsync(session.UserId, cost, CancellationToken.None).ConfigureAwait(false);
                 _timer.Extend(minutes * 60);
                 _session = session with { Cost = session.Cost + cost, TariffId = tariffId ?? session.TariffId };
             }
 
+            _ = _appliedExtends.Add(key);
             if (_state == SessionState.Ending)
             {
                 CancelGrace();
@@ -416,8 +459,8 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
 
             var now = _clock.UtcNow;
             _logger.LogInformation("Session {SessionId} extended by {Minutes} min (cost {Cost})", session.Id, minutes, cost);
-            await PersistCoreAsync(cancellationToken).ConfigureAwait(false);
-            await RecordAsync(SessionEvent.Extended(session.Id, now, minutes, cost), offline, cancellationToken).ConfigureAwait(false);
+            await PersistCoreAsync(CancellationToken.None).ConfigureAwait(false);
+            await RecordAsync(SessionEvent.Extended(session.Id, now, minutes, cost, _session!.TariffId, key), offline, CancellationToken.None).ConfigureAwait(false);
             return Snapshot()!;
         }
         finally
@@ -679,6 +722,41 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
     }
 
     /// <summary>
+    /// The limits of <see cref="CreateOfflineAsync"/> for minutes added while the server is away. They are refused rather than
+    /// cut, as the server does: a shortened purchase would charge for minutes nobody asked for.
+    /// </summary>
+    private async Task CheckOfflineExtendAsync(PlaySession session, Tariff tariff, int minutes, CancellationToken cancellationToken)
+    {
+        var offline = _settings.CurrentValue.Offline;
+        if (!offline.Enabled)
+        {
+            throw IpcError.AgentOffline().ToException();
+        }
+
+        var now = _clock.UtcNow;
+        CheckTariffRules(tariff, now);
+        var left = (int)Math.Ceiling(Math.Max(0, _timer.SecondsLeft) / 60.0);
+        var bought = (Math.Max(0, _timer.SecondsLeft) + _timer.SecondsUsed) / 60;
+        if (!tariff.IsPackage && tariff.MaxMinutes is { } max && bought + minutes > max)
+        {
+            throw IpcError.Validation("minutes", "max").ToException();
+        }
+
+        // offline.maxOfflineMinutes: the whole of a session made offline, what is still to play of one the server knows.
+        if ((_pendingCreate is null ? left : bought) + minutes > Math.Max(1, offline.MaxOfflineMinutes))
+        {
+            throw IpcError.Conflict("No more offline time; the club server is needed", "offlineUnavailable").ToException();
+        }
+
+        // D-108: the time already bought plays out first, the new minutes after it.
+        if (MinorCurfewMinutes(await _store.GetCachedUserAsync(session.UserId, cancellationToken).ConfigureAwait(false), offline.MinorCurfew, now)
+            is { } untilCurfew && left + minutes > untilCurfew)
+        {
+            throw IpcError.PolicyDenied("minorCurfew").ToException();
+        }
+    }
+
+    /// <summary>
     /// D-108 offline: for a cached member who is a minor on the PC's local date — or has no date of birth, never taken for
     /// an adult — while the club's curfew is on, the whole minutes left until the forbidden hours start (0 inside them);
     /// null when the curfew does not hold the player (an adult, a guest, the curfew off or unknown to this agent).
@@ -784,6 +862,7 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
         };
         _session = session with { State = state, PausedAt = state == SessionState.Active ? null : session.PausedAt ?? _clock.UtcNow };
         _pendingCreate = pending;
+        _appliedExtends.Clear();
         _state = state;
         _stateBeforeLock = SessionState.Active;
         _timerPausedByLock = false;
@@ -871,9 +950,19 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
             catch (ServerApiException ex)
             {
                 _logger.LogError("Server rejected offline session {SessionId}: {Code} ({Message}); ending locally", _session.Id, ex.Code, ex.Message);
-                await EndCoreAsync(SessionEndReason.Error, settleWithServer: false, cancellationToken).ConfigureAwait(false);
+                await EndCoreAsync(SessionEndReason.Error, settleWithServer: false).ConfigureAwait(false);
                 return;
             }
+        }
+
+        // The outbox before the server's view: an end or an extension made offline is not in that view until it is delivered.
+        try
+        {
+            await _store.FlushAsync(_server, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ServerApiException ex)
+        {
+            _logger.LogWarning("Outbox flush failed: {Code}", ex.Code);
         }
 
         PlaySession? remote;
@@ -888,14 +977,6 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
         }
 
         await ReconcileCoreAsync(remote, cancellationToken).ConfigureAwait(false);
-        try
-        {
-            await _store.FlushAsync(_server, cancellationToken).ConfigureAwait(false);
-        }
-        catch (ServerApiException ex)
-        {
-            _logger.LogWarning("Outbox flush failed: {Code}", ex.Code);
-        }
     }
 
     private async Task AdoptCreatedAsync(PlaySession created, CancellationToken cancellationToken)
@@ -911,11 +992,11 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
         if (created.State is SessionState.Ended or SessionState.Idle)
         {
             _logger.LogWarning("Server reports offline session {SessionId} as already ended", created.Id);
-            await EndCoreAsync(SessionEndReason.Admin, settleWithServer: false, cancellationToken).ConfigureAwait(false);
+            await EndCoreAsync(SessionEndReason.Admin, settleWithServer: false).ConfigureAwait(false);
             return;
         }
 
-        AdoptServerFields(created);
+        await AdoptAnswerAsync(created, cancellationToken).ConfigureAwait(false);
         _logger.LogInformation("Offline session accepted by server as {SessionId}", created.Id);
         await PersistCoreAsync(cancellationToken).ConfigureAwait(false);
         await PublishUpdatedAsync(cancellationToken).ConfigureAwait(false);
@@ -934,7 +1015,7 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
             if (_session is not null && (remote is null || remote.Id == _session.Id))
             {
                 _logger.LogInformation("Server has no open session {SessionId} for this PC; ending locally", _session.Id);
-                await EndCoreAsync(SessionEndReason.Admin, settleWithServer: false, cancellationToken).ConfigureAwait(false);
+                await EndCoreAsync(SessionEndReason.Admin, settleWithServer: false).ConfigureAwait(false);
             }
 
             return;
@@ -942,6 +1023,13 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
 
         if (_session is null)
         {
+            if ((await _store.UndeliveredAsync(remote.Id, cancellationToken).ConfigureAwait(false)).Contains(SessionEventType.Ended))
+            {
+                // Ended here while the server was away (the flush is backing off): it must not come back on an empty PC.
+                _logger.LogInformation("Server session {SessionId} has ended on this PC; its end is still in the outbox", remote.Id);
+                return;
+            }
+
             _logger.LogInformation("Adopting server session {SessionId}", remote.Id);
             await ActivateCoreAsync(remote, null, cancellationToken).ConfigureAwait(false);
             return;
@@ -950,8 +1038,14 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
         if (remote.Id != _session.Id)
         {
             _logger.LogWarning("Server session {RemoteId} differs from local {LocalId}; server wins", remote.Id, _session.Id);
-            await EndCoreAsync(SessionEndReason.AgentRestart, settleWithServer: false, cancellationToken).ConfigureAwait(false);
+            await EndCoreAsync(SessionEndReason.AgentRestart, settleWithServer: false).ConfigureAwait(false);
             await ActivateCoreAsync(remote, null, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (await IsServerBehindAsync(remote.Id, cancellationToken).ConfigureAwait(false))
+        {
+            _logger.LogInformation("Session {SessionId}: the server's view waits for the outbox", remote.Id);
             return;
         }
 
@@ -990,6 +1084,23 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
     }
 
     /// <summary>
+    /// The clock of session <paramref name="id"/> was changed here (extended, paused, resumed) and the server does not know
+    /// yet: taking its remaining time would wipe minutes the player has paid for.
+    /// </summary>
+    private async Task<bool> IsServerBehindAsync(Guid id, CancellationToken cancellationToken) =>
+        (await _store.UndeliveredAsync(id, cancellationToken).ConfigureAwait(false))
+            .Overlaps([SessionEventType.Extended, SessionEventType.Paused, SessionEventType.Resumed]);
+
+    /// <summary><see cref="AdoptServerFields"/>, unless the server's figures are behind this PC's (<see cref="IsServerBehindAsync"/>).</summary>
+    private async Task AdoptAnswerAsync(PlaySession fromServer, CancellationToken cancellationToken)
+    {
+        if (!await IsServerBehindAsync(fromServer.Id, cancellationToken).ConfigureAwait(false))
+        {
+            _ = AdoptServerFields(fromServer);
+        }
+    }
+
+    /// <summary>
     /// Takes billing fields and the server's remaining time (drift correction) for the current session. Returns the minutes
     /// of a postpaid money mark the server just reached (<see cref="SessionTimer.AdoptServerWarnings"/>), or null.
     /// </summary>
@@ -1023,26 +1134,33 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
         return moneyWarning;
     }
 
-    private async Task<SessionEndResult> EndCoreAsync(SessionEndReason reason, bool settleWithServer, CancellationToken cancellationToken)
+    /// <summary>
+    /// Ends the session. From here on nothing a caller does stops it: the server gets <see cref="EndServerBudget"/>, whatever
+    /// it answers or fails with the session is closed here (settled through the outbox when not by the server), and the
+    /// cleanup runs to its end.
+    /// </summary>
+    private async Task<SessionEndResult> EndCoreAsync(SessionEndReason reason, bool settleWithServer)
     {
         CancelGrace();
         _state = SessionState.Ending;
+        _endReason = reason;
+        using var budget = new CancellationTokenSource(EndServerBudget);
         if (settleWithServer && _pendingCreate is { } pending)
         {
             // Last chance to get an offline-created session onto the server before it is settled.
             try
             {
-                var created = await _server.CreateSessionAsync(pending.Request, pending.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+                var created = await _server.CreateSessionAsync(pending.Request, pending.IdempotencyKey, budget.Token).ConfigureAwait(false);
                 var current = _session!;
                 if (created.Id != current.Id)
                 {
-                    await _store.RemapSessionAsync(current.Id, created.Id, cancellationToken).ConfigureAwait(false);
+                    await _store.RemapSessionAsync(current.Id, created.Id, CancellationToken.None).ConfigureAwait(false);
                     _session = current with { Id = created.Id };
                 }
 
                 _pendingCreate = null;
             }
-            catch (Exception ex) when (ex is ServerApiException or HttpRequestException or TimeoutException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+            catch (Exception ex)
             {
                 // Kept as a finished offline session below and replayed (create + end) once the server is back.
                 _logger.LogWarning("Offline session {SessionId} could not be replayed before ending: {Message}", _session!.Id, ex.Message);
@@ -1064,7 +1182,7 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
         {
             try
             {
-                result = await _server.EndSessionAsync(session.Id, new SessionEndReport(reason, used, now), cancellationToken).ConfigureAwait(false);
+                result = await _server.EndSessionAsync(session.Id, new SessionEndReport(reason, used, now), budget.Token).ConfigureAwait(false);
             }
             catch (ServerApiException ex) when (ex.Code == ErrorCode.SessionNotActive)
             {
@@ -1082,6 +1200,12 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
                 _logger.LogWarning("End of session {SessionId} refused ({Code} {Reason}); settling through the outbox", session.Id, ex.Code, ex.Reason);
                 offline = true;
             }
+            catch (Exception ex)
+            {
+                // Out of time, a broken answer, an error nobody expected: the same, or the session would never end.
+                _logger.LogError(ex, "End of session {SessionId} failed; settling through the outbox", session.Id);
+                offline = true;
+            }
         }
 
         _timer.Stop();
@@ -1093,17 +1217,26 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
         _state = SessionState.Idle;
         _logger.LogInformation("Session {SessionId} ended ({Reason}): used={SecondsUsed}s charged={Charged} refunded={Refunded} offline={Offline}", final.Id, reason, final.SecondsUsed, result.Charged, result.Refunded, offline);
 
-        if (settleWithServer && pendingCreate is not null)
+        try
         {
-            // Played while the server was unreachable and never seen by it: without this the play would be free.
-            await _store.QueueFinishedAsync(pendingCreate, new SessionEndReport(reason, final.SecondsUsed, now), cancellationToken).ConfigureAwait(false);
+            if (settleWithServer && pendingCreate is not null)
+            {
+                // Played while the server was unreachable and never seen by it: without this the play would be free.
+                await _store.QueueFinishedAsync(pendingCreate, new SessionEndReport(reason, final.SecondsUsed, now), CancellationToken.None).ConfigureAwait(false);
+            }
+
+            await _store.ClearSessionAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // A disk that cannot be written must not keep the player's games and accounts open for the next one.
+            _logger.LogError(ex, "The end of session {SessionId} ({SecondsUsed}s used) was not saved in the offline store", final.Id, final.SecondsUsed);
         }
 
-        await _store.ClearSessionAsync(cancellationToken).ConfigureAwait(false);
         var ended = SessionEvent.Ended(final.Id, now, reason);
         if (offline && !wasPending && settleWithServer)
         {
-            await EnqueueAsync(ended, cancellationToken).ConfigureAwait(false);
+            await EnqueueAsync(ended, CancellationToken.None).ConfigureAwait(false);
         }
 
         Raise(ended);
@@ -1111,10 +1244,10 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
         {
             try
             {
-                await sink.PublishAsync(ended, cancellationToken).ConfigureAwait(false);
-                await sink.PublishSessionEndedAsync(new SessionEndedEvent(final, reason, result.Charged), cancellationToken).ConfigureAwait(false);
+                await sink.PublishAsync(ended, CancellationToken.None).ConfigureAwait(false);
+                await sink.PublishSessionEndedAsync(new SessionEndedEvent(final, reason, result.Charged), CancellationToken.None).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
                 _logger.LogError(ex, "Session sink {Sink} failed on ended", sink.GetType().Name);
             }
@@ -1124,13 +1257,13 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
         {
             try
             {
-                var report = await _cleanup.RunAsync(reason, cancellationToken).ConfigureAwait(false);
+                var report = await _cleanup.RunAsync(reason, CancellationToken.None).ConfigureAwait(false);
                 if (!report.Ok)
                 {
                     _logger.LogWarning("Session cleanup finished with {Errors} error(s) in {Duration}", report.Errors.Count, report.Duration);
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
                 _logger.LogError(ex, "Session cleanup failed");
             }
@@ -1443,7 +1576,7 @@ public sealed class SessionManager : ISessionService, IAsyncDisposable, IDisposa
                 return;
             }
 
-            await EndCoreAsync(SessionEndReason.TimeUp, settleWithServer: true, CancellationToken.None).ConfigureAwait(false);
+            await EndCoreAsync(SessionEndReason.TimeUp, settleWithServer: true).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
