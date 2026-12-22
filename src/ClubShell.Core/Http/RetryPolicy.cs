@@ -153,7 +153,7 @@ public static class RetryPolicy
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
-        var dev = bool.TryParse(configuration[DevConfigurationKey], out var flag) && flag;
+        var dev = IsDev(configuration);
         services.TryAddSingleton<ServerCircuit>();
 
         services.AddHttpClient(DownloadHttpClientName)
@@ -225,6 +225,16 @@ public static class RetryPolicy
         return false;
     }
 
+    /// <summary>Whether <c>ClubShell:Dev</c> is set.</summary>
+    public static bool IsDev(IConfiguration? configuration) => bool.TryParse(configuration?[DevConfigurationKey], out var dev) && dev;
+
+    /// <summary><see cref="ValidateServerCertificate"/> with the pins in force at the handshake, for every connection to the club server: HTTP, the realtime link, a relay on its host.</summary>
+    public static RemoteCertificateValidationCallback ServerCertificateCheck(IOptionsMonitor<AgentSettings> settings, bool dev)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return (_, certificate, chain, errors) => ValidateServerCertificate(certificate, chain, errors, settings.CurrentValue.Server.TlsPinSha256, dev);
+    }
+
     /// <summary>Base64 SHA-256 of the certificate's SubjectPublicKeyInfo (the value to put in <c>server.tlsPinSha256</c>).</summary>
     public static string ComputeSpkiPin(X509Certificate2 certificate)
     {
@@ -261,8 +271,7 @@ public static class RetryPolicy
             AllowAutoRedirect = false,
             UseCookies = false,
         };
-        handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, chain, errors) =>
-            ValidateServerCertificate(certificate, chain, errors, settings.CurrentValue.Server.TlsPinSha256, dev);
+        handler.SslOptions.RemoteCertificateValidationCallback = ServerCertificateCheck(settings, dev);
         return handler;
     }
 }

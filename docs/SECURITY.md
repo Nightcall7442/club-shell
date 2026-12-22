@@ -110,7 +110,7 @@ sealed, signed binary (`SignatureVerified` mode on production builds).
 
 | Control | Implementation |
 |---------|----------------|
-| TLS | `RetryPolicy` builds the `SocketsHttpHandler`; certificate chain must validate; optional SPKI pinning: `server.tlsPinSha256[]` = base64 SHA-256 of the SubjectPublicKeyInfo (`RetryPolicy.ComputeSpkiPin`); the `ClubShell:Dev` relaxation only exists in dev configuration |
+| TLS | `RetryPolicy` builds the `SocketsHttpHandler`; certificate chain must validate; optional SPKI pinning: `server.tlsPinSha256[]` = base64 SHA-256 of the SubjectPublicKeyInfo (`RetryPolicy.ComputeSpkiPin`), checked on HTTP, the realtime WebSocket and a remote-control relay on the server's host (a relay elsewhere: system trust only); the `ClubShell:Dev` relaxation only exists in dev configuration |
 | Identity | `POST /agents/register` with `X-Club-Key` (`server.clubApiKey`) + HWID (`Hwid`, SHA-256 over SMBIOS UUID / disk serial / MAC from `HardwareInventory`, persistent fallback when fewer than `Hwid.MinComponents`) → `accessToken` (RS256 JWT ≈ 1 h), `refreshToken` (30 d, single-use rotation), `signingSecret` (32-byte base64). The key and the HWID only name the PC: the Agent keeps the key in `secure\club.key` (section 5), but treat it as known to players — older installs had it in `agent.json`, the club's setup bundle carries it — and the HWID is a hardware fact a player at the PC can compute. An Agent that holds tokens signs its re-registration with the stored `signingSecret` like any agent request, and the server keeps the secret when the proof holds (D-78). With `Agents:RegisterProof=enforce` the server gives an approved PC new credentials without that proof only inside the owner's re-enroll window (`maintenance:true`, PC offline); the default `audit` re-issues and logs a warning |
 | Every request | `Authorization: Bearer <accessToken>` + `X-Timestamp` + `X-Signature` (`ServerClient` auth section, `server.signingEnabled` default true) |
 | Signature | `Signing.Sign(secret, unixSeconds, method, pathAndQuery, bodySha256Hex)` = lowercase hex `HMAC-SHA256(secret, ts + METHOD + PATH + BODY_HASH)`; `BODY_HASH` = SHA-256 of the raw body, `Signing.EmptyBodySha256` for none; `PATH` includes the query and the `/api/v1` prefix exactly as sent |
@@ -295,7 +295,7 @@ Image / OS
 
 Agent
 
-- [ ] `agent.json → server.tlsPinSha256` filled with the server's SPKI pin(s) (`RetryPolicy.ComputeSpkiPin`); `server.signingEnabled = true`.
+- [ ] `agent.json → server.tlsPinSha256` filled with the server's SPKI pin(s), including the host of `server.wsUrl` if it has a certificate of its own (`RetryPolicy.ComputeSpkiPin`); `server.signingEnabled = true`.
 - [ ] `updates.publicKeyPath` present, `AllowUnsignedPackages` not enabled, `updates.channel = stable` in production.
 - [ ] `PipeServer.ClientValidation = SignatureVerified` on signed release builds; Agent and Shell binaries Authenticode-signed with the same certificate.
 - [ ] `shell.kioskUser.rotatePasswordOnStart = true`, `resetProfileOnLogout = true`, `createIfMissing = true`.

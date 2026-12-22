@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Security;
 using System.Net.WebSockets;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
@@ -12,7 +13,9 @@ using ClubShell.Contracts.Pcs;
 using ClubShell.Contracts.Serialization;
 using ClubShell.Core.Abstractions;
 using ClubShell.Core.Configuration;
+using ClubShell.Core.Http;
 using ClubShell.Core.Security;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -61,6 +64,7 @@ public sealed class RealtimeClient
     private readonly IOptionsMonitor<AgentSettings> _settings;
     private readonly IClock _clock;
     private readonly ILogger<RealtimeClient> _logger;
+    private readonly RemoteCertificateValidationCallback _certificateCheck;
     private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _inflight = new();
     private Channel<WsFrame>? _outbound;
     private int _connected;
@@ -68,7 +72,7 @@ public sealed class RealtimeClient
     private volatile bool _stopping;
 
     /// <summary>Creates the client.</summary>
-    public RealtimeClient(ITokenStore tokens, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<RealtimeClient> logger)
+    public RealtimeClient(ITokenStore tokens, IOptionsMonitor<AgentSettings> settings, IClock clock, ILogger<RealtimeClient> logger, IConfiguration? configuration = null)
     {
         ArgumentNullException.ThrowIfNull(tokens);
         ArgumentNullException.ThrowIfNull(settings);
@@ -78,6 +82,7 @@ public sealed class RealtimeClient
         _settings = settings;
         _clock = clock;
         _logger = logger;
+        _certificateCheck = RetryPolicy.ServerCertificateCheck(settings, RetryPolicy.IsDev(configuration));
     }
 
     /// <summary>Raised for every <see cref="WsFrameType.Push"/> frame (<see cref="WsFrame.TryGetPushKind"/> for the kind).</summary>
@@ -149,6 +154,7 @@ public sealed class RealtimeClient
         var uri = new Uri(WsUrlOverride ?? _settings.CurrentValue.Server.WsUrl);
 
         using var socket = new ClientWebSocket();
+        socket.Options.RemoteCertificateValidationCallback = _certificateCheck;
         socket.Options.AddSubProtocol(WsFrame.Subprotocol);
         socket.Options.SetRequestHeader("Authorization", "Bearer " + tokens.AccessToken);
         if (SafeHeader(LinkReport) is { } report)
