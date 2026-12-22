@@ -105,8 +105,9 @@ public static partial class CounterEndpoints
             var batchId = Guid.CreateVersion7(now);
             bool Offline(PcRow pc) => !hub.IsConnected(pc.Id) && (pc.LastHeartbeatAt is not { } at || now - at >= TimeSpan.FromSeconds(agents.OfflineAfterSec));
 
-            // The PCs whose sessions may be ended, locked before any row (a move or a desk end takes the same locks); a session
-            // opened after this read is left alone (sessionOpen), so no PC lock is ever taken after a row lock.
+            // The PCs whose sessions may be ended, locked before any row (a move or a desk end takes the same locks), then
+            // those sessions and all their wallets: the first refund takes the shift, and no wallet is locked after it (§4.4,
+            // D-132). A session opened after this read is left alone (sessionOpen).
             var locked = new HashSet<Guid>();
             if (power && includeBusy)
             {
@@ -118,6 +119,11 @@ public static partial class CounterEndpoints
                     await AdvisoryLocks.PcAsync(c, tx, pcId);
                     locked.Add(pcId);
                 }
+
+                var ending = (await c.QueryAsync<(Guid Id, Guid UserId)>(
+                    "SELECT id, user_id FROM sessions WHERE pc_id = ANY(@pcs) AND state <> 'ended' ORDER BY id FOR UPDATE", new { pcs = locked.ToArray() }, tx)).ToList();
+                await c.ExecuteAsync("SELECT 1 FROM wallets WHERE user_id = ANY(@users) ORDER BY user_id FOR UPDATE", new { users = ending.Select(s => s.UserId).ToArray() }, tx);
+                locked = [.. ending.Select(s => s.Id)];
             }
 
             // Wake: the PCs that are on, to send the packets; each wake goes to the least used relay of the target's network.
@@ -171,7 +177,7 @@ public static partial class CounterEndpoints
                 }
 
                 var open = power ? await SessionService.OpenOfPcAsync(c, id, tx) : null;
-                if (open is not null && (!locked.Contains(id) || endable?.Contains(open.Id) == false))
+                if (open is not null && (!locked.Contains(open.Id) || endable?.Contains(open.Id) == false))
                 {
                     results.Add(new AdminBulkCommandResult(id, pc.Name, "skipped", "sessionOpen", null, null));
                     continue;

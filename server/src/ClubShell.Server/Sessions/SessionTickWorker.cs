@@ -28,111 +28,168 @@ public sealed class SessionTickWorker(
     /// <summary>Session id → last resync push.</summary>
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _resynced = new();
 
+    /// <summary>
+    /// The sessions the tick may act on. Only for a PC whose fresh heartbeat reports an empty outbox: a PC back from offline
+    /// first sends the events it queued (pauses, extensions, its own end), and settling before them would bill the offline
+    /// stretch wrong (§5.10). Others are left to their agent, except a PC silent for MaxOfflineMinutes.
+    /// </summary>
+    private const string TickSql = """
+        SELECT s.*, p.last_heartbeat_at, w.main_balance, w.bonus_balance, t.settled, u.transient, tf.is_package, cl.time_zone, cl.settings::text AS club_settings
+        FROM sessions s JOIN pcs p ON p.id = s.pc_id JOIN wallets w ON w.user_id = s.user_id
+        JOIN users u ON u.id = s.user_id JOIN clubs cl ON cl.id = s.club_id JOIN tariffs tf ON tf.id = s.tariff_id
+        CROSS JOIN LATERAL (SELECT coalesce(p.last_heartbeat_at > @fresh AND coalesce((p.last_heartbeat->>'offlineQueue')::int, 0) = 0, false) AS settled) t
+        WHERE s.state <> 'ended'
+          AND ((t.settled AND s.state IN ('active', 'locked', 'ending') AND (NOT s.is_prepaid OR s.ends_at <= @now))
+               OR greatest(p.last_heartbeat_at, s.last_transition_at) <= @silent)
+        """;
+
+    /// <summary>
+    /// One pass: every session is read without a lock, and each that has something to do is locked, read again and settled in
+    /// a transaction of its own (D-132) — however many are open none is left out, one that fails or waits rolls back nobody
+    /// else, and no transaction holds the shift while it waits for another player's wallet (§4.4).
+    /// </summary>
     public async Task RunOnceAsync(CancellationToken cancellationToken = default)
     {
-        var effects = new SessionEffects();
-        var (c, tx) = await SessionService.BeginAsync(db);
-        await using (c)
-        await using (tx)
+        var pass = new Pass();
+        List<Guid> due;
+        await using (var c = await db.OpenConnectionAsync(cancellationToken))
         {
-            // D-121: the tick holds up to 100 session rows; a wallet or shift another transaction holds is not waited for
-            // long (the next tick is a second away), so the desk's and the players' actions on those sessions do not wait
-            // behind it.
-            await c.ExecuteAsync("SET LOCAL lock_timeout = '2s'", transaction: tx);
             var now = clock.GetUtcNow();
+            due = [.. (await c.QueryAsync<TickRow>($"{TickSql} ORDER BY s.ends_at NULLS LAST, s.id", TickArgs(now))).Where(s => IsDue(s, now)).Select(s => s.Id)];
+        }
 
-            // The tick acts only for a PC whose fresh heartbeat reports an empty outbox: a PC back from offline first
-            // sends the events it queued (pauses, extensions, its own end), and settling before them would bill the
-            // offline stretch wrong (§5.10). Others are left to their agent, except a PC silent for MaxOfflineMinutes.
-            // Filtering in SQL keeps sessions of offline PCs from filling the batch.
-            // ponytail: 100 per tick and all open postpaid re-read each second; page by ends_at/id if a club outgrows it.
-            var open = (await c.QueryAsync<TickRow>(
-                """
-                SELECT s.*, p.last_heartbeat_at, w.main_balance, w.bonus_balance, t.settled, u.transient, tf.is_package, cl.time_zone, cl.settings::text AS club_settings
-                FROM sessions s JOIN pcs p ON p.id = s.pc_id JOIN wallets w ON w.user_id = s.user_id
-                JOIN users u ON u.id = s.user_id JOIN clubs cl ON cl.id = s.club_id JOIN tariffs tf ON tf.id = s.tariff_id
-                CROSS JOIN LATERAL (SELECT coalesce(p.last_heartbeat_at > @fresh AND coalesce((p.last_heartbeat->>'offlineQueue')::int, 0) = 0, false) AS settled) t
-                WHERE s.state <> 'ended'
-                  AND ((t.settled AND s.state IN ('active', 'locked', 'ending') AND (NOT s.is_prepaid OR s.ends_at <= @now))
-                       OR greatest(p.last_heartbeat_at, s.last_transition_at) <= @silent)
-                ORDER BY s.ends_at NULLS LAST
-                LIMIT 100
-                FOR UPDATE OF s SKIP LOCKED
-                """,
-                new { now, fresh = now - TimeSpan.FromSeconds(agents.OfflineAfterSec), silent = now - TimeSpan.FromMinutes(options.MaxOfflineMinutes) },
-                tx)).ToList();
-
-            foreach (var s in open)
+        foreach (var id in due)
+        {
+            await StepAsync(pass, id, async (c, tx, effects) =>
             {
-                if (!s.Settled)
+                var now = clock.GetUtcNow();
+                var args = TickArgs(now);
+                args.Add("id", id);
+                if (await c.QuerySingleOrDefaultAsync<TickRow>($"{TickSql} AND s.id = @id FOR UPDATE OF s SKIP LOCKED", args, tx) is { } s)
                 {
-                    var lastContact = Max(s.LastHeartbeatAt ?? s.LastTransitionAt, s.LastTransitionAt);
-                    if (now - lastContact >= TimeSpan.FromMinutes(options.MaxOfflineMinutes) && !hub.IsConnected(s.PcId))
-                    {
-                        // Ended at the last sign of life: a PC switched off must not run up a postpaid bill. Marked, so
-                        // that the agent's own later end reopens it and bills the offline play (§5.12).
-                        await c.ExecuteAsync(
-                            """
-                            INSERT INTO session_events (session_id, club_id, source, type, at, received_at, data, applied)
-                            VALUES (@Id, @ClubId, 'server', 'offlineTimeout', @lastContact, @now, jsonb_build_object('running', @Running), true)
-                            """,
-                            new { s.Id, s.ClubId, lastContact, now, s.Running }, tx);
-                        await EndAsync(c, tx, s, lastContact, effects, signOut: false);
-                    }
-
-                    continue;
+                    await TickAsync(c, tx, s, now, effects);
                 }
+            }, cancellationToken);
+        }
 
-                if (s.IsPrepaid && s.EndsAt is { } endsAt && endsAt <= now)
-                {
-                    // The club extends from the balance instead of ending (limits.autoExtendMinutes), while the grace lasts.
-                    if (now < endsAt.AddSeconds(options.GraceSec) && await AutoExtendAsync(c, tx, s, effects))
-                    {
-                        continue;
-                    }
+        await CurfewAsync(pass, cancellationToken);
+        await ResyncAsync(pass.Pushed);
+    }
 
-                    if (now >= endsAt.AddSeconds(options.GraceSec))
-                    {
-                        if (!await SignOutLockAsync(c, tx, s))
-                        {
-                            continue;
-                        }
+    private DynamicParameters TickArgs(DateTimeOffset now) => new(new
+    {
+        now, fresh = now - TimeSpan.FromSeconds(agents.OfflineAfterSec), silent = now - TimeSpan.FromMinutes(options.MaxOfflineMinutes),
+    });
 
-                        await EndAsync(c, tx, s, now, effects, signOut: true);
-                    }
-                    else if (s.State != "ending")
-                    {
-                        s.State = "ending";
-                        await SessionService.SaveAsync(c, tx, s, now);
-                        effects.Sessions.Add(s.ToWire(now));
-                    }
-                }
-                else if (!s.IsPrepaid && s.DebtLimit is { } limit)
-                {
-                    // D-10: stop at the minute boundary where the next second would start a minute beyond balance + the
-                    // session's own limit; a late tick still ends there, so only fully played minutes are charged and the
-                    // limit holds.
-                    var used = s.Used(now);
-                    if (Pricing.Frozen(s.PricePerHourSnapshot, used + 1, s.DayPct, s.DiscountPct) > s.MainBalance + s.BonusBalance + limit)
-                    {
-                        if (await SignOutLockAsync(c, tx, s))
-                        {
-                            await EndAsync(c, tx, s, Max(now.AddSeconds((used / 60 * 60) - used), s.LastTransitionAt), effects, signOut: true);
-                        }
-                    }
-                    else
-                    {
-                        await WarnAsync(c, tx, s, used, limit, now, effects);
-                    }
-                }
+    /// <summary>
+    /// One session's work in its own transaction, announced after the commit. A failure is logged and left to the next tick,
+    /// a second on; a lost connection ends the pass.
+    /// </summary>
+    private async Task StepAsync(
+        Pass pass, Guid sessionId, Func<NpgsqlConnection, NpgsqlTransaction, SessionEffects, Task> act, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var effects = new SessionEffects();
+        try
+        {
+            var (c, tx) = await SessionService.BeginAsync(db);
+            await using (c)
+            await using (tx)
+            {
+                // D-121: a wallet or shift another transaction holds is not waited for long — and after one such wait in the
+                // pass hardly at all, so that a held shift does not add up over all its sessions.
+                await c.ExecuteAsync($"SET LOCAL lock_timeout = '{(pass.Stalled ? "100ms" : "2s")}'", transaction: tx);
+                await act(c, tx, effects);
+                await tx.CommitAsync(cancellationToken);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && (ex is not NpgsqlException || ex is PostgresException || DbStall.Is(ex)))
+        {
+            logger.LogWarning(ex, "Session tick failed for session {SessionId}", sessionId);
+            if (DbStall.Is(ex))
+            {
+                pass.Stalled = true;
+                diagnostics.Report("session tick", ex);
             }
 
-            await CurfewAsync(c, tx, now, effects);
-            await tx.CommitAsync(cancellationToken);
+            return;
         }
 
         await sessions.PublishAsync(effects);
-        await ResyncAsync(effects);
+        pass.Pushed.AddRange(effects.Sessions);
+    }
+
+    /// <summary>Whether <see cref="TickAsync"/> would do anything, so that an open session is not locked every second for nothing.</summary>
+    private bool IsDue(TickRow s, DateTimeOffset now) =>
+        !s.Settled ? IsSilent(s, now)
+        : s.IsPrepaid ? s.EndsAt <= now
+        : s.DebtLimit is { } limit && (IsOutOfMoney(s, s.Used(now), limit) || Warnings(s, s.Used(now), limit) is not null);
+
+    private static DateTimeOffset LastContact(TickRow s) => Max(s.LastHeartbeatAt ?? s.LastTransitionAt, s.LastTransitionAt);
+
+    private bool IsSilent(TickRow s, DateTimeOffset now) =>
+        now - LastContact(s) >= TimeSpan.FromMinutes(options.MaxOfflineMinutes) && !hub.IsConnected(s.PcId);
+
+    /// <summary>D-10: the next second would start a minute beyond balance + bonuses + the session's own limit.</summary>
+    private static bool IsOutOfMoney(TickRow s, int used, long limit) =>
+        Pricing.Frozen(s.PricePerHourSnapshot, used + 1, s.DayPct, s.DiscountPct) > s.MainBalance + s.BonusBalance + limit;
+
+    private async Task TickAsync(NpgsqlConnection c, NpgsqlTransaction tx, TickRow s, DateTimeOffset now, SessionEffects effects)
+    {
+        if (!s.Settled)
+        {
+            if (IsSilent(s, now))
+            {
+                // Ended at the last sign of life: a PC switched off must not run up a postpaid bill. Marked, so
+                // that the agent's own later end reopens it and bills the offline play (§5.12).
+                var lastContact = LastContact(s);
+                await c.ExecuteAsync(
+                    """
+                    INSERT INTO session_events (session_id, club_id, source, type, at, received_at, data, applied)
+                    VALUES (@Id, @ClubId, 'server', 'offlineTimeout', @lastContact, @now, jsonb_build_object('running', @Running), true)
+                    """,
+                    new { s.Id, s.ClubId, lastContact, now, s.Running }, tx);
+                await EndAsync(c, tx, s, lastContact, effects, signOut: false);
+            }
+
+            return;
+        }
+
+        if (s.IsPrepaid && s.EndsAt is { } endsAt && endsAt <= now)
+        {
+            // The club extends from the balance instead of ending (limits.autoExtendMinutes), while the grace lasts.
+            if (now < endsAt.AddSeconds(options.GraceSec) && await AutoExtendAsync(c, tx, s, effects))
+            {
+                return;
+            }
+
+            if (now >= endsAt.AddSeconds(options.GraceSec))
+            {
+                if (await SignOutLockAsync(c, tx, s))
+                {
+                    await EndAsync(c, tx, s, now, effects, signOut: true);
+                }
+            }
+            else if (s.State != "ending")
+            {
+                s.State = "ending";
+                await SessionService.SaveAsync(c, tx, s, now);
+                effects.Sessions.Add(s.ToWire(now));
+            }
+        }
+        else if (!s.IsPrepaid && s.DebtLimit is { } limit)
+        {
+            // D-10: a late tick still ends at the minute boundary, so only fully played minutes are charged and the limit holds.
+            var used = s.Used(now);
+            if (!IsOutOfMoney(s, used, limit))
+            {
+                await WarnAsync(c, tx, s, used, limit, now, effects);
+            }
+            else if (await SignOutLockAsync(c, tx, s))
+            {
+                await EndAsync(c, tx, s, Max(now.AddSeconds((used / 60 * 60) - used), s.LastTransitionAt), effects, signOut: true);
+            }
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -193,10 +250,12 @@ public sealed class SessionTickWorker(
     /// and a <c>server</c>/<c>curfewEnd</c> session event for the desk's seat note. The PC's lock is taken without waiting,
     /// as for a guest's end: while a sign-in or a desk action of that PC runs, the next tick does it.
     /// </summary>
-    private async Task CurfewAsync(NpgsqlConnection c, NpgsqlTransaction tx, DateTimeOffset now, SessionEffects effects)
+    private async Task CurfewAsync(Pass pass, CancellationToken cancellationToken)
     {
-        var clubs = (await c.QueryAsync<(Guid Id, string TimeZone, string Settings)>(
-            "SELECT id, time_zone, settings::text FROM clubs WHERE NOT disabled", transaction: tx)).ToList();
+        var now = clock.GetUtcNow();
+        await using var reader = await db.OpenConnectionAsync(cancellationToken);
+        var clubs = (await reader.QueryAsync<(Guid Id, string TimeZone, string Settings)>(
+            "SELECT id, time_zone, settings::text FROM clubs WHERE NOT disabled")).ToList();
         foreach (var (clubId, timeZone, settings) in clubs)
         {
             var pricing = ClubPricing.Parse(timeZone, settings);
@@ -211,76 +270,90 @@ public sealed class SessionTickWorker(
                 continue;
             }
 
-            var open = (await c.QueryAsync<CurfewRow>(
-                $"""
-                SELECT s.*, u.role, to_char(u.birth_date, 'YYYY-MM-DD') AS birth_date, t.settled,
-                       (SELECT coalesce(array_agg((e.data ->> 'minutes')::int), ARRAY[]::int[]) FROM session_events e
-                        WHERE e.session_id = s.id AND e.source = 'server' AND e.type = 'curfewWarning' AND e.at > @since) AS curfew_warned
-                FROM sessions s JOIN pcs p ON p.id = s.pc_id JOIN users u ON u.id = s.user_id
-                CROSS JOIN LATERAL (SELECT coalesce(p.last_heartbeat_at > @fresh AND coalesce((p.last_heartbeat->>'offlineQueue')::int, 0) = 0, false) AS settled) t
-                WHERE s.club_id = @clubId AND s.state <> 'ended' AND u.role IN ('member', 'vip') AND NOT u.transient
-                ORDER BY s.started_at, s.id
-                FOR UPDATE OF s SKIP LOCKED
-                """,
-                new { clubId, fresh = now - TimeSpan.FromSeconds(agents.OfflineAfterSec), since = now - TimeSpan.FromHours(1) },
-                tx)).ToList();
-            foreach (var s in open.Where(s => s.Settled && pricing.CurfewHolds(s.Role, Users.BirthDates.Parse(s.BirthDate), now) is not null))
+            var args = new DynamicParameters(new { clubId, fresh = now - TimeSpan.FromSeconds(agents.OfflineAfterSec), since = now - TimeSpan.FromHours(1) });
+            bool Held(CurfewRow s) => s.Settled && pricing.CurfewHolds(s.Role, Users.BirthDates.Parse(s.BirthDate), now) is not null
+                && (started is not null || DueWarnings(s, next - now).Length > 0);
+            var open = (await reader.QueryAsync<CurfewRow>($"{CurfewSql} ORDER BY s.started_at, s.id", args)).Where(Held).Select(s => s.Id).ToList();
+            foreach (var id in open)
             {
-                var unknown = s.BirthDate is null;
-                if (started is { } start)
+                args.Add("id", id);
+                await StepAsync(pass, id, async (c, tx, effects) =>
                 {
-                    if (!await AdvisoryLocks.TryPcAsync(c, tx, s.PcId))
+                    if (await c.QuerySingleOrDefaultAsync<CurfewRow>($"{CurfewSql} AND s.id = @id FOR UPDATE OF s SKIP LOCKED", args, tx) is { } s && Held(s))
                     {
-                        continue;
+                        await CurfewOneAsync(c, tx, s, pricing, started, next, now, effects);
                     }
-
-                    // A tick that close to the start ends the session there (the minutes after it are not the player's); a PC
-                    // that came back later played on as its agent let it, and is settled now.
-                    var end = now - start <= TimeSpan.FromMinutes(2) ? Max(start, s.LastTransitionAt) : now;
-                    await sessions.SettleAsync(c, tx, s, end, SessionEndReason.Admin, effects);
-                    effects.Sessions.RemoveAll(pushed => pushed.Id == s.Id);
-                    effects.Notifications.Add((s.PcId, new Notification(
-                        Guid.NewGuid(), "Сеанс завершён",
-                        unknown ? $"В аккаунте не указана дата рождения. {pricing.CurfewText}." : $"{pricing.CurfewText}. Неиспользованное время возвращено на баланс.",
-                        NotificationLevel.Warning, TtlSec: 120)));
-                    effects.Commands.Add((s.ClubId, s.PcId, NewCommand.EndSession(new EndSessionCommand(s.Id, SessionEndReason.Admin))));
-                    await SessionService.SignOutAsync(c, tx, s.UserId, s.PcId, effects);
-                    await c.ExecuteAsync(
-                        """
-                        INSERT INTO session_events (session_id, club_id, source, type, at, received_at, data, applied)
-                        VALUES (@Id, @ClubId, 'server', 'curfewEnd', @end, @now, jsonb_build_object('noBirthDate', @unknown), true)
-                        """,
-                        new { s.Id, s.ClubId, end, now, unknown }, tx);
-                    logger.LogInformation("Session {SessionId} ended by the minors' curfew", s.Id);
-                    continue;
-                }
-
-                var left = next - now;
-                var due = CurfewWarningMinutes.Where(m => left <= TimeSpan.FromMinutes(m) && !s.CurfewWarned.Contains(m)).ToArray();
-                if (due.Length == 0)
-                {
-                    continue;
-                }
-
-                var minutes = Math.Max(1, (int)Math.Ceiling(left.TotalMinutes));
-                foreach (var m in due)
-                {
-                    await c.ExecuteAsync(
-                        """
-                        INSERT INTO session_events (session_id, club_id, source, type, at, received_at, data, applied)
-                        VALUES (@Id, @ClubId, 'server', 'curfewWarning', @now, @now, jsonb_build_object('minutes', @m), true)
-                        """,
-                        new { s.Id, s.ClubId, now, m }, tx);
-                }
-
-                effects.Notifications.Add((s.PcId, new Notification(
-                    Guid.NewGuid(), $"Через {minutes} мин сеанс завершится",
-                    unknown
-                        ? $"В аккаунте не указана дата рождения: в {pricing.MinorCurfew} сеанс завершится. Укажите её у администратора."
-                        : $"{pricing.CurfewText}: в {pricing.MinorCurfew} сеанс завершится, неиспользованное время вернётся на баланс.",
-                    NotificationLevel.Warning, TtlSec: 60)));
+                }, cancellationToken);
             }
         }
+    }
+
+    /// <summary>The open sessions of a club's members, as the curfew reads them.</summary>
+    private const string CurfewSql = """
+        SELECT s.*, u.role, to_char(u.birth_date, 'YYYY-MM-DD') AS birth_date, t.settled,
+               (SELECT coalesce(array_agg((e.data ->> 'minutes')::int), ARRAY[]::int[]) FROM session_events e
+                WHERE e.session_id = s.id AND e.source = 'server' AND e.type = 'curfewWarning' AND e.at > @since) AS curfew_warned
+        FROM sessions s JOIN pcs p ON p.id = s.pc_id JOIN users u ON u.id = s.user_id
+        CROSS JOIN LATERAL (SELECT coalesce(p.last_heartbeat_at > @fresh AND coalesce((p.last_heartbeat->>'offlineQueue')::int, 0) = 0, false) AS settled) t
+        WHERE s.club_id = @clubId AND s.state <> 'ended' AND u.role IN ('member', 'vip') AND NOT u.transient
+        """;
+
+    /// <summary>The marks of <see cref="CurfewWarningMinutes"/> reached with <paramref name="left"/> to go and not given yet.</summary>
+    private static int[] DueWarnings(CurfewRow s, TimeSpan left) =>
+        [.. CurfewWarningMinutes.Where(m => left <= TimeSpan.FromMinutes(m) && !s.CurfewWarned.Contains(m))];
+
+    /// <summary>One held session: ended when the forbidden hours have begun, else warned.</summary>
+    private async Task CurfewOneAsync(
+        NpgsqlConnection c, NpgsqlTransaction tx, CurfewRow s, ClubPricing pricing, DateTimeOffset? started, DateTimeOffset next, DateTimeOffset now,
+        SessionEffects effects)
+    {
+        var unknown = s.BirthDate is null;
+        if (started is { } start)
+        {
+            if (!await AdvisoryLocks.TryPcAsync(c, tx, s.PcId))
+            {
+                return;
+            }
+
+            // A tick that close to the start ends the session there (the minutes after it are not the player's); a PC
+            // that came back later played on as its agent let it, and is settled now.
+            var end = now - start <= TimeSpan.FromMinutes(2) ? Max(start, s.LastTransitionAt) : now;
+            await sessions.SettleAsync(c, tx, s, end, SessionEndReason.Admin, effects);
+            effects.Sessions.RemoveAll(pushed => pushed.Id == s.Id);
+            effects.Notifications.Add((s.PcId, new Notification(
+                Guid.NewGuid(), "Сеанс завершён",
+                unknown ? $"В аккаунте не указана дата рождения. {pricing.CurfewText}." : $"{pricing.CurfewText}. Неиспользованное время возвращено на баланс.",
+                NotificationLevel.Warning, TtlSec: 120)));
+            effects.Commands.Add((s.ClubId, s.PcId, NewCommand.EndSession(new EndSessionCommand(s.Id, SessionEndReason.Admin))));
+            await SessionService.SignOutAsync(c, tx, s.UserId, s.PcId, effects);
+            await c.ExecuteAsync(
+                """
+                INSERT INTO session_events (session_id, club_id, source, type, at, received_at, data, applied)
+                VALUES (@Id, @ClubId, 'server', 'curfewEnd', @end, @now, jsonb_build_object('noBirthDate', @unknown), true)
+                """,
+                new { s.Id, s.ClubId, end, now, unknown }, tx);
+            logger.LogInformation("Session {SessionId} ended by the minors' curfew", s.Id);
+            return;
+        }
+
+        var left = next - now;
+        var minutes = Math.Max(1, (int)Math.Ceiling(left.TotalMinutes));
+        foreach (var m in DueWarnings(s, left))
+        {
+            await c.ExecuteAsync(
+                """
+                INSERT INTO session_events (session_id, club_id, source, type, at, received_at, data, applied)
+                VALUES (@Id, @ClubId, 'server', 'curfewWarning', @now, @now, jsonb_build_object('minutes', @m), true)
+                """,
+                new { s.Id, s.ClubId, now, m }, tx);
+        }
+
+        effects.Notifications.Add((s.PcId, new Notification(
+            Guid.NewGuid(), $"Через {minutes} мин сеанс завершится",
+            unknown
+                ? $"В аккаунте не указана дата рождения: в {pricing.MinorCurfew} сеанс завершится. Укажите её у администратора."
+                : $"{pricing.CurfewText}: в {pricing.MinorCurfew} сеанс завершится, неиспользованное время вернётся на баланс.",
+            NotificationLevel.Warning, TtlSec: 60)));
     }
 
     /// <summary>
@@ -297,18 +370,22 @@ public sealed class SessionTickWorker(
     /// </summary>
     private static async Task WarnAsync(NpgsqlConnection c, NpgsqlTransaction tx, TickRow s, int used, long limit, DateTimeOffset now, SessionEffects effects)
     {
+        if (Warnings(s, used, limit) is { } sent)
+        {
+            s.WarningsSent = sent;
+            await SessionService.SaveAsync(c, tx, s, now);
+            effects.Sessions.Add(s.ToWire(now));
+        }
+    }
+
+    /// <summary>What <c>warnings_sent</c> becomes now (<see cref="WarnAsync"/>); null — no change.</summary>
+    private static int[]? Warnings(TickRow s, int used, long limit)
+    {
         var marks = ClubPricing.Parse(s.TimeZone, s.ClubSettings).WarningMarks;
         var due = marks.Where(m => Pricing.Frozen(s.PricePerHourSnapshot, used + (m * 60) + 1, s.DayPct, s.DiscountPct) > s.MainBalance + s.BonusBalance + limit).ToArray();
         var kept = s.WarningsSent.Where(m => !marks.Contains(m) || due.Contains(m)).ToArray();
         var fresh = due.Except(kept).ToArray();
-        if (fresh.Length == 0 && kept.Length == s.WarningsSent.Length)
-        {
-            return;
-        }
-
-        s.WarningsSent = [.. kept, .. fresh.OrderDescending()];
-        await SessionService.SaveAsync(c, tx, s, now);
-        effects.Sessions.Add(s.ToWire(now));
+        return fresh.Length == 0 && kept.Length == s.WarningsSent.Length ? null : [.. kept, .. fresh.OrderDescending()];
     }
 
     /// <summary>
@@ -321,10 +398,10 @@ public sealed class SessionTickWorker(
         !s.Transient || await AdvisoryLocks.TryPcAsync(c, tx, s.PcId);
 
     /// <summary>Every <c>ResyncSec</c> each open session of a connected PC is pushed again (the agent resyncs its timer).</summary>
-    private async Task ResyncAsync(SessionEffects pushed)
+    private async Task ResyncAsync(List<Session> pushed)
     {
         var now = clock.GetUtcNow();
-        foreach (var session in pushed.Sessions)
+        foreach (var session in pushed)
         {
             _resynced[session.Id] = now;
         }
@@ -391,6 +468,13 @@ public sealed class SessionTickWorker(
 
         /// <summary>The warnings already given in the last hour (minutes before the start).</summary>
         public int[] CurfewWarned { get; init; } = [];
+    }
+
+    /// <summary>What one pass has pushed (not to be pushed again at once), and whether a step of it has waited for a lock in vain.</summary>
+    private sealed class Pass
+    {
+        public List<Session> Pushed { get; } = [];
+        public bool Stalled { get; set; }
     }
 
     private sealed class TickRow : SessionRow

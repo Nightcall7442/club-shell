@@ -1,5 +1,7 @@
 using ClubShell.Server.Sessions;
+using Dapper;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace ClubShell.Server.Tests;
 
@@ -83,6 +85,86 @@ public sealed class TickTests(LongClockServerFixture server) : LedgerCheckedTest
         await AdvanceOnlineAsync(agent, TimeSpan.FromSeconds(150));
         Assert.Equal(("ended", 120), (await StateAsync(id), await Players.ScalarAsync<int>(Server, "SELECT used_before_sec FROM sessions WHERE id = @id", new { id })));
         Assert.Equal(10_000, await Players.BalanceAsync(Server, player.Id));
+    }
+
+    /// <summary>D-132: the tick read 100 sessions in no particular order, so with more open the same ones could be left out every second.</summary>
+    [Fact]
+    public async Task Postpaid_is_stopped_however_many_sessions_are_open()
+    {
+        var (rich, other) = await Players.SignedInAsync(Server, balance: 50_000);
+        await Players.StartAsync(rich, other, prepaid: false);
+        // 120 more players on postpaid with money for days, all of them before the poor one.
+        await Players.ExecuteAsync(Server,
+            """
+            CREATE TEMP TABLE filler ON COMMIT PRESERVE ROWS AS SELECT n, gen_random_uuid() AS pc_id, gen_random_uuid() AS user_id, gen_random_uuid() AS session_id FROM generate_series(1, 120) n;
+            INSERT INTO pcs SELECT (jsonb_populate_record(p, jsonb_build_object('id', f.pc_id, 'name', 'F' || f.n, 'number', 5000 + f.n, 'hwid', f.pc_id::text))).* FROM pcs p, filler f WHERE p.id = @PcId;
+            INSERT INTO users SELECT (jsonb_populate_record(u, jsonb_build_object('id', f.user_id, 'username', 'filler' || f.n))).* FROM users u, filler f WHERE u.id = @Id;
+            INSERT INTO wallets (user_id, network_id, main_balance, updated_at) SELECT f.user_id, w.network_id, 900000000, w.updated_at FROM wallets w, filler f WHERE w.user_id = @Id;
+            INSERT INTO sessions SELECT (jsonb_populate_record(s, jsonb_build_object('id', f.session_id, 'pc_id', f.pc_id, 'user_id', f.user_id, 'client_session_id', null))).* FROM sessions s, filler f WHERE s.user_id = @Id AND s.state <> 'ended';
+            """,
+            new { rich.PcId, other.Id });
+        try
+        {
+            var (agent, player) = await Players.SignedInAsync(Server, balance: 50_000);
+            var (_, created) = await Players.StartAsync(agent, player, prepaid: false);
+            Server.Clock.Advance(TimeSpan.FromSeconds(120));
+            await Players.ExecuteAsync(Server, "UPDATE pcs SET last_heartbeat_at = @now, last_heartbeat = '{}'", new { now = Server.Clock.GetUtcNow() });
+            await Tick.RunOnceAsync();
+            Assert.Equal("ended", await StateAsync(created.GetProperty("id").GetGuid()));
+        }
+        finally
+        {
+            await Players.ExecuteAsync(Server,
+                """
+                UPDATE sessions SET state = 'ended', ended_at = now(), end_reason = 'admin' WHERE state <> 'ended';
+                UPDATE wallets w SET main_balance = 0 WHERE NOT EXISTS (SELECT 1 FROM ledger_entries l WHERE l.user_id = w.user_id);
+                """);
+        }
+    }
+
+    /// <summary>D-132: a session that fails, or whose wallet is held, is left to the next tick; the others are settled and committed.</summary>
+    [Fact]
+    public async Task One_session_that_fails_or_waits_does_not_hold_up_the_others()
+    {
+        var seats = new List<(TestAgent Agent, TestPlayer Player, Guid Id)>();
+        for (var i = 0; i < 4; i++)
+        {
+            var (agent, player) = await Players.SignedInAsync(Server, balance: 50_000);
+            var (_, created) = await Players.StartAsync(agent, player, prepaid: false);
+            seats.Add((agent, player, created.GetProperty("id").GetGuid()));
+        }
+
+        var (failing, held) = (seats[0], seats[1]);
+        await Players.ExecuteAsync(Server,
+            $"""
+            CREATE FUNCTION test_refuse_end() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'refused'; END $f$;
+            CREATE TRIGGER test_refuse_end BEFORE UPDATE ON sessions FOR EACH ROW WHEN (NEW.id = '{failing.Id}') EXECUTE FUNCTION test_refuse_end();
+            """);
+        try
+        {
+            Server.Clock.Advance(TimeSpan.FromSeconds(120));
+            foreach (var seat in seats)
+            {
+                await Players.ReadAsync(await seat.Agent.HeartbeatAsync(), 200);
+            }
+
+            await using (var c = await Server.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync())
+            await using (var tx = await c.BeginTransactionAsync())
+            {
+                await c.ExecuteAsync("SELECT 1 FROM wallets WHERE user_id = @Id FOR UPDATE", new { held.Player.Id }, tx);
+                await Tick.RunOnceAsync();
+            }
+
+            Assert.Equal("active active ended ended", string.Join(' ', await Task.WhenAll(seats.Select(s => StateAsync(s.Id)))));
+        }
+        finally
+        {
+            await Players.ExecuteAsync(Server, "DROP TRIGGER test_refuse_end ON sessions; DROP FUNCTION test_refuse_end()");
+        }
+
+        await Tick.RunOnceAsync();
+        Assert.Equal("ended ended ended ended", string.Join(' ', await Task.WhenAll(seats.Select(s => StateAsync(s.Id)))));
+        Assert.Equal(10_000, await Players.BalanceAsync(Server, held.Player.Id));
     }
 
     /// <summary>A postpaid start on a wallet that cannot pay the first minute is 402 (it was 201, then ended 1 s later with a 20 000 overdraft).</summary>
