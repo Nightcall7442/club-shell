@@ -1224,7 +1224,7 @@ INSERT INTO idempotency_keys(...) VALUES (...) ON CONFLICT DO NOTHING;   -- ко
 | `PcStatusWorker` | `CSPcSt` | 5 с | Смена выведенного статуса → `telemetry_events kind=pcOffline` и вебхук `pcOffline`, автоматизация `pcIdleMinutes` (push нет, §6.5) |
 | `HealthWorker` | `CSHlth` | 30 с | Часовые корзины из `pc_metrics`; issues hot/trend/fpsDrop/unstable; тикеты (один на пару ПК+вид, эскалация, без повторного открытия 6 ч), `autoMaintenance`, вебхук `hardware`. **Без симуляции** (`mock/health.ts:386-452`) |
 | `ClubTickWorker` | `CSClub` | 60 с | Хеш набора живых баннеров → `config_version++` при изменении (OQ-21); автоматизация `minutesLeft` |
-| `WebhookWorker` | `CSHook` | 1 с | `webhook_outbox`: POST с таймаутом 5 с, 3 повтора с задержкой; перед отправкой отклоняет адреса loopback, private, link-local и metadata (OQ-11); обновляет `last_status`/`last_at` |
+| `WebhookWorker` | `CSHook` | 1 с | `webhook_outbox`: клубы параллельно (D-138), POST с таймаутом 5 с, 3 повтора с задержкой; перед отправкой отклоняет адреса loopback, private, link-local и metadata (OQ-11); обновляет `last_status`/`last_at` |
 | `MaintenanceWorker` | `CSMant` | 10 мин | Удаление ключей идемпотентности старше 24 ч, `pc_metrics` старше 8 д, `telemetry_events` старше 30 д, просроченных токенов (refresh, user, staff, qr); вызовы администратора: без ответа 12 ч — `resolved` («auto»), старше 30 д — удаление (касса, часть 3); неверные PIN старше окон лимитов и браузеры, которым клуб больше не доверяет (D-76); сверка кеша баланса с леджером (раз в сутки, `LogError` при расхождении) |
 
 - **Сверка офлайн-событий** фонового воркера не требует: она синхронна в `POST /sessions/{id}/events` и
