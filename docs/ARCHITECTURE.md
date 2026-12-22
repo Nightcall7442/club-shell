@@ -656,7 +656,7 @@ unless the key ends with `Ms`.
     "navigation": true
   },
   "monitors": {
-    "primaryIndex": 0,
+    "primaryIndex": 0,                            // 0 = the OS primary; another index = that monitor of the enumeration
     "secondaryMode": "black"                      // black | mirror | wallpaper
   },
   "ui": {

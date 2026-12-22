@@ -79,8 +79,12 @@ pub struct MonitorChangedEvent {
 pub type ChangeListener = Arc<dyn Fn(&[MonitorInfo]) + Send + Sync>;
 
 /// Primary of `list`: `preferred` (`monitors.primaryIndex`) when it exists, else the OS primary.
+/// 0 is the OS primary too: it is what every `shell.json` carries unless someone chose a monitor, and
+/// the enumeration does not start with the primary.
 pub fn primary_of(list: &[MonitorInfo], preferred: usize) -> Option<&MonitorInfo> {
-    list.get(preferred).or_else(|| pick_primary(list))
+    list.get(preferred)
+        .filter(|_| preferred != 0)
+        .or_else(|| pick_primary(list))
 }
 
 /// Position of the primary inside `list` (wire `primaryIndex`).
@@ -430,8 +434,8 @@ mod tests {
         let list = [a.clone(), b.clone()];
         assert_eq!(
             primary_of(&list, 0).map(|m| m.index),
-            Some(0),
-            "configured index wins"
+            Some(1),
+            "0 is the default: the OS primary, wherever it is in the list"
         );
         assert_eq!(
             primary_of(&list, 7).map(|m| m.index),
@@ -439,6 +443,13 @@ mod tests {
             "out of range → OS primary"
         );
         assert_eq!(primary_position(&list, 7), 1);
+        assert_eq!(primary_position(&list, 0), 1);
+        let swapped = [mon(0, a.rect, true, 1.0), mon(1, b.rect, false, 1.0)];
+        assert_eq!(
+            primary_of(&swapped, 1).map(|m| m.index),
+            Some(1),
+            "a chosen index wins"
+        );
         assert_eq!(union_rect(&list), Some(Rect::new(0, 0, 4480, 1440)));
         assert_eq!(union_rect(&[]), None);
 

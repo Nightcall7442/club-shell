@@ -144,8 +144,8 @@ kind: `Overlay` refuses to show anything over it or to hide it, until `set_locke
 
 ### 2.6 Multi-monitor (`multi_monitor.rs`)
 
-`EnumDisplayMonitors` enumeration, primary chosen by `shell.json → monitors.primaryIndex` (falls back to the OS
-primary), a `WM_DISPLAYCHANGE` watcher window (`ClubShellDisplayWatch`) → `kiosk://monitorChanged`, and one
+`EnumDisplayMonitors` enumeration, primary chosen by `shell.json → monitors.primaryIndex` (0, the default, or
+an index that does not exist = the OS primary), a `WM_DISPLAYCHANGE` watcher window (`ClubShellDisplayWatch`) → `kiosk://monitorChanged`, and one
 always-on-top window per secondary monitor (`ads`, `ads-2`, … = `index.html#/ads?monitor=N&mode=…`) rendering
 `monitors.secondaryMode` (`black | mirror | wallpaper`). Not created in dev mode.
 
@@ -491,7 +491,7 @@ Run on a real PC (not a VM) with the release build, `policies.example.json` appl
 | `exitHotkey` | `Ctrl+Alt+Shift+F12` | `default_hotkeys` (empty = only `Ctrl+Alt+Shift+A`) |
 | `adminPinHash` | null | ignored (SHELL_CHANGES 40): the PIN is `secure\admin-pin`, set with `set-admin-pin.ps1` |
 | `idle.dimAfterSec` / `timeoutSec` / `screensaverAfterSec` | 120 / 300 / 600 | `IdleDetector` stages |
-| `monitors.primaryIndex` / `secondaryMode` | 0 / `black` | `MultiMonitor` |
+| `monitors.primaryIndex` / `secondaryMode` | 0 (OS primary) / `black` | `MultiMonitor` |
 | `devtools` | false | `kiosk_open_devtools` |
 
 ### `policies.json` (server side, applied by the Agent, mirrored to the Shell by `policy.changed`)
