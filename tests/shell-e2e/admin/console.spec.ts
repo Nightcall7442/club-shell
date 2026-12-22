@@ -4768,3 +4768,27 @@ test('a console on plain http (no crypto.randomUUID) adds a banner', async ({ pa
   await banners.getByRole('button', { name: 'Добавить баннер' }).click();
   await expect(banners.getByRole('row')).toHaveCount(before > 1 ? before + 1 : 2);
 });
+
+test('a picture uploaded while the owner goes on editing keeps those edits', async ({ page }) => {
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/interface');
+  let answer = (): void => undefined;
+  await page.route('**/admin/media*', async (route) => {
+    await new Promise<void>((resolve) => (answer = resolve));
+    return route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({ url: '/media/e2e.png' }),
+    });
+  });
+  const logo = page.getByTestId('picture-logo');
+  await logo
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'logo.png', mimeType: 'image/png', buffer: Buffer.from('png') });
+  await expect(logo.getByText('Загрузка…')).toBeVisible();
+  const name = page.getByLabel('Название клуба');
+  await name.fill('Во время загрузки');
+  answer();
+  await expect(logo.getByLabel('Или ссылка')).toHaveValue('/media/e2e.png');
+  await expect(name).toHaveValue('Во время загрузки');
+});

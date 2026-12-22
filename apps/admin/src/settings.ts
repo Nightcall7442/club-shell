@@ -14,7 +14,11 @@ export interface ClubSettingsState {
   error: string | null;
   dirty: boolean;
   saving: boolean;
-  set: <K extends keyof ClubSettings>(key: K, value: ClubSettings[K]) => void;
+  /** `value`: the key's new value, or a function of the draft's current one (a change that lands after a wait). */
+  set: <K extends keyof ClubSettings>(
+    key: K,
+    value: ClubSettings[K] | ((current: ClubSettings[K]) => ClubSettings[K]),
+  ) => void;
   save: () => Promise<boolean>;
   reset: () => void;
   reload: () => Promise<void>;
@@ -51,8 +55,8 @@ export function useClubSettings(): ClubSettingsState {
     void reload();
   }, [reload]);
 
-  const set = useCallback(<K extends keyof ClubSettings>(key: K, value: ClubSettings[K]) => {
-    setDraft((d) => (d ? { ...d, [key]: value } : d));
+  const set = useCallback<ClubSettingsState['set']>((key, value) => {
+    setDraft((d) => (d ? { ...d, [key]: typeof value === 'function' ? value(d[key]) : value } : d));
   }, []);
 
   const changed = (): Partial<ClubSettings> => {
