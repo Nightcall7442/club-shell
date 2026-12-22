@@ -4756,3 +4756,15 @@ test('an X report is not printed without its cash moves when the server does not
   await printX();
   await expect.poll(() => printed(page)).toContain('X-отчёт');
 });
+
+test('a console on plain http (no crypto.randomUUID) adds a banner', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(crypto, 'randomUUID', { value: undefined });
+  });
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/club');
+  const banners = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Баннеры' }) });
+  const before = await banners.getByRole('row').count();
+  await banners.getByRole('button', { name: 'Добавить баннер' }).click();
+  await expect(banners.getByRole('row')).toHaveCount(before > 1 ? before + 1 : 2);
+});

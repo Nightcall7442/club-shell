@@ -4,7 +4,7 @@
  */
 import { useState } from 'react';
 import clsx from 'clsx';
-import type { AutomationRule, BirthdayGift, RuleAction, RuleTrigger } from '@/api';
+import { newKey, type AutomationRule, type BirthdayGift, type RuleAction, type RuleTrigger } from '@/api';
 import { dateLocale, t } from '@/i18n';
 import { money } from '@/format';
 import { BoltIcon } from '@/icons';
@@ -503,7 +503,7 @@ export default function AutomationPage(): JSX.Element {
     } else {
       st.set('automation', [
         ...rules,
-        { id: crypto.randomUUID(), name, enabled: true, trigger, action, fired: 0, lastFiredAt: null },
+        { id: newKey(), name, enabled: true, trigger, action, fired: 0, lastFiredAt: null },
       ]);
     }
     setEditing(null);
