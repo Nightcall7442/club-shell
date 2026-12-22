@@ -14,7 +14,7 @@ import { useLocale } from '@/hooks/useLocale';
 import { formatTime } from '@/lib/format';
 import { api, toShellApiError, type GpuVendor } from '@/lib/tauri';
 import { secondsUntil } from '@/lib/time';
-import { describeError, useNotificationsStore, useSettingsStore } from '@/store';
+import { describeError, useAuthStore, useNotificationsStore, useSettingsStore } from '@/store';
 
 const PIN_RE = /^\d{4,6}$/;
 
@@ -57,6 +57,7 @@ export function AdminPanel({ open, onClose }: AdminPanelProps): JSX.Element {
   const pushError = useNotificationsStore((s) => s.pushError);
   const setScheduledPower = useNotificationsStore((s) => s.setScheduledPower);
   const devtoolsAllowed = useSettingsStore((s) => s.shellConfig?.devtools ?? s.kiosk?.devtools ?? false);
+  const userId = useAuthStore((s) => s.user?.id ?? null);
   const formId = useId();
   const pinRef = useRef<HTMLInputElement>(null);
   const [pin, setPin] = useState('');
@@ -84,16 +85,18 @@ export function AdminPanel({ open, onClose }: AdminPanelProps): JSX.Element {
     };
   }, [adminToken]);
 
+  // The panel is mounted for good: an unlock lasts until it closes or the player changes, never for the next person at
+  // the PC. A PIN still being checked by then unlocks nothing.
+  const visit = useRef(0);
   useEffect(() => {
-    if (open) {
-      setPin('');
-      setError(null);
-      setChecking(false);
-      setBusy(null);
-      setConfirmReset(false);
-      setAdmin((a) => (a && Date.parse(a.expiresAt) > Date.now() ? a : null));
-    }
-  }, [open]);
+    visit.current += 1;
+    setPin('');
+    setError(null);
+    setChecking(false);
+    setBusy(null);
+    setConfirmReset(false);
+    setAdmin(null);
+  }, [open, userId]);
 
   const unlock = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
@@ -102,16 +105,19 @@ export function AdminPanel({ open, onClose }: AdminPanelProps): JSX.Element {
       return;
     }
     setChecking(true);
+    const asked = visit.current;
     try {
       const res = await api.system.unlockAdmin(pin);
+      if (visit.current !== asked) return;
       setAdmin({ token: res.adminToken, expiresAt: res.expiresAt });
       setPin('');
     } catch (err) {
+      if (visit.current !== asked) return;
       const shell = toShellApiError(err);
       setError(shell.code === 'unauthorized' ? t('settings.adminInvalidPin') : describeError(shell));
       setPin('');
     } finally {
-      setChecking(false);
+      if (visit.current === asked) setChecking(false);
     }
   };
 
