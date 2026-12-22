@@ -173,11 +173,7 @@ public static class UpdateEndpoints
         }
 
         var file = releases.FilePath(channel, version, path);
-        if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
-        {
-            // An Agent MSI is well over Kestrel's 30 MB default.
-            limit.MaxRequestBodySize = 2L * 1024 * 1024 * 1024;
-        }
+        BodyLimit.Allow(context, 2L * 1024 * 1024 * 1024);
 
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         var temp = file + ".part";

@@ -1,4 +1,5 @@
 using System.Net;
+using ClubShell.Server.Infrastructure;
 using ClubShell.Server.Realtime;
 using Dapper;
 using Npgsql;
@@ -6,7 +7,8 @@ using Npgsql;
 namespace ClubShell.Server.Games;
 
 /// <summary>
-/// The trailer worker (D-97), every few seconds: the due <c>pending</c> rows of <c>game_trailers</c>, oldest first. A row
+/// The trailer worker (D-97), every few seconds: the due <c>pending</c> rows of <c>game_trailers</c>, each club's oldest
+/// first, a few clubs side by side (D-138, <see cref="PerClub.DrainAsync"/>). A row
 /// without a link is a search (<see cref="ITrailerFinder"/>): a found link stays <c>pending</c> for the download, none is
 /// <c>failed notFound</c>. A row with a link is downloaded once into the store (<see cref="TrailerStore.WriteAsync"/>, at
 /// most <see cref="TrailerOptions.MaxBytes"/> within <see cref="TrailerOptions.DownloadTimeoutSec"/>): a video page
@@ -25,6 +27,9 @@ public sealed class TrailerWorker(
 {
     public static readonly TimeSpan[] RetryDelays = [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(60)];
 
+    private const int ParallelClubs = 4;
+    private static readonly TimeSpan ClubBudget = TimeSpan.FromSeconds(10);
+
     private DateTime _swept = DateTime.MinValue;
 
     /// <summary>One pass over the due rows; returns how many it handled.</summary>
@@ -38,7 +43,7 @@ public sealed class TrailerWorker(
                 SELECT {TrailerRow.Columns} FROM game_trailers t
                 WHERE status = 'pending' AND next_try_at <= @now
                   AND EXISTS (SELECT 1 FROM games g WHERE g.id = t.game_id AND g.deleted_at IS NULL)
-                ORDER BY next_try_at, game_id
+                ORDER BY row_number() OVER (PARTITION BY club_id ORDER BY next_try_at, game_id), next_try_at, game_id
                 LIMIT 20
                 """,
                 new { now = clock.GetUtcNow() })).ToList();
@@ -49,21 +54,21 @@ public sealed class TrailerWorker(
             }
         }
 
-        foreach (var row in due)
+        return await PerClub.DrainAsync(due, r => r.ClubId, ParallelClubs, ClubBudget, HandleAsync, logger, "Trailer", cancellationToken);
+    }
+
+    private async Task HandleAsync(TrailerRow row, CancellationToken cancellationToken)
+    {
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (row.SourceUrl is null)
-            {
-                await SearchAsync(row, cancellationToken);
-            }
-
-            else
-            {
-                await DownloadAsync(row, cancellationToken);
-            }
+            await (row.SourceUrl is null ? SearchAsync(row, cancellationToken) : DownloadAsync(row, cancellationToken));
         }
-
-        return due.Count;
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // Not foreseen: again later like an address that does not answer, never at once in a loop.
+            logger.LogWarning(ex, "Trailer of game {GameId} failed", row.GameId);
+            await RetryAsync(row, "unreachable", cancellationToken);
+        }
     }
 
     /// <summary>Ready copies whose file is gone (a new disk): downloaded again from their link, an upload is <c>fileLost</c>.</summary>
@@ -113,7 +118,12 @@ public sealed class TrailerWorker(
 
     private async Task DownloadAsync(TrailerRow row, CancellationToken cancellationToken)
     {
-        var url = new Uri(row.SourceUrl!);
+        if (!Uri.TryCreate(row.SourceUrl, UriKind.Absolute, out var url) || !TrailerStore.IsWebLink(row.SourceUrl))
+        {
+            await FinishAsync(row, failure: "notAVideo", cancellationToken: cancellationToken);
+            return;
+        }
+
         if (TrailerFormat.IsVideoPage(url))
         {
             await FinishAsync(row, failure: "notAVideo", cancellationToken: cancellationToken);

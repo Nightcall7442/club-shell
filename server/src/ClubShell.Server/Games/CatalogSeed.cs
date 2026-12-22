@@ -9,8 +9,8 @@ namespace ClubShell.Server.Games;
 
 /// <summary>
 /// The games catalog from seed JSON (DESIGN §12 D-14: the contract has no games CRUD). <c>Catalog:GamesSeedPath</c> is a
-/// JSON array of contract <c>Game</c> objects, optionally with <c>settingsPaths</c>. Every start upserts it by id into each
-/// club; a game missing from the file is soft-deleted; any change bumps <c>catalog_version</c> (the heartbeat tells the
+/// JSON array of contract <c>Game</c> objects, optionally with <c>settingsPaths</c>. Every start upserts it into each
+/// club, under the file's id or the club's own (<see cref="SeedIds"/>); a game missing from the file is soft-deleted; any change bumps <c>catalog_version</c> (the heartbeat tells the
 /// agents, <c>GET /games</c> answers a new ETag). No file: the catalog stays as it is. Games of <c>origin = 'club'</c> —
 /// added by the owner, or a seed game the owner edited or deleted (<see cref="Admin.CatalogAdminEndpoints"/>) — are the
 /// club's: the seed neither overwrites, restores nor deletes them.
@@ -30,15 +30,16 @@ public static class CatalogSeed
         await using var c = await db.OpenConnectionAsync();
         await using var tx = await c.BeginTransactionAsync();
         var changed = 0;
-        foreach (var clubId in await c.QueryAsync<Guid>("SELECT id FROM clubs FOR UPDATE", transaction: tx))
+        foreach (var clubId in await c.QueryAsync<Guid>("SELECT id FROM clubs ORDER BY created_at, id FOR UPDATE", transaction: tx))
         {
             var rows = 0;
+            var ids = await SeedIds.ResolveAsync(c, tx, "games", clubId, games.Select(g => g.Id));
             foreach (var game in games)
             {
                 // Local fields are the agent's (it overwrites them with its own scan); lastPlayedAt is per request.
                 var data = ServerJson.Jsonb(JsonDefaults.Serialize(game with
                 {
-                    Installed = false, InstallPath = null, LastPlayedAt = null, SettingsPaths = null, VideoSourceUrl = null,
+                    Id = ids[game.Id], Installed = false, InstallPath = null, LastPlayedAt = null, SettingsPaths = null, VideoSourceUrl = null,
                 }));
                 rows += await c.ExecuteAsync(
                     """
@@ -49,13 +50,13 @@ public static class CatalogSeed
                     WHERE games.club_id = excluded.club_id AND games.origin = 'seed' AND (games.data <> excluded.data OR games.deleted_at IS NOT NULL
                           OR games.settings_paths IS DISTINCT FROM excluded.settings_paths)
                     """,
-                    new { game.Id, clubId, game.Title, paths = game.SettingsPaths?.ToArray(), data, now },
+                    new { Id = ids[game.Id], clubId, game.Title, paths = game.SettingsPaths?.ToArray(), data, now },
                     tx);
             }
 
             rows += await c.ExecuteAsync(
                 "UPDATE games SET deleted_at = @now WHERE club_id = @clubId AND origin = 'seed' AND deleted_at IS NULL AND NOT (id = ANY(@ids))",
-                new { clubId, now, ids = games.Select(g => g.Id).ToArray() },
+                new { clubId, now, ids = ids.Values.ToArray() },
                 tx);
             if (rows > 0)
             {

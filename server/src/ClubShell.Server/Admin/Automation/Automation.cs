@@ -24,6 +24,9 @@ namespace ClubShell.Server.Admin;
 /// </summary>
 public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher commands, Pushes pushes, TimeProvider clock, ILogger<AutomationService> logger)
 {
+    /// <summary>The largest <c>value</c> of <c>minutesLeft</c> and <c>pcIdleMinutes</c> the settings take: a day, as in the console.</summary>
+    public const int MaxMinutes = 1440;
+
     /// <summary>
     /// After a session opened (§5.3): <c>sessionStarted</c>, and <c>visitCount</c> when this is the n-th visit of the client
     /// here; the birthday gift (D-107) when it is due.
@@ -104,7 +107,7 @@ public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher com
                     WHERE club_id = @clubId AND state = 'active' AND is_prepaid AND ends_at >= @now AND ends_at <= @limit
                     ORDER BY ends_at, id
                     """,
-                    new { clubId, now, limit = now + TimeSpan.FromMinutes(rule.Value) })).ToList();
+                    new { clubId, now, limit = now + rule.Minutes })).ToList();
             }
 
             foreach (var s in sessions)
@@ -126,24 +129,26 @@ public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher com
 
         var now = clock.GetUtcNow();
         var fired = 0;
-        foreach (var club in free.GroupBy(f => f.ClubId))
+        var byClub = free.ToLookup(f => f.ClubId);
+        await PerClub.ForEachAsync(byClub.Select(g => g.Key), IdleClubAsync, logger, "pcIdleMinutes automation");
+        return fired;
+
+        async Task IdleClubAsync(Guid club)
         {
             List<Rule> rules;
             await using (var c = await db.OpenConnectionAsync())
             {
-                rules = [.. await RulesAsync(c, club.Key, "pcIdleMinutes")];
+                rules = [.. await RulesAsync(c, club, "pcIdleMinutes")];
             }
 
             foreach (var rule in rules)
             {
-                foreach (var (clubId, pcId, since) in club.Where(f => now - f.FreeSince >= TimeSpan.FromMinutes(rule.Value)))
+                foreach (var (clubId, pcId, since) in byClub[club].Where(f => now - f.FreeSince >= rule.Minutes))
                 {
                     fired += await FireAsync(clubId, rule, pcId, null, $"idle:{pcId}:{since.ToUnixTimeMilliseconds()}") ? 1 : 0;
                 }
             }
         }
-
-        return fired;
     }
 
     /// <summary>
@@ -377,6 +382,12 @@ public sealed class AutomationService(NpgsqlDataSource db, CommandDispatcher com
 
     private sealed record Rule(string Id, string Name, string Trigger, long Value, string ActionKind, string Text, long Amount)
     {
+        /// <summary>
+        /// The value of a minutes trigger. Capped at ten years: a larger one stored before the save checked it
+        /// (<see cref="MaxMinutes"/>) means the same and would overflow the dates.
+        /// </summary>
+        public TimeSpan Minutes => TimeSpan.FromMinutes(Math.Clamp(Value, 0, 5_256_000));
+
         public static Rule Parse(string id, string name, string trigger, string action)
         {
             using var t = JsonDocument.Parse(trigger);

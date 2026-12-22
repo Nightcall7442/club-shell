@@ -49,6 +49,8 @@ public static class MediaEndpoints
             throw ApiException.Validation("kind", "enum");
         }
 
+        // Well over the picture's limit: a photo from a camera gets the answer below, not a cut connection.
+        BodyLimit.Allow(context, 6L * MaxBytes);
         if (context.Request.ContentLength is > MaxBytes)
         {
             throw ApiException.Validation("file", "max", $"At most {MaxBytes / 1024 / 1024} MB");

@@ -10,6 +10,8 @@
     <PackageReference Include="FluentMigrator.Runner.Postgres" />
     <!-- JSON Schema of the contract for the settings documents of the console (PATCH /admin/club, DESIGN §4.2). -->
     <PackageReference Include="JsonSchema.Net" />
+    <!-- Only to raise the vulnerable version that Microsoft.IdentityModel.JsonWebTokens brings (GHSA-jhxf-6qff-p2jg). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
     <PackageReference Include="Npgsql" />
     <!-- Error reporting (D-72): off without Sentry:Dsn. -->

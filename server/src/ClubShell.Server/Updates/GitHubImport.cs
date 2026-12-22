@@ -82,10 +82,17 @@ public sealed class GitHubImport(
                 ? new ImportState("upToDate", (await releases.LatestAsync(channel))?.Version, null, clock.GetUtcNow())
                 : new ImportState("imported", version, null, clock.GetUtcNow());
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or InvalidOperationException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or InvalidOperationException
+            || (ex is OperationCanceledException && !ct.IsCancellationRequested))
         {
             logger.LogWarning(ex, "ClubShell release check on GitHub failed");
             _state = new ImportState("failed", null, ex.Message, clock.GetUtcNow());
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Not GitHub's or the release's fault (the database): the details are for the log.
+            logger.LogError(ex, "ClubShell release check failed");
+            _state = new ImportState("failed", null, "Internal error, see the server log", clock.GetUtcNow());
         }
 
         return _state;
@@ -144,6 +151,42 @@ public sealed class GitHubImport(
         return release.Version;
     }
 
+    /// <summary>
+    /// One scheduled pass: a check while a club of this server updates automatically. A failure (the database is away for a
+    /// moment) is logged and left to the next pass: an exception out of <see cref="ExecuteAsync"/> stops the whole server (D-135).
+    /// </summary>
+    public async Task RunScheduledAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await using (var c = await db.OpenConnectionAsync(stoppingToken))
+            {
+                if (!await c.ExecuteScalarAsync<bool>("SELECT EXISTS (SELECT 1 FROM clubs WHERE auto_update)"))
+                {
+                    return;
+                }
+            }
+
+            // D-121: only the instance that holds CSHub imports.
+            if ((!leader.Enabled || leader.IsHeld) && await _gate.WaitAsync(0, stoppingToken))
+            {
+                try
+                {
+                    _state = new ImportState("running", null, null, clock.GetUtcNow());
+                    await RunAsync("stable", stoppingToken);
+                }
+                finally
+                {
+                    _gate.Release();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Scheduled ClubShell release check failed");
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!options.Enabled || options.CheckEveryHours <= 0)
@@ -158,27 +201,7 @@ public sealed class GitHubImport(
             await Task.Delay(TimeSpan.FromMinutes(2), clock, stoppingToken);
             do
             {
-                await using (var c = await db.OpenConnectionAsync(stoppingToken))
-                {
-                    if (!await c.ExecuteScalarAsync<bool>("SELECT EXISTS (SELECT 1 FROM clubs WHERE auto_update)"))
-                    {
-                        continue;
-                    }
-                }
-
-                // D-121: only the instance that holds CSHub imports.
-                if ((!leader.Enabled || leader.IsHeld) && await _gate.WaitAsync(0, stoppingToken))
-                {
-                    try
-                    {
-                        _state = new ImportState("running", null, null, clock.GetUtcNow());
-                        await RunAsync("stable", stoppingToken);
-                    }
-                    finally
-                    {
-                        _gate.Release();
-                    }
-                }
+                await RunScheduledAsync(stoppingToken);
             }
             while (await timer.WaitForNextTickAsync(stoppingToken));
         }

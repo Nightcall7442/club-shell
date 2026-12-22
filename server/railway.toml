@@ -18,6 +18,7 @@ watchPatterns = [
 [deploy]
 healthcheckPath = "/health"
 healthcheckTimeout = 120
-restartPolicyType = "ON_FAILURE"
+# Always, not on failure: a stop by the server itself (a lost CSHub lock, D-121; a dead worker, D-135) must be restarted too.
+restartPolicyType = "ALWAYS"
 # A service with a volume cannot have replicas: the WebSocket hub keeps its state in memory (DESIGN D-20).
 numReplicas = 1

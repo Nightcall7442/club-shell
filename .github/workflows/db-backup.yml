@@ -27,12 +27,12 @@ jobs:
   backup:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
-      PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
     steps:
       - name: Check the secrets
         id: check
+        env:
+          DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+          PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
           if [ -z "$DATABASE_URL" ] || [ -z "$PASSPHRASE" ]; then
             echo "::warning::RAILWAY_DATABASE_URL / BACKUP_PASSPHRASE are not set: no backup was made"
@@ -43,6 +43,9 @@ jobs:
 
       - name: Dump and encrypt
         if: steps.check.outputs.ready == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.RAILWAY_DATABASE_URL }}
+          PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
           set -euo pipefail
           stamp=$(date -u +%Y%m%d-%H%M)
@@ -57,7 +60,7 @@ jobs:
 
       - name: Keep for 90 days
         if: steps.check.outputs.ready == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: db-backup-${{ github.run_id }}
           path: '*.dump.gpg'
