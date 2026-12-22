@@ -4792,3 +4792,12 @@ test('a picture uploaded while the owner goes on editing keeps those edits', asy
   await expect(logo.getByLabel('Или ссылка')).toHaveValue('/media/e2e.png');
   await expect(name).toHaveValue('Во время загрузки');
 });
+
+test('a repair ticket the server refuses to move says so', async ({ page }) => {
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/health');
+  const ticket = page.getByRole('list', { name: 'Заявки на ремонт' }).getByRole('listitem').first();
+  await page.route('**/admin/health/tickets/*', (route) => route.abort('failed'));
+  await ticket.getByRole('button', { name: 'Решено' }).click();
+  await expect(ticket.getByText(/сервер/i)).toBeVisible();
+});
