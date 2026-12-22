@@ -31,11 +31,13 @@ use self::audio::{AudioDefaults, AudioOutputs};
 use self::baseline::{NativeBackend, Tracker};
 use self::gpu_panel::{AgentView, GpuPanelStatus, GpuVendor, PanelHost};
 use self::mouse::{MousePatch, MouseSettings};
+use crate::agent::pipe_client::wts_session_id;
 use crate::kiosk::Kiosk;
 use crate::state::{AppState, CmdResult, ShellError};
 
-/// Baseline file under `%LOCALAPPDATA%` (the kiosk user can always write there).
-const BASELINE_FILE: &str = r"ClubShell\pc-baseline.json";
+/// Baseline file under the data directory. `logs` is the one folder there the installers let the kiosk user write to;
+/// the Agent's log cleanup does not look into its subfolders.
+const BASELINE_FILE: [&str; 3] = ["logs", "state", "pc-baseline.json"];
 
 /// Process-wide state of the `pc_*` commands.
 pub struct PcRuntime {
@@ -49,17 +51,18 @@ pub fn runtime() -> &'static PcRuntime {
     RUNTIME.get_or_init(|| PcRuntime {
         tracker: Tracker::new(
             Box::new(NativeBackend),
-            baseline_path(),
+            Some(baseline_path()),
             native::boot_unix(),
+            wts_session_id(),
         ),
         panels: PanelHost::default(),
     })
 }
 
-fn baseline_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|v| !v.is_empty())
-        .map(|dir| PathBuf::from(dir).join(BASELINE_FILE))
+fn baseline_path() -> PathBuf {
+    let mut path = crate::config::default_data_dir();
+    path.extend(BASELINE_FILE);
+    path
 }
 
 /// Called once from `setup`: remembers the club's values (or adopts the baseline a previous run left) and restores
@@ -545,12 +548,8 @@ mod tests {
     }
 
     #[test]
-    fn baseline_lives_in_local_app_data() {
-        if let Some(path) = baseline_path() {
-            assert!(
-                path.ends_with(r"ClubShell\pc-baseline.json") || path.ends_with("pc-baseline.json")
-            );
-        }
+    fn baseline_lives_outside_the_profile() {
+        assert!(baseline_path().starts_with(crate::config::default_data_dir().join("logs")));
         assert!(native::boot_unix() <= now_unix());
     }
 

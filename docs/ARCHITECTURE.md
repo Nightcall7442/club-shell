@@ -363,7 +363,7 @@ C:\ProgramData\ClubShell\
                          (session snapshot, event outbox, cached users), media\ (covers, videos, ads,
                          theme assets: Agent LocalCache → Shell asset scope), saves\ (cloud-save bundles),
                          updates\ (packages)
-   logs\                 agent-YYYYMMDD.json, shell.YYYY-MM-DD.log, shell-crash.log, update-*.log
+   logs\                 agent-YYYYMMDD.json, shell.YYYY-MM-DD.log, shell-crash.log, update-*.log; state\ (pc-baseline.json of the Shell)
    secure\               DPAPI-protected secrets (§3)
    pending-update\       staged package + <component>.json / rollback-<component>.json / failed-<component>.json
    crash-history.json    last 50 Shell crash reports (CrashRecovery)
