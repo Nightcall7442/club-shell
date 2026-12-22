@@ -91,6 +91,7 @@ public sealed class CommandReceiver : IServerCommandSink, IPolicyRefresh, IConfi
     private readonly IOptionsMonitor<AgentSettings> _settings;
     private readonly IClock _clock;
     private readonly ILogger<CommandReceiver> _logger;
+    private volatile bool _configRejected;
 
     private readonly ConcurrentDictionary<Guid, SeenEntry> _seen = new();
     private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _inflight = new();
@@ -265,10 +266,14 @@ public sealed class CommandReceiver : IServerCommandSink, IPolicyRefresh, IConfi
     public Task RefreshAsync(CancellationToken cancellationToken) => RefreshPolicyAsync(cancellationToken);
 
     /// <inheritdoc />
-    public Task RefreshAsync(RefreshConfigCommand command, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<string>> RefreshAsync(RefreshConfigCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
-        return RefreshConfigInternalAsync(command, cancellationToken);
+        _configRejected = false;
+        var refreshed = await RefreshConfigInternalAsync(command, cancellationToken).ConfigureAwait(false);
+
+        // Asking again would bring the same document: the heartbeat waits for the owner's next change instead.
+        return _configRejected ? [.. refreshed, "config"] : refreshed;
     }
 
     private Task<CommandAck> DispatchAsync(ServerCommand command, CancellationToken cancellationToken) => command.Type switch
@@ -600,6 +605,11 @@ public sealed class CommandReceiver : IServerCommandSink, IPolicyRefresh, IConfi
                 _settingsLoader.ApplyServerOverrides(config);
                 return true;
             }
+        }
+        catch (OptionsValidationException ex)
+        {
+            _configRejected = true;
+            _logger.LogError(ex, "The server config has invalid agent settings; the previous ones stay in force");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
