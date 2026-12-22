@@ -730,11 +730,12 @@ public sealed class SessionService(
     /// (<paramref name="staff"/>, S4) also queues <c>extendSession {charge:false}</c>: the agent rereads the session instead
     /// of charging again (§5.6). Both are <c>extend = online</c> in the charge's meta, so a late agent <c>extended</c> event
     /// for the same minutes is not charged twice (§5.12). The tick's auto-extension (<paramref name="notifyAgent"/>, no
-    /// staff) queues the same command: the PC did not ask for it.
+    /// staff) queues the same command: the PC did not ask for it. <paramref name="key"/> is the agent's <c>Idempotency-Key</c>,
+    /// kept with the purchase: a late <c>extended</c> event with the same key is this purchase (D-141).
     /// </summary>
     public async Task<(Session Session, long Charged)> ExtendAsync(
         NpgsqlConnection c, NpgsqlTransaction tx, Guid sessionId, Guid userId, Guid pcId, int minutes, Guid? tariffId, SessionEffects effects,
-        StaffContext? staff = null, bool notifyAgent = false)
+        StaffContext? staff = null, bool notifyAgent = false, Guid? key = null)
     {
         var now = clock.GetUtcNow();
         var s = await OwnedAsync(c, tx, sessionId, userId, pcId);
@@ -775,12 +776,12 @@ public sealed class SessionService(
         {
             await Ledger.PostAsync(c, tx, s.UserId, allowOverdraft: false, now, new LedgerLine(
                 "charge", -quote.Total, $"Продление +{minutes} мин · {tariff.Name}", club.Id, s.Id, s.PcId, StaffId: staff?.StaffId,
-                Meta: new { quote, extend = "online" }, OwnerOp: staff?.OwnerOp ?? false));
+                Meta: new { quote, extend = "online", idempotencyKey = key }, OwnerOp: staff?.OwnerOp ?? false));
             effects.Wallets.Add(s.UserId);
         }
         else
         {
-            await RecordFreeTimeAsync(c, tx, s, quote, opening: false, now);
+            await RecordFreeTimeAsync(c, tx, s, quote, opening: false, now, key);
         }
 
         s.PricePerHourSnapshot = tariff.PricePerHour;
@@ -980,18 +981,24 @@ public sealed class SessionService(
             // The online extend's range (1..1440); a package brings its own minutes, as online (§5.13 #3).
             case SessionEventType.Extended when s.IsPrepaid && e.DataAs<SessionExtendedData>() is { Minutes: >= 1 and <= 1440 } extended:
                 var club = await ClubAsync(c, tx, s.ClubId);
-                var tariff = (await TariffAsync(c, tx, s.ClubId, s.TariffId, withDeleted: true))!;
+                var tariff = (extended.TariffId is { } switched ? await TariffAsync(c, tx, s.ClubId, switched, withDeleted: true) : null)
+                    ?? (await TariffAsync(c, tx, s.ClubId, s.TariffId, withDeleted: true))!;
                 var minutes = tariff.IsPackage ? tariff.PackageMinutes!.Value : extended.Minutes;
 
                 // An online extend whose answer the agent lost is applied locally and queued as this event: the charge the
-                // server already took for the same minutes around that time is not taken twice.
-                // ponytail: matched by time (the agent's clock) within 2 min; upgrade: the agent's Idempotency-Key in the event data.
+                // server already took is not taken twice. Told by the agent's Idempotency-Key (D-141); an older agent sends none:
+                // the same minutes around that time (the agent's clock, 2 min).
                 if (await c.ExecuteScalarAsync<bool>(
-                        """
-                        SELECT EXISTS (SELECT 1 FROM ledger_entries WHERE session_id = @Id AND type = 'charge' AND meta->>'extend' = 'online'
-                                       AND (meta->'quote'->>'minutes')::int = @minutes AND created_at BETWEEN @from AND @to)
-                        """,
-                        new { s.Id, minutes, from = t.AddMinutes(-2), to = t.AddMinutes(2) }, tx))
+                        extended.IdempotencyKey is not null
+                            ? """
+                              SELECT EXISTS (SELECT 1 FROM ledger_entries WHERE session_id = @Id AND type = 'charge' AND meta->>'idempotencyKey' = @key)
+                                  OR EXISTS (SELECT 1 FROM session_events WHERE session_id = @Id AND type = 'freeTime' AND data->>'idempotencyKey' = @key)
+                              """
+                            : """
+                              SELECT EXISTS (SELECT 1 FROM ledger_entries WHERE session_id = @Id AND type = 'charge' AND meta->>'extend' = 'online'
+                                             AND (meta->'quote'->>'minutes')::int = @minutes AND created_at BETWEEN @from AND @to)
+                              """,
+                        new { s.Id, minutes, key = extended.IdempotencyKey?.ToString(), from = t.AddMinutes(-2), to = t.AddMinutes(2) }, tx))
                 {
                     return false;
                 }
@@ -1003,15 +1010,16 @@ public sealed class SessionService(
                 {
                     await Ledger.PostAsync(c, tx, s.UserId, allowOverdraft: true, clock.GetUtcNow(), new LedgerLine(
                         "charge", -quote.Total, $"Продление +{minutes} мин (офлайн) · {tariff.Name}", s.ClubId, s.Id, s.PcId,
-                        Meta: new { quote, extend = "offline", agentCost = extended.Cost }));
+                        Meta: new { quote, extend = "offline", agentCost = extended.Cost, idempotencyKey = extended.IdempotencyKey }));
                     effects.Wallets.Add(s.UserId);
                 }
                 else
                 {
-                    await RecordFreeTimeAsync(c, tx, s, quote, opening: false, clock.GetUtcNow());
+                    await RecordFreeTimeAsync(c, tx, s, quote, opening: false, clock.GetUtcNow(), extended.IdempotencyKey);
                 }
 
-                s.Extend(minutes * 60, s.TariffId, quote.Total, t);
+                s.PricePerHourSnapshot = tariff.PricePerHour;
+                s.Extend(minutes * 60, tariff.Id, quote.Total, t);
                 return true;
             case SessionEventType.Ended:
                 await SettleAsync(c, tx, s, t, e.DataAs<SessionEndedData>()?.Reason is { } reason and not SessionEndReason.Unknown ? reason : SessionEndReason.User, effects);
@@ -1145,13 +1153,13 @@ public sealed class SessionService(
     /// <c>server</c>/<c>freeTime</c> session event for <see cref="RefundableAsync"/> (D-131). <paramref name="opening"/>: the
     /// session began with it.
     /// </summary>
-    private static Task RecordFreeTimeAsync(NpgsqlConnection c, NpgsqlTransaction tx, SessionRow s, Quote quote, bool opening, DateTimeOffset now) =>
+    private static Task RecordFreeTimeAsync(NpgsqlConnection c, NpgsqlTransaction tx, SessionRow s, Quote quote, bool opening, DateTimeOffset now, Guid? key = null) =>
         c.ExecuteAsync(
             """
             INSERT INTO session_events (session_id, club_id, source, type, at, received_at, data, applied)
-            VALUES (@Id, @ClubId, 'server', 'freeTime', @now, @now, jsonb_build_object('minutes', @Minutes, 'package', @Package, 'opening', @opening), true)
+            VALUES (@Id, @ClubId, 'server', 'freeTime', @now, @now, jsonb_build_object('minutes', @Minutes, 'package', @Package, 'opening', @opening, 'idempotencyKey', @key::text), true)
             """,
-            new { s.Id, s.ClubId, now, quote.Minutes, quote.Package, opening }, tx);
+            new { s.Id, s.ClubId, now, quote.Minutes, quote.Package, opening, key = key?.ToString() }, tx);
 
     /// <summary>
     /// The refund for <paramref name="unusedSec"/> of the <paramref name="purchasedSec"/> seconds of a prepaid session,

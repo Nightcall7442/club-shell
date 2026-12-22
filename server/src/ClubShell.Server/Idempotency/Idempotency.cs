@@ -48,8 +48,7 @@ public sealed class IdempotencyStore(NpgsqlDataSource db, ILogger<IdempotencySto
         HttpContext context, string principal, bool keyRequired, JsonElement? body,
         Func<NpgsqlConnection, NpgsqlTransaction, Task<IdempotentResult>> handler, bool strictBody = false)
     {
-        var raw = context.Request.Headers[KeyHeader].ToString();
-        Guid? key = raw.Length == 0 ? null : Guid.TryParse(raw, out var parsed) ? parsed : throw ApiException.Validation(KeyHeader, "format");
+        var key = KeyOf(context);
         if (key is null && keyRequired)
         {
             throw ApiException.Validation(KeyHeader, "required");
@@ -63,6 +62,13 @@ public sealed class IdempotencyStore(NpgsqlDataSource db, ILogger<IdempotencySto
         }
 
         return result;
+    }
+
+    /// <summary>The request's <c>Idempotency-Key</c>, <see langword="null"/> without one; <c>400 validation</c> when it is not a UUID.</summary>
+    public static Guid? KeyOf(HttpContext context)
+    {
+        var raw = context.Request.Headers[KeyHeader].ToString();
+        return raw.Length == 0 ? null : Guid.TryParse(raw, out var key) ? key : throw ApiException.Validation(KeyHeader, "format");
     }
 
     /// <summary>The HTTP answer of an <see cref="IdempotentResult"/>: its status and JSON body, or none.</summary>
