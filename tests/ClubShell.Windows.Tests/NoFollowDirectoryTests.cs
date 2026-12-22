@@ -14,6 +14,7 @@ public sealed class NoFollowDirectoryTests : IDisposable
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("clubshell-nofollow-");
     private readonly string _outside;
+    private readonly List<string> _junctions = [];
 
     public NoFollowDirectoryTests()
     {
@@ -22,7 +23,19 @@ public sealed class NoFollowDirectoryTests : IDisposable
         File.WriteAllText(Path.Combine(_outside, "kiosk.cred"), "x");
     }
 
-    public void Dispose() => _root.Delete(recursive: true);
+    public void Dispose()
+    {
+        // The junctions first: a recursive delete removes one it meets, but then fails with "The parameter is incorrect".
+        foreach (string junction in _junctions.Where(Directory.Exists))
+        {
+            if (File.GetAttributes(junction).HasFlag(FileAttributes.ReparsePoint))
+            {
+                Directory.Delete(junction);
+            }
+        }
+
+        _root.Delete(recursive: true);
+    }
 
     [Fact]
     public void Contents_go_with_nested_read_only_files_and_the_directory_stays()
@@ -153,6 +166,7 @@ public sealed class NoFollowDirectoryTests : IDisposable
         using Process mklink = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{Path.Combine(_root.FullName, relative)}\" \"{target}\"") { CreateNoWindow = true, UseShellExecute = false })!;
         mklink.WaitForExit();
         mklink.ExitCode.Should().Be(0);
+        _junctions.Add(Path.Combine(_root.FullName, relative));
     }
 
     private static FileSystemRights RightsOf(SecurityIdentifier user, string directory)
