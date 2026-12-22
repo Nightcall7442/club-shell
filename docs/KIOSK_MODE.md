@@ -179,7 +179,7 @@ writes go through `RegistryPolicyOps.WithUserHive`, which uses `HKU\<sid>` while
 | `ExplorerPolicyModule` (`explorer`) | `PolicyRegistry.RulesFor(policy, sid)` HKU rules (table below), taskbar hide (best effort), resolved `BlockedKeyCombos` for the Shell | kiosk user hive |
 | `ProcessAllowlistModule` (`processAllowlist`) | sweep of running processes in the kiosk WTS session + `ProcessWatcher.ProcessStarted` kills | kiosk session only, never session 0 |
 | `UsbPolicyModule` (`usb`) | HKLM rules (table below) + eject of already-mounted removable volumes (`IOCTL_STORAGE_EJECT_MEDIA`) when storage is blocked | machine |
-| `WebFilterPolicyModule` (`webFilter`) | `DnsFilter`: hosts-file block between `# ClubShell-BEGIN/END`, `dnsServers` on every physical adapter; `FirewallRules` outbound blocks `ClubShell-WebFilter-Block-N` for the public IPv4s the blocked domains resolve to (cached 6 h) | machine |
+| `WebFilterPolicyModule` (`webFilter`) | `DnsFilter`: hosts-file block between `# ClubShell-BEGIN/END`, `dnsServers` on every physical adapter (the previous ones kept in `cache\dns-filter.state`, given back on revert and by `uninstall.ps1`); `FirewallRules` outbound blocks `ClubShell-WebFilter-Block-N` for the public IPv4s the blocked domains resolve to (cached 6 h) | machine |
 
 Registry rules produced by `PolicyRegistry.RulesFor` (all `REG_DWORD` 1/0 unless noted):
 
