@@ -782,6 +782,7 @@ function PlacePanel({
 // ---------------------------------------------------------------------------------------------------------------------
 
 const EMPTY_PLAN: HallPlan = { width: 16, height: 10, objects: [], areas: [] };
+const samePlan = (a: HallPlan, b: HallPlan): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 let planIds = 0;
 const newId = (prefix: string): string => `${prefix}-${Date.now().toString(36)}-${(planIds++).toString(36)}`;
@@ -835,7 +836,7 @@ function PlanEditor({
 }): JSX.Element {
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState<NoteState>(null);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(saved ?? EMPTY_PLAN);
+  const dirty = !samePlan(draft, saved ?? EMPTY_PLAN);
   const set = (p: Partial<HallPlan>): void => onChange({ ...draft, ...p });
 
   const addObject = (kind: HallObjectKind): void => {
@@ -1049,17 +1050,25 @@ export default function HallPage(): JSX.Element {
   const [band, setBand] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const loaded = useRef<HallPlan | null>(null);
   const drag = useRef<Drag | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const cell = Math.round(CELL * zoom);
 
-  const load = useCallback(async () => {
+  /**
+   * The page reloads after every change of a PC or a zone; a plan being drawn is not saved yet and stays then.
+   * `planSaved`: the plan itself was saved or cleared, the server's copy is the one to show.
+   */
+  const load = useCallback(async (planSaved = false) => {
     try {
       const r = await clubApi.pcs();
       setPcs(r.items);
       setZones(r.zones);
-      setPlan(r.plan ?? null);
-      setDraft(r.plan ?? EMPTY_PLAN);
+      const next = r.plan ?? null;
+      const before = loaded.current ?? EMPTY_PLAN;
+      loaded.current = next;
+      setPlan(next);
+      setDraft((d) => (planSaved || samePlan(d, before) ? (next ?? EMPTY_PLAN) : d));
       setSelection((s) => new Set([...s].filter((id) => r.items.some((p) => p.id === id))));
       setError(null);
     } catch (e) {
@@ -1389,7 +1398,7 @@ export default function HallPage(): JSX.Element {
             zones={zones}
             pcs={pcs}
             onChange={setDraft}
-            onSaved={load}
+            onSaved={() => load(true)}
             focus={focus}
             onFocus={setFocus}
           />

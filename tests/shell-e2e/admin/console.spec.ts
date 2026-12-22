@@ -4707,3 +4707,31 @@ test('the result of a PC command stays with its PC when the cashier has moved on
   await page.locator(`#seat-${a.pcId}`).click();
   await expect(failed).toBeVisible();
 });
+
+test('a hall plan being drawn survives a reload of the PCs', async ({ page, request }) => {
+  const pc = await registerAgent(request, 'plan-draft');
+  const number = (await hallOf(request)).items.find((p) => p.id === pc.pcId)!.number;
+  await signIn(page, OWNER_PIN);
+  await page.goto('/#/hall');
+  const plan = page.getByTestId('hall-plan');
+  const section = page.locator('section').filter({ has: page.getByText('План зала', { exact: true }) });
+  await section.getByRole('button', { name: '+ Бар / касса' }).click();
+  await section.getByLabel('Подпись').fill('Черновик');
+  await expect(plan.locator('[data-object="bar"]')).toContainText('Черновик');
+
+  // A move the server refuses: the page takes the PCs from the server again.
+  await page.route('**/admin/pcs/layout', (route) => route.abort('failed'));
+  const reloaded = page.waitForResponse((r) => r.url().endsWith('/admin/pcs') && r.ok());
+  await plan.locator(`button[data-pc="${number}"]`).click();
+  await page.keyboard.press('ArrowDown');
+  await reloaded;
+  await page.waitForTimeout(300);
+  await expect(plan.locator('[data-object="bar"]')).toContainText('Черновик');
+  await page.unroute('**/admin/pcs/layout');
+
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).last().click();
+  await expect(section).toContainText('План зала сохранён');
+  await section.getByRole('button', { name: 'Убрать план' }).click();
+  await expect(plan.locator('[data-object="bar"]')).toHaveCount(0);
+  expect((await hallOf(request)).plan ?? null).toBeNull();
+});
