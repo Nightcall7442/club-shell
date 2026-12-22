@@ -90,6 +90,14 @@ pub async fn kiosk_show_overlay(
     kiosk.overlay().show(kind, payload, None)
 }
 
+/// `kiosk_admin_prompt`: the page opened or closed the admin PIN dialog; under the lock it needs the
+/// input ([`Kiosk::set_admin_prompt`]).
+#[tauri::command]
+pub async fn kiosk_admin_prompt(kiosk: State<'_, Arc<Kiosk>>, open: bool) -> CmdResult<()> {
+    kiosk.set_admin_prompt(open);
+    Ok(())
+}
+
 /// `kiosk_monitors`.
 #[tauri::command]
 pub async fn kiosk_monitors(kiosk: State<'_, Arc<Kiosk>>) -> CmdResult<Vec<MonitorDto>> {

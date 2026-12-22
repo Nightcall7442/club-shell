@@ -602,6 +602,12 @@ public sealed record AuthLogoutResponse(
 /// (<c>session.unlock</c> answers <c>403 staffLock</c>). <see langword="null"/> from an older Agent.
 /// </param>
 /// <param name="PinSet">The signed-in player has an unlock PIN; without one the unlock form opens on the password.</param>
+/// <param name="KioskLocked">
+/// The PC is sealed by the last <c>shell.command{lock}</c> (the cash desk's lock, a free PC's lock, the time-up lock) and
+/// not unlocked since; a new sign-in or session unlocks it. The Shell re-applies it after every <c>auth.hello</c>, because
+/// a command sent while no Shell was connected is lost. <see langword="null"/> from an older Agent, or when this Agent saw
+/// no lock or unlock since it started: the Shell keeps what it has.
+/// </param>
 public sealed record AuthStatusResponse(
     bool Authenticated,
     ConnectivityState Mode,
@@ -610,7 +616,8 @@ public sealed record AuthStatusResponse(
     DateTimeOffset? ExpiresAt = null,
     PcReadiness? Readiness = null,
     bool? LockedByStaff = null,
-    bool? PinSet = null);
+    bool? PinSet = null,
+    bool? KioskLocked = null);
 
 #endregion
 

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use clubshell_winutil::window::{
     enumerate_windows, force_foreground, foreground_window, place_window, root_window_at,
-    set_window_display_affinity, window_info, window_pid,
+    set_topmost, set_window_display_affinity, window_info, window_pid,
 };
 use clubshell_winutil::Rect;
 use parking_lot::{Mutex, RwLock};
@@ -434,6 +434,29 @@ impl WindowGuard {
     pub fn set_topmost_flag(&self, on: bool) {
         if !self.dev {
             let _ = self.window.set_always_on_top(on);
+        }
+    }
+
+    /// Above every other topmost window, the lock overlay included, with the foreground (the admin
+    /// PIN dialog under the lock).
+    pub fn raise(&self) {
+        let _ = self.window.set_always_on_top(true);
+        if self.hwnd != 0 {
+            // tao does nothing when its flag is already set; this moves the window up the band.
+            if let Err(e) = set_topmost(self.hwnd, true) {
+                tracing::debug!(error = %e, "cannot raise the main window");
+            }
+        }
+        self.focus();
+    }
+
+    /// Undoes [`raise`](Self::raise) during a game: not topmost any more.
+    pub fn lower(&self) {
+        let _ = self.window.set_always_on_top(false);
+        if self.hwnd != 0 {
+            if let Err(e) = set_topmost(self.hwnd, false) {
+                tracing::debug!(error = %e, "cannot lower the main window");
+            }
         }
     }
 

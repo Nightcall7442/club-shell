@@ -69,7 +69,7 @@ Decision order per key event:
 | 2 | key down | `ActivityFeed.touch()` (idle detector input) |
 | 3 | hotkey match (`Hotkey.combo.matches`, filtered by `allowed_in_game` in game mode) | emit `kiosk://hotkey{name, combo}` (250 ms debounce), block if `consume` |
 | 4 | dev mode | pass |
-| 5 | `lock_all` | block everything (mouse buttons/wheel too via `mouse_filter`) |
+| 5 | `lock_all` | block everything (mouse buttons/wheel too via `mouse_filter`); while the admin PIN dialog is open and the main window has the foreground, plain typing and clicks pass (`Shared::prompt_takes`) |
 | 6 | `paused` | pass |
 | 7 | chord in `combos` (or `game_combos` in game mode) | block, emit `kiosk://hotkey{blocked}` at most once per second |
 | 8 | otherwise | pass |
@@ -159,7 +159,9 @@ input directly and is superseded by the Shell's signal where available.
 
 `KioskControl::set_locked(true)` (`shell.command{lock}`, session lock): window locked, `keyboard.set_lock_all(true)`
 (keyboard + mouse buttons swallowed), cursor clipped to the primary monitor (`winutil::input::clip_cursor`), lock
-overlay shown. `kiosk_virtual_keyboard` starts `%CommonProgramFiles%\microsoft shared\ink\TabTip.exe`
+overlay shown. After every `auth.hello`, and when it lagged behind the events, the Shell asks the Agent for the state
+(`auth.status.kioskLocked`), so a Shell restarted under a lock comes back sealed and a missed unlock is caught up. The
+Agent unlocks the PC itself on a new sign-in or session. `kiosk_virtual_keyboard` starts `%CommonProgramFiles%\microsoft shared\ink\TabTip.exe`
 (`TABTIP_RELATIVE`), allow-listed for the foreground guard, only when `policy.kiosk.allowVirtualKeyboard`.
 
 ---
@@ -326,6 +328,10 @@ Shell AppState.set_admin_unlock(token, expiresAt)  →  Kiosk::set_admin_mode(tr
 
 Notes:
 
+- Under a lock the dialog works too: `kiosk_admin_prompt{open}` brings the main window over the lock overlay and lets
+  plain typing and clicks through while it has the foreground. Nothing else opens: the blocked chords and every
+  `Ctrl` / `Alt` / `Win` chord stay swallowed, the cursor stays clipped, the page behind the dialog is inert, and closing
+  the dialog seals the PC again.
 - The PIN is validated by the **Agent** (never by the webview) against `C:\ProgramData\ClubShell\secure\admin-pin`
   (PBKDF2, SYSTEM and Administrators only), written by `C:\Program Files\ClubShell\Agent\Install\set-admin-pin.ps1`
   (SHELL_CHANGES 65). `shell.json → kiosk.adminPinHash` is not read: the kiosk account can read `shell.json`, and a
