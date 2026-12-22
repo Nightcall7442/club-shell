@@ -16,7 +16,7 @@ namespace ClubShell.Agent.Updates;
 /// <summary>
 /// Applies a staged Shell package (downloaded, verified and staged by <see cref="AgentUpdater"/>): stops the Shell
 /// through <see cref="IShellRelauncher"/>, keeps a copy of the current install in <c>cache\updates\shell-backup\</c>,
-/// runs the MSI / EXE silently as SYSTEM (<see cref="IUpdateApplier"/>) or extracts a ZIP over the Shell directory,
+/// runs the MSI / EXE silently as SYSTEM (<see cref="IUpdateApplier"/>) or unpacks a ZIP and copies it over the Shell directory,
 /// then relaunches the Shell. A failed apply restores the backup. <see cref="ConfirmRunningVersionAsync"/> is called
 /// with the version the Shell reports in <c>auth.hello</c>; <see cref="RollbackAsync"/> restores the previous version
 /// when the new Shell keeps crashing.
@@ -30,6 +30,7 @@ public sealed class ShellUpdater
     /// <summary>Marker file inside the backup with the version it holds.</summary>
     public const string BackupVersionFileName = ".version";
 
+    private const string StagedDirName = "shell-staged";
     private const string DefaultShellDirectory = @"C:\Program Files\ClubShell\Shell";
     private static readonly byte[] ZipMagic = { 0x50, 0x4B, 0x03, 0x04 };
 
@@ -86,8 +87,9 @@ public sealed class ShellUpdater
 
     /// <summary>
     /// Applies the staged Shell update now. Returns <c>scheduled = false</c> when nothing is staged; throws
-    /// <see cref="UpdateException"/> after restoring the backup when the install failed. The Shell is relaunched in
-    /// every case.
+    /// <see cref="UpdateException"/> after restoring the backup when the install failed, for whatever reason. A cancelled
+    /// apply, or a restore that failed, leaves the rollback marker: the next Agent start restores the backup, and no other
+    /// apply replaces it before. The Shell is relaunched in every case.
     /// </summary>
     public async Task<UpdateApplyResponse> ApplyAsync(CancellationToken cancellationToken)
     {
@@ -105,7 +107,7 @@ public sealed class ShellUpdater
         try
         {
             await _relauncher.StopAsync(cancellationToken).ConfigureAwait(false);
-            backedUp = BackupCurrent(pending.PreviousVersion);
+            backedUp = await BackupCurrentAsync(pending.PreviousVersion, cancellationToken).ConfigureAwait(false);
             await ReportAsync(version, UpdatePhase.Applying, 25, null, cancellationToken).ConfigureAwait(false);
 
             var response = IsZipPackage(pending.PackagePath)
@@ -121,19 +123,26 @@ public sealed class ShellUpdater
             _logger.LogInformation("Shell update {Version} applied", version);
             return response;
         }
-        catch (UpdateException ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            _logger.LogError(ex, "Shell update {Version} failed in phase {Phase}", version, ex.Phase);
-            if (backedUp)
+            // Whatever stopped it (an installer that hung, a file in use), the install may be half done.
+            var failure = ex as UpdateException ?? new UpdateException(UpdatePhase.Applying, ex.Message, ex);
+            _logger.LogError(ex, "Shell update {Version} failed in phase {Phase}", version, failure.Phase);
+            var restored = !backedUp || RestoreBackup();
+            await _applier.MarkFailedAsync(UpdateComponent.Shell, version, failure.Message, CancellationToken.None).ConfigureAwait(false);
+            await _applier.ClearPendingAsync(UpdateComponent.Shell, CancellationToken.None).ConfigureAwait(false);
+            if (restored)
             {
-                RestoreBackup();
+                await _applier.ClearRollbackMarkerAsync(UpdateComponent.Shell, CancellationToken.None).ConfigureAwait(false);
             }
 
-            await _applier.MarkFailedAsync(UpdateComponent.Shell, version, ex.Message, cancellationToken).ConfigureAwait(false);
-            await _applier.ClearPendingAsync(UpdateComponent.Shell, cancellationToken).ConfigureAwait(false);
-            await _applier.ClearRollbackMarkerAsync(UpdateComponent.Shell, cancellationToken).ConfigureAwait(false);
-            await ReportAsync(version, UpdatePhase.Failed, 0, IpcError.Of(ErrorCode.Internal, ex.Message), cancellationToken).ConfigureAwait(false);
-            throw;
+            await ReportAsync(version, UpdatePhase.Failed, 0, IpcError.Of(ErrorCode.Internal, failure.Message), CancellationToken.None).ConfigureAwait(false);
+            if (ReferenceEquals(failure, ex))
+            {
+                throw;
+            }
+
+            throw failure;
         }
         finally
         {
@@ -148,13 +157,17 @@ public sealed class ShellUpdater
         }
     }
 
-    /// <summary>Restores the backed-up Shell install and relaunches; <see langword="false"/> when there is no backup.</summary>
+    /// <summary>
+    /// Restores the backed-up Shell install and relaunches; <see langword="false"/> when there is no backup or it could not
+    /// be restored (the rollback marker then stays for the next Agent start).
+    /// </summary>
     public async Task<bool> RollbackAsync(CancellationToken cancellationToken)
     {
         var backupVersion = BackupVersion;
         if (backupVersion is null || !Directory.Exists(BackupDirectory))
         {
             _logger.LogWarning("Shell rollback requested but no backup is available");
+            await _applier.ClearRollbackMarkerAsync(UpdateComponent.Shell, cancellationToken).ConfigureAwait(false);
             return false;
         }
 
@@ -162,7 +175,11 @@ public sealed class ShellUpdater
         try
         {
             await _relauncher.StopAsync(cancellationToken).ConfigureAwait(false);
-            RestoreBackup();
+            if (!RestoreBackup())
+            {
+                return false;
+            }
+
             await _applier.ClearPendingAsync(UpdateComponent.Shell, cancellationToken).ConfigureAwait(false);
             await _applier.ClearRollbackMarkerAsync(UpdateComponent.Shell, cancellationToken).ConfigureAwait(false);
             return true;
@@ -203,6 +220,14 @@ public sealed class ShellUpdater
         }
     }
 
+    private static void DeleteDirectory(string path)
+    {
+        if (Directory.Exists(path))
+        {
+            Directory.Delete(path, recursive: true);
+        }
+    }
+
     private static void CopyDirectory(string source, string target)
     {
         Directory.CreateDirectory(target);
@@ -225,18 +250,33 @@ public sealed class ShellUpdater
             throw new UpdateException(UpdatePhase.Verifying, "Staged Shell package hash does not match the manifest");
         }
 
+        // Unpacked aside first: a package that cannot be read never touches the installed Shell.
         var target = ShellDirectory;
+        var staged = Path.Combine(_settings.CurrentValue.UpdatesDownloadDir, StagedDirName);
         try
         {
             await Task.Run(() =>
             {
-                Directory.CreateDirectory(target);
-                ZipFile.ExtractToDirectory(pending.PackagePath, target, overwriteFiles: true);
+                DeleteDirectory(staged);
+                ZipFile.ExtractToDirectory(pending.PackagePath, staged);
             }, cancellationToken).ConfigureAwait(false);
+            await _applier.BeginApplyAsync(pending, cancellationToken).ConfigureAwait(false);
+            await Task.Run(() => CopyDirectory(staged, target), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
         {
             throw new UpdateException(UpdatePhase.Applying, $"Extracting the Shell package failed: {ex.Message}", ex);
+        }
+        finally
+        {
+            try
+            {
+                DeleteDirectory(staged);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogDebug(ex, "Unpacked Shell package {Directory} not deleted", staged);
+            }
         }
 
         await _applier.ClearPendingAsync(UpdateComponent.Shell, cancellationToken).ConfigureAwait(false);
@@ -245,10 +285,17 @@ public sealed class ShellUpdater
         return new UpdateApplyResponse(true, _clock.UtcNow);
     }
 
-    private bool BackupCurrent(string previousVersion)
+    private async Task<bool> BackupCurrentAsync(string previousVersion, CancellationToken cancellationToken)
     {
         var source = ShellDirectory;
         var backup = BackupDirectory;
+        if (BackupVersion is { } kept && await _applier.GetRollbackMarkerAsync(UpdateComponent.Shell, cancellationToken).ConfigureAwait(false) is { } marker)
+        {
+            // An apply that never finished: what is installed now may be half of it, the backup is the last good Shell.
+            _logger.LogWarning("The apply of Shell {Version} did not finish; its backup of {Kept} is kept", marker.ToVersion, kept);
+            return true;
+        }
+
         if (!Directory.Exists(source))
         {
             _logger.LogWarning("Shell directory {Directory} does not exist; nothing to back up", source);
@@ -257,11 +304,7 @@ public sealed class ShellUpdater
 
         try
         {
-            if (Directory.Exists(backup))
-            {
-                Directory.Delete(backup, recursive: true);
-            }
-
+            DeleteDirectory(backup);
             CopyDirectory(source, backup);
             AtomicFile.WriteAllText(Path.Combine(backup, BackupVersionFileName), previousVersion);
             _logger.LogInformation("Shell {Version} backed up to {Backup}", previousVersion, backup);
@@ -274,7 +317,7 @@ public sealed class ShellUpdater
         }
     }
 
-    private void RestoreBackup()
+    private bool RestoreBackup()
     {
         var backup = BackupDirectory;
         var target = ShellDirectory;
@@ -283,10 +326,12 @@ public sealed class ShellUpdater
             CopyDirectory(backup, target);
             File.Delete(Path.Combine(target, BackupVersionFileName));
             _logger.LogInformation("Shell restored from {Backup}", backup);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogError(ex, "Shell restore from {Backup} failed", backup);
+            _logger.LogError(ex, "Shell restore from {Backup} failed; tried again at the next Agent start", backup);
+            return false;
         }
     }
 

@@ -463,12 +463,15 @@ public sealed class AgentUpdater : BackgroundService
         await _applier.MarkFailedAsync(component, marker.ToVersion, reason, cancellationToken).ConfigureAwait(false);
         _checker.Suppress(component, marker.ToVersion, UpdateChecker.FailedSuppression);
         await _applier.ClearPendingAsync(component, cancellationToken).ConfigureAwait(false);
-        await _applier.ClearRollbackMarkerAsync(component, cancellationToken).ConfigureAwait(false);
         SetRequested(component, false);
         if (component == UpdateComponent.Shell)
         {
+            // Clears the marker once the previous Shell is back.
             _ = await _shell.RollbackAsync(cancellationToken).ConfigureAwait(false);
+            return;
         }
+
+        await _applier.ClearRollbackMarkerAsync(component, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task ProcessAsync(CancellationToken cancellationToken)

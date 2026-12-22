@@ -226,8 +226,10 @@ mandatory package therefore interrupts a player after the 60 s banner (`update.r
 1. `update.progress { phase: applying, 0 % }`.
 2. `IShellRelauncher.StopAsync` — the Shell process is terminated (the watchdog is told not to restart it).
 3. `BackupCurrent(previousVersion)` copies `C:\Program Files\ClubShell\Shell\` to
-   `cache\updates\shell-backup\` and writes `.version`; progress 25 %.
-4. ZIP package (`IsZipPackage`: `PK\x03\x04` magic) → hash re-check + extract over the Shell directory;
+   `cache\updates\shell-backup\` and writes `.version`; progress 25 %. While `rollback-shell.json` is there (an apply that
+   did not finish) the existing backup is kept: what is installed may be half of the new version.
+4. ZIP package (`IsZipPackage`: `PK\x03\x04` magic) → hash re-check, unpack to `cache\updates\shell-staged\`, rollback
+   marker, copy over the Shell directory;
    otherwise `UpdateApplier.ApplyAsync(Shell)` → rollback marker → `msiexec /i <msi> /qn /norestart /l*v
    <log>` (or `<exe> /quiet /norestart`), synchronous, `InstallTimeout = 10 min`, exit code `0` or
    `3010` (`MsiRebootRequired`) = success.
@@ -235,8 +237,9 @@ mandatory package therefore interrupts a player after the 60 s banner (`update.r
 6. `finally`: `IShellRelauncher.RelaunchAsync` — the new Shell starts in the kiosk session and sends
    `auth.hello{shellVersion}`; `SessionHandlers` calls `ShellUpdater.ConfirmRunningVersionAsync` →
    `UpdateApplier.ConfirmAppliedAsync(Shell, version)`.
-7. On `UpdateException`: `RestoreBackup()`, `MarkFailedAsync`, pending/rollback cleared,
-   `update.progress { phase: failed, error }`, relaunch of the (restored) Shell.
+7. On any failure (exit code, an installer over the timeout, a file in use): `RestoreBackup()`, `MarkFailedAsync`,
+   pending/rollback cleared, `update.progress { phase: failed, error }`, relaunch of the (restored) Shell. When the restore
+   itself fails, or the apply is cut off by the Agent stopping, the rollback marker stays and the next start restores (§5.5).
 
 `tauri.conf.json → bundle.windows.allowDowngrades = true` so a server-side rollback of the Shell MSI
 installs without a manual uninstall.
