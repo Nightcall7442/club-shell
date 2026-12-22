@@ -4679,3 +4679,31 @@ test('a bar sale answered after the page was left ends there: a fresh cart, no s
   await expect(cart.getByText(/^Продано/)).toBeVisible();
   expect((await productOf(request, item.id))?.stockQty).toBe(2);
 });
+
+test('the result of a PC command stays with its PC when the cashier has moved on to another', async ({
+  page,
+  request,
+}) => {
+  const [a, b] = [await registerAgent(request, 'note-a'), await registerAgent(request, 'note-b')];
+  await signIn(page, CASHIER_PIN);
+  let answer = (): void => undefined;
+  let asked = 0;
+  await page.route('**/admin/pcs/commands', async (route) => {
+    asked += 1;
+    await new Promise<void>((resolve) => (answer = resolve));
+    return route.abort('failed');
+  });
+  await page.locator(`#seat-${a.pcId}`).click();
+  const wake = page.getByRole('region', { name: 'ПК выключен' }).getByRole('button', { name: 'Включить', exact: true });
+  await wake.click();
+  await expect.poll(() => asked).toBe(1);
+  await page.locator(`#seat-${b.pcId}`).click();
+  // The other PC is not busy with it.
+  await expect(wake).toBeEnabled();
+  answer();
+  await page.waitForTimeout(500);
+  const failed = page.getByText('Нет связи с сервером клуба');
+  await expect(failed).toHaveCount(0);
+  await page.locator(`#seat-${a.pcId}`).click();
+  await expect(failed).toBeVisible();
+});

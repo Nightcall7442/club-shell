@@ -2045,12 +2045,18 @@ function SeatPanel({
   request?: QuickRequest | null;
 }): JSX.Element {
   const shift = useShift();
-  const [busy, setBusy] = useState<string | null>(null);
+  // The card moves from PC to PC while an answer is on its way: what runs and what came of it belong to a PC.
+  const pcId = seat.pc.id;
+  const [running, setRunning] = useState<Record<string, string | null>>({});
+  const busy = running[pcId] ?? null;
+  const setBusy = (key: string | null): void => setRunning((r) => ({ ...r, [pcId]: key }));
   // Kept across the busy → free switch, so "Сеанс завершён · возврат …" stays readable after the PC frees up (and
   // «Чек» of a seat stays after the PC turns busy).
-  const [note, setNote] = useState<NoteState>(null);
+  const [notes, setNotes] = useState<Record<string, NoteState>>({});
+  const note = notes[pcId] ?? null;
+  const setNote = (n: NoteState): void => setNotes((all) => ({ ...all, [pcId]: n }));
   const [version, setVersion] = useState(0);
-  useEffect(() => setNote(null), [seat.pc.id]);
+  useEffect(() => () => setNotes((all) => ({ ...all, [pcId]: null })), [pcId]);
 
   const done = (): void => {
     onDone();
