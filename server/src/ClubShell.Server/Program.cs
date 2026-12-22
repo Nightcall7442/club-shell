@@ -24,6 +24,8 @@ if (builder.Configuration["PORT"] is { Length: > 0 } port)
     builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 }
 
+builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = BodyLimit.Default);
+
 // Error reporting (D-72): only with a DSN (Sentry 6 refuses to start without one); what is sent and what is scrubbed —
 // ErrorReporting.
 if (ErrorReporting.IsConfigured(builder.Configuration))

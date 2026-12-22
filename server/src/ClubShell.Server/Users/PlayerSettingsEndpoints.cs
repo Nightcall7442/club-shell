@@ -123,7 +123,25 @@ public static class PlayerSettingsEndpoints
     /// <summary>The one-time target of an upload link: keeps the zip until the agent commits it.</summary>
     private static async Task<IResult> UploadAsync(HttpContext context, string token, NpgsqlDataSource db, TimeProvider clock, IConfiguration config)
     {
+        // The link is the only credential: an unknown one is refused before a byte of the body is read (D-139).
+        var hash = UserTokens.HashOf(token);
+        await using (var check = await db.OpenConnectionAsync())
+        {
+            if (!await check.ExecuteScalarAsync<bool>(
+                    "SELECT EXISTS (SELECT 1 FROM player_game_setting_links WHERE token_hash = @hash AND kind = 'upload' AND expires_at > @now)",
+                    new { hash, now = clock.GetUtcNow() }))
+            {
+                throw ApiException.NotFound("uploadTarget");
+            }
+        }
+
         var max = MaxBundleBytes(config);
+        BodyLimit.Allow(context, max);
+        if (context.Request.ContentLength > max)
+        {
+            throw ApiException.Validation("body", "tooLarge", $"At most {max} bytes");
+        }
+
         using var buffer = new MemoryStream();
         var read = new byte[81920];
         int n;
@@ -145,7 +163,7 @@ public static class PlayerSettingsEndpoints
         await using var c = await db.OpenConnectionAsync();
         var updated = await c.ExecuteAsync(
             "UPDATE player_game_setting_links SET bytes = @bytes WHERE token_hash = @hash AND kind = 'upload' AND expires_at > @now",
-            new { hash = UserTokens.HashOf(token), bytes = buffer.ToArray(), now = clock.GetUtcNow() });
+            new { hash, bytes = buffer.ToArray(), now = clock.GetUtcNow() });
         return updated > 0 ? Results.NoContent() : throw ApiException.NotFound("uploadTarget");
     }
 
