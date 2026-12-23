@@ -4795,9 +4795,30 @@ test('a picture uploaded while the owner goes on editing keeps those edits', asy
 
 test('a repair ticket the server refuses to move says so', async ({ page }) => {
   await signIn(page, OWNER_PIN);
-  await page.goto('/#/health');
-  const ticket = page.getByRole('list', { name: 'Заявки на ремонт' }).getByRole('listitem').first();
+  // One ticket of our own: only the mock's telemetry simulator opens any, the server's hall is healthy.
+  await page.route('**/admin/health', async (route) => {
+    const response = await route.fetch();
+    const report = (await response.json()) as { pcs: { id: string }[] };
+    const now = new Date().toISOString();
+    const own = {
+      id: '0198a000-0000-7000-8000-00000000e2e0',
+      pcId: report.pcs[0]?.id,
+      pcName: 'PC-E2E',
+      kind: 'gpuHot',
+      severity: 'high',
+      params: { temp: 91, limit: 85 },
+      status: 'open',
+      note: '',
+      autoMaintenance: false,
+      openedAt: now,
+      updatedAt: now,
+      resolvedAt: null,
+    };
+    await route.fulfill({ response, json: { ...report, tickets: [own] } });
+  });
   await page.route('**/admin/health/tickets/*', (route) => route.abort('failed'));
+  await page.goto('/#/health');
+  const ticket = page.getByRole('list', { name: 'Заявки на ремонт' }).getByRole('listitem').filter({ hasText: 'E2E' });
   await ticket.getByRole('button', { name: 'Решено' }).click();
   await expect(ticket.getByText(/сервер/i)).toBeVisible();
 });
